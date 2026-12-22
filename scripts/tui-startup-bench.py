@@ -108,7 +108,7 @@ def main():
                           text=True, check=True).stdout.strip().encode()
     # Markers avoid spaces: an incremental frame may move the cursor over unchanged blank cells.
     cases = [pair('small', 'left.txt', 'right.txt', b'TWO'), pair('generated-100k', 'left.rs', 'right.rs', b'compute_1') + (PAGE_DOWN,),
-             pair('different-100k', 'left.rs', 'right.rs', b'right0'), pair('images-4k', 'left.png', 'right.png', b'regions'),
+             pair('different-100k', 'left.rs', 'right.rs', b'right0'), pair('images-4k', 'left.png', 'right.png', b'region'),
              ('merge', ['merge', *[str(f/'merge'/f'{s}.rs') for s in ('base', 'ours', 'theirs', 'merged')]], ROOT, b'ours', PAGE_DOWN),
              ('repository', ['log'], f/'history', head, DOWN),
              ('many-small', [str(f/'many-small'/'left'), str(f/'many-small'/'right')], ROOT, b'file-0000'),

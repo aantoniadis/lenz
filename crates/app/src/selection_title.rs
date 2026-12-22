@@ -71,6 +71,42 @@ pub fn sides(spec: &Spec, refs: Option<&Refs>) -> Option<[String; 2]> {
     })
 }
 
+/// What a [`Place`]'s second part names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark { Branch, Commit, PullRequest, Folders }
+
+/// What a comparison window looks at, for the start of its top bar: a project or the two things compared, then the
+/// branch, the selection or the folders, and the full revisions or paths.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place { pub name: String, pub detail: Option<(Mark, String)>, pub tip: String }
+
+/// The interface font has no `⟷`, and looking for one loads the installed fonts: a word joins the sides.
+fn worded(title: String) -> String { title.replace(" ⟷ ", " and ") }
+
+/// The selection the top bar names; local changes go by their branch.
+pub fn selected(spec: &Spec, repo: Option<&crate::repository_session::RepositorySession>) -> Option<SelectionTitle> {
+    let local = matches!(spec, Spec::Git { revs, cached: false, .. } if revs.len() == 1 && revs[0] == "HEAD");
+    repo.filter(|r| !local || r.pr.is_some())?.selection_title()
+}
+
+pub fn place(spec: &Spec, repo: Option<&crate::repository_session::RepositorySession>) -> Place {
+    if let Some(r) = repo {
+        let root = &r.picker.root;
+        let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
+        if let Some(t) = selected(spec, repo) {
+            return Place { name, detail: Some((if r.pr.is_some() { Mark::PullRequest } else { Mark::Commit }, worded(t.text))), tip: worded(t.detail) };
+        }
+        let branch = (!r.picker.title_branch.is_empty()).then(|| (Mark::Branch, r.picker.title_branch.clone()));
+        return Place { name, detail: branch, tip: root.display().to_string() };
+    }
+    // two versions of one file: its name, then where each is
+    if let Spec::Plain { left, right } = spec && let (Some(name), true) = (right.file_name(), left.file_name() == right.file_name()) {
+        let dir = |p: &std::path::Path| p.parent().filter(|d| !d.as_os_str().is_empty()).map_or_else(|| ".".to_string(), |d| d.display().to_string());
+        return Place { name: name.to_string_lossy().into_owned(), detail: Some((Mark::Folders, format!("{} and {}", dir(left), dir(right)))), tip: format!("{} and {}", left.display(), right.display()) };
+    }
+    title(spec, None, &[], None).map_or_else(|| Place { name: "Lenz Diff".into(), detail: None, tip: String::new() }, |t| Place { name: worded(t.text), detail: None, tip: worded(t.detail) })
+}
+
 fn is_id(rev: &str) -> bool { rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) }
 fn short(rev: &str) -> &str { rev.get(..7).unwrap_or(rev) }
 

@@ -183,8 +183,8 @@ fn tui_repository_notice_is_a_status_line_message_until_the_next_key() {
     let shown = screen(&draw(&mut app, 120, 30)).chars().collect::<Vec<_>>();
     let rows = shown.chunks(120).map(|r| r.iter().collect::<String>()).collect::<Vec<_>>();
     let row = rows.iter().find(|l| l.contains("Checked out topic")).unwrap_or_else(|| panic!("{rows:#?}"));
-    // the comparison's status line, beside the sidebar's intact bottom border
-    assert!(row.starts_with("╰────") && row.contains("╯F2 details · Checked out topic"), "{row:?}");
+    // in the status bar, before the keys
+    assert!(row.starts_with(" Files ") && row.contains("History   Checked out topic "), "{row:?}");
     key(&mut app, KeyCode::Down, KeyModifiers::NONE);
     assert!(app.repository.as_ref().unwrap().core.notice.is_none());
     assert!(!screen(&draw(&mut app, 120, 30)).contains("Checked out topic"));
@@ -1280,7 +1280,8 @@ fn a_long_summary_scrolls_with_its_keyboard_row_at_every_size_and_esc_leaves_it(
     // Esc from the scrolled summary returns to the file behind it, its folders expanded
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(app.session.folders.summary().is_none() && !app.session.folders.collapsed("big.zip"));
-    assert!(screen(&draw(&mut app, 160, 20)).contains("big.zip/dir/f00.txt"));
+    let shown = screen(&draw(&mut app, 160, 20));
+    assert!(shown.contains("f00.txt  big.zip/dir "), "{shown}");
 }
 
 #[test]

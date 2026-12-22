@@ -548,6 +548,8 @@ impl Picker {
 
 impl Picker {
     pub fn new(root: PathBuf, shown: bool) -> Self {
+        // read from its file, so the top bar has it before (or without) the repository's inventory
+        let title_branch = root.ancestors().map(|d| d.join(".git")).find(|d| d.exists()).and_then(|d| lenz_content::branches::head_of(&d)?.branch).unwrap_or_default();
         Picker {
             shown,
             sidebar: true,
@@ -584,7 +586,7 @@ impl Picker {
             started: None,
             graph_notice: false,
             sources: Sources{collapsed:COLLAPSED.into_iter().collect(),..Default::default()},
-            title_branch: String::new(),
+            title_branch,
             empty_tree: None,
             history_generation: 0,
             refresh_generation: 0,

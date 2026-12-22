@@ -58,10 +58,12 @@ pub struct App {
     pub(crate) layout: lenz::layout::Layout,
     /// The pane header's mode cells as last drawn.
     pub(crate) header_switch: Vec<(ratatui::layout::Rect,lenz::catalog::Action)>,
-    /// The bottom line's panel switches, as last drawn.
+    /// The bottom line's panel switches and the headings' arrows, as last drawn.
     pub(crate) panel_switch: Vec<(ratatui::layout::Rect,lenz::catalog::Action)>,
     /// The bottom bar's "F10 commands": a click opens the palette, as the GUI's "Commands" does.
     pub(crate) palette_hint: ratatui::layout::Rect,
+    /// The status bar, where Find and Go to line are typed.
+    pub(crate) status_row: ratatui::layout::Rect,
     /// Repository views: the comparison's cells as last drawn, and when a new Change Set replaced it, so the old one
     /// stays up until the new one is read (at most the shared SWAP_WAIT) instead of blinking to Loading.
     held_diff: Option<ratatui::buffer::Buffer>,
@@ -98,9 +100,14 @@ pub struct App {
     pub(crate) size: (u16, u16),
 }
 
+/// The comparison's own heading row, above its text.
+pub(crate) const HEAD:u16=1;
+/// The top bar's menu of [`lenz::catalog::diff_options`].
+pub(crate) const DIFF_OPTIONS:&str="View ▾";
+
 impl App {
     pub fn new(session: Session) -> Self {
-        Self { field_inputs:Default::default(), open_comparison:None,command_palette:None,views:None,layout:Default::default(),header_switch:Vec::new(),panel_switch:Vec::new(),palette_hint:Default::default(),held_diff:None,swap_at:None,pending_place:None,place_recorder:None,place_root:None,start_rendered:false,icons:crate::icons::Icons::from_env(),reset_sizes_requested:false,pane_ratio:0.5,applied_height:None,resizer:Default::default(),palette:std::sync::Arc::new(*crate::chrome::initial_palette()),theme_revision:1,theme_request:false,session, context:Default::default(),popup_hits:Vec::new(),popup_rect:Default::default(), about:None,message:None, report_request:Default::default(), toolbar:Default::default(), navigator:Default::default(), summary:Default::default(), quit: false, repository:None, visual:crate::visual::Visual::with_sticky(lenz::settings::get().view.sticky_scroll),markdown:Default::default(), visual_revision:None, visual_document:None, blame:[false;2], selection:None, diff_area:ratatui::layout::Rect::new(0,0,80,24),popup_area:ratatui::layout::Rect::new(0,0,80,24), conflicts:None,new_view:None,comparison_name:None,initial_line:None,mouse_click:None,scrollbar_drag:None,grouping:None,files_click:None,commit_panel:Default::default(), auto_repository:false,set_search:None,pending_hit:None,open_token:std::sync::Arc::new(()),opening_editor:None, #[cfg(test)] inspected_position:None, focus: Side::Right, horizontal: [0;2], columns:[None;2], prompt: None,
+        Self { field_inputs:Default::default(), open_comparison:None,command_palette:None,views:None,layout:Default::default(),header_switch:Vec::new(),panel_switch:Vec::new(),palette_hint:Default::default(),status_row:Default::default(),held_diff:None,swap_at:None,pending_place:None,place_recorder:None,place_root:None,start_rendered:false,icons:crate::icons::Icons::from_env(),reset_sizes_requested:false,pane_ratio:0.5,applied_height:None,resizer:Default::default(),palette:std::sync::Arc::new(*crate::chrome::initial_palette()),theme_revision:1,theme_request:false,session, context:Default::default(),popup_hits:Vec::new(),popup_rect:Default::default(), about:None,message:None, report_request:Default::default(), toolbar:Default::default(), navigator:Default::default(), summary:Default::default(), quit: false, repository:None, visual:crate::visual::Visual::with_sticky(lenz::settings::get().view.sticky_scroll),markdown:Default::default(), visual_revision:None, visual_document:None, blame:[false;2], selection:None, diff_area:ratatui::layout::Rect::new(0,0,80,24),popup_area:ratatui::layout::Rect::new(0,0,80,24), conflicts:None,new_view:None,comparison_name:None,initial_line:None,mouse_click:None,scrollbar_drag:None,grouping:None,files_click:None,commit_panel:Default::default(), auto_repository:false,set_search:None,pending_hit:None,open_token:std::sync::Arc::new(()),opening_editor:None, #[cfg(test)] inspected_position:None, focus: Side::Right, horizontal: [0;2], columns:[None;2], prompt: None,
             input: String::new(), selected: 0, size: (80, 24) }
     }
 
@@ -259,11 +266,11 @@ impl App {
     }
     pub(crate) fn mouse_position(&self,column:u16,row:u16)->Option<(Side,lenz::selection::Pos,bool)>{
         use unicode_width::UnicodeWidthStr;
-        let area=self.diff_area;if !area.contains((column,row).into())||row<area.y+2||row>=area.bottom().saturating_sub(2+self.applied_panel_height()){return None;}
+        let area=self.diff_area;if !area.contains((column,row).into())||row<area.y+HEAD||row>=area.bottom().saturating_sub(self.applied_panel_height()){return None;}
         let narrow=area.width<70||self.unified();let side=self.side_at(column,row);
         let left=self.left_width();let pane_x=area.x+if side==Side::Right&&!narrow{left+1}else{0};let pane_w=if narrow{area.width}else if side==Side::Left{left}else{area.width-left-1};
         let gutter=pane_w.min(7);let source=self.source_rect(side);
-        let frame=self.session.view().frame();let rows=if side==Side::Left{frame.left}else{frame.right};let visible=row-area.y-2;
+        let frame=self.session.view().frame();let rows=if side==Side::Left{frame.left}else{frame.right};let visible=row-area.y-HEAD;
         let line=rows.iter().find(|r|r.y>=0.0&&r.y as u16==visible).and_then(|r|if let lenz::view::Content::Line(line)=r.content{Some(line)}else{None})?;
         let text=self.session.document()?.lines_on(side).get(line as usize)?;let target=usize::from(column.saturating_sub(source.x))+self.horizontal[self.pane_side(side) as usize];
         let mut cell=0;let mut byte=text.len();for(i,g)in text.grapheme_indices(true){let width=if g=="\t"{4}else if g.chars().any(lenz::document::hides_text){1}else{g.width().max(1)};if cell+width>target{byte=i;break;}cell+=width;}
@@ -271,8 +278,8 @@ impl App {
     }
     /// The change block under a pointer in the diff panes: a line's block, or a folded block's row.
     pub(crate) fn block_at(&self,column:u16,row:u16)->Option<usize>{
-        let area=self.diff_area;if !area.contains((column,row).into())||row<area.y+2||row>=area.bottom().saturating_sub(2+self.applied_panel_height()){return None;}
-        let side=self.side_at(column,row);let frame=self.session.view().frame();let rows=if side==Side::Left{frame.left}else{frame.right};let visible=row-area.y-2;
+        let area=self.diff_area;if !area.contains((column,row).into())||row<area.y+HEAD||row>=area.bottom().saturating_sub(self.applied_panel_height()){return None;}
+        let side=self.side_at(column,row);let frame=self.session.view().frame();let rows=if side==Side::Left{frame.left}else{frame.right};let visible=row-area.y-HEAD;
         match rows.iter().find(|r|r.y>=0.0&&r.y as u16==visible)?.content {
             lenz::view::Content::Line(line)=>self.session.view().block_index(side,line),
             lenz::view::Content::Folded{block,..}=>Some(block as usize),
@@ -317,8 +324,8 @@ impl App {
     }
     /// The sticky line under the pointer, as (its Side, its 0-based line).
     fn sticky_at(&self,column:u16,row:u16)->Option<(Side,u32)>{
-        let area=self.diff_area;if !area.contains((column,row).into())||row<area.y+2{return None;}
-        let visible=u32::from(row-area.y-2);let pane=if self.unified(){1}else{self.pointer_side(column) as usize};
+        let area=self.diff_area;if !area.contains((column,row).into())||row<area.y+HEAD{return None;}
+        let visible=u32::from(row-area.y-HEAD);let pane=if self.unified(){1}else{self.pointer_side(column) as usize};
         self.sticky_lines().get(pane)?.iter().find(|s|s.row==visible).map(|s|(s.side,s.line))
     }
     /// The Side whose geometry (pane, horizontal scroll) applies: Unified paints both in one pane.
@@ -332,10 +339,10 @@ impl App {
     /// narrow terminal the focused Side's, else both with the divider column between them.
     pub(crate) fn diff_panes(&self)->Vec<(Side,ratatui::layout::Rect)>{
         use ratatui::layout::Rect;
-        let area=self.diff_area;let body_h=area.height.saturating_sub(4+self.applied_panel_height());let left_w=self.left_width();
-        if self.markdown_inline()||self.unified(){vec![(Side::Right,Rect::new(area.x,area.y+2,area.width,body_h))]}
-        else if area.width<70{vec![(self.focus,Rect::new(area.x,area.y+2,area.width,body_h))]}
-        else{vec![(Side::Left,Rect::new(area.x,area.y+2,left_w,body_h)),(Side::Right,Rect::new(area.x+left_w+1,area.y+2,area.width-left_w-1,body_h))]}
+        let area=self.diff_area;let body_h=area.height.saturating_sub(HEAD+self.applied_panel_height());let left_w=self.left_width();
+        if self.markdown_inline()||self.unified(){vec![(Side::Right,Rect::new(area.x,area.y+HEAD,area.width,body_h))]}
+        else if area.width<70{vec![(self.focus,Rect::new(area.x,area.y+HEAD,area.width,body_h))]}
+        else{vec![(Side::Left,Rect::new(area.x,area.y+HEAD,left_w,body_h)),(Side::Right,Rect::new(area.x+left_w+1,area.y+HEAD,area.width-left_w-1,body_h))]}
     }
     /// The scrollbar strips on screen by the Side each scrolls: each pane's last column, right of its text (a preview's
     /// text, or the source's); none over an image, a details tab, a Folder Summary or a placeholder.
@@ -403,14 +410,14 @@ impl App {
     /// The Side under the pointer: by column in Split, by the row's Side in Unified (deleted rows are the left's).
     pub(crate) fn side_at(&self,column:u16,row:u16)->Side {
         if !self.unified(){return self.pointer_side(column);}
-        let visible=f32::from(row.saturating_sub(self.diff_area.y+2));
+        let visible=f32::from(row.saturating_sub(self.diff_area.y+HEAD));
         let frame=self.session.view().frame();
         if frame.left.iter().any(|r|r.y>=0.0&&r.y.floor()==visible){Side::Left}else{Side::Right}
     }
     pub(crate) fn pointer_side(&self,column:u16)->Side {if self.markdown_inline() {Side::Right} else if self.diff_area.width<70 {self.focus}else if column<self.diff_area.x+self.left_width(){Side::Left}else{Side::Right}}
     pub(crate) fn applied_panel_height(&self)->u16 {
         if self.visual.image().is_some()||self.session.applied().is_empty(){return 0;}
-        crate::panes::size(self.diff_area.height.saturating_sub(4),self.applied_height.unwrap_or((self.session.applied().len().min(3)+1)as f32),2.0,1.0)
+        crate::panes::size(self.diff_area.height.saturating_sub(HEAD),self.applied_height.unwrap_or((self.session.applied().len().min(3)+1)as f32),2.0,1.0)
     }
     pub(crate) fn applied_rows(&self)->usize {self.session.applied().len().min(self.applied_panel_height().saturating_sub(1)as usize)}
     pub(crate) fn cancel_pane_drag(&mut self) {
@@ -435,10 +442,10 @@ impl App {
             crate::panes::Resize::None=>files||search||repo,
             crate::panes::Resize::Captured=>true,
             crate::panes::Resize::Move(0,width)=>{let total=f32::from(self.diff_area.width.saturating_sub(1));if total>0.0{self.pane_ratio=lenz::pane_layout::split(total,width/total,12.0)/total;self.visual.pane_ratio=Some(self.pane_ratio);}true},
-            crate::panes::Resize::Move(_,top)=>{self.applied_height=Some((f32::from(self.diff_area.height.saturating_sub(2))-top).max(0.0));true}
+            crate::panes::Resize::Move(_,top)=>{self.applied_height=Some((f32::from(self.diff_area.height)-top).max(0.0));true}
         }
     }
-    pub(crate) fn image_area(&self)->ratatui::layout::Rect{ratatui::layout::Rect::new(self.diff_area.x,self.diff_area.y+2,self.diff_area.width,self.diff_area.height.saturating_sub(4))}
+    pub(crate) fn image_area(&self)->ratatui::layout::Rect{ratatui::layout::Rect::new(self.diff_area.x,self.diff_area.y+HEAD,self.diff_area.width,self.diff_area.height.saturating_sub(HEAD))}
 
     pub(crate) fn interaction_disabled(&self,command:commands::Interaction)->Option<&'static str>{
         let mapped=self.session.markdown_inspection_position(self.focus);
@@ -494,7 +501,7 @@ impl App {
         if self.prompt == Some(Prompt::Search) { self.search_input(); }
     }
 
-    /// ⚙: the shared Diff menu (layout, whitespace, highlighting, scrolling, context, case, blame), one row each.
+    /// View ▾: the shared Diff menu (layout, whitespace, highlighting, scrolling, context, case, blame), one row each.
     fn diff_menu_item(&self,scope:&lenz::catalog::Scope)->Option<crate::chrome::Item<ToolbarAction>> {
         use crate::chrome::Item;use ToolbarAction::*;
         let item=|label:std::borrow::Cow<'static,str>,action:lenz::catalog::Action|{let mut item=Item::new(label,Run(action));item.disabled=lenz::catalog::Availability::disabled(self,action);item};
@@ -507,52 +514,37 @@ impl App {
             let choices=row.choices.into_iter().map(|e|{let label:std::borrow::Cow<'static,str>=e.label.trim_start_matches(&prefix).to_string().into();item(label,e.action).active(e.current)}).collect();
             Item::new(label,Palette).choices(choices)
         }).collect();
-        Some(Item::new("⚙",Palette).choices(rows))
+        Some(Item::new(DIFF_OPTIONS,Palette).choices(rows))
     }
-    /// Focus: navigation, editing, ⚙ (as in the Overview), ≡ Unchanged, Files and ? — the GUI's Focus toolbar.
-    fn focus_toolbar_items(&self,scope:&lenz::catalog::Scope)->Vec<crate::chrome::Item<ToolbarAction>> {
-        use crate::chrome::Item;use ToolbarAction::*;
-        use lenz::catalog::{Action,HelpAction};use lenz::layout::LayoutCommand as L;
-        let item=|label:std::borrow::Cow<'static,str>,action:Action|{let mut item=Item::new(label,Run(action));item.disabled=lenz::catalog::Availability::disabled(self,action);item};
-        let entries=|entries:Vec<lenz::catalog::Entry>|entries.into_iter().map(|e|item(e.label,e.action).active(e.current)).collect::<Vec<_>>();
-        let mut app_menu=entries(lenz::catalog::comparison_app_menu());app_menu.push(Item::new("Nerd Font icons (Mono)",Icons).active(self.icons.nerd()));
-        let mut items=vec![Item::new("☰",Palette).choices(app_menu)];
-        if self.repository.is_some(){
-            items.push(item("Overview".into(),Action::Layout(L::LeaveFocus)));
-            items.extend([item("◀".into(),Action::Repository(lenz::catalog::RepoAction::Back)),item("▶".into(),Action::Repository(lenz::catalog::RepoAction::Forward))]);
-        }
-        // a PR's reading tab hides the diff: its controls wait for Files changed, as in the GUI
-        if scope.pr_tab.is_none() {
-            items.extend([item("↑".into(),Action::Comparison(Command::PreviousChange)),item("↓".into(),Action::Comparison(Command::NextChange))]);
-            items.extend([item("←".into(),Action::Comparison(Command::PreviousFile)),item("→".into(),Action::Comparison(Command::NextFile))]);
-            if self.visual.image().is_none() && let Some(diff)=self.diff_menu_item(scope){items.push(diff);}
-        }
-        items.push(item("?".into(),Action::Help(HelpAction::Shortcuts)).right());
-        // the PR's tabs, in the bar's middle
-        items.extend(lenz::catalog::pr_tabs(scope).into_iter().map(|e|item(e.label,e.action).active(e.current).center()));
-        items.push(Item::new("⋯",Palette).overflow());
-        items
-    }
-
+    /// The top bar, as in the GUI: ☰, Back and Forward, the command field, Overview or Focus, a pull request's tabs, the
+    /// diff's View options and ?. Changes and files are walked from the panel headings.
     fn toolbar_items(&self)->Vec<crate::chrome::Item<ToolbarAction>> {
         use crate::chrome::Item;use ToolbarAction::*;
-        use lenz::catalog::{Action,RepoAction};use lenz::layout::LayoutCommand as L;
+        use lenz::catalog::{Action,HelpAction,RepoAction};use lenz::layout::LayoutCommand as L;
         let item=|label:std::borrow::Cow<'static,str>,action:Action|{let mut item=Item::new(label,Run(action));item.disabled=lenz::catalog::Availability::disabled(self,action);item};
         let entries=|entries:Vec<lenz::catalog::Entry>|entries.into_iter().map(|e|item(e.label,e.action).active(e.current)).collect::<Vec<_>>();
         let scope=self.scope();
-        if self.layout.shows_focus(self.repository.as_ref().map(|r|&r.core)) {return self.focus_toolbar_items(&scope);}
         let mut app_menu=entries(lenz::catalog::comparison_app_menu());app_menu.push(Item::new("Nerd Font icons (Mono)",Icons).active(self.icons.nerd()));
-        // ☰, then Focus where Focus shows Overview
         let mut items=vec![Item::new("☰",Palette).choices(app_menu)];
-        // as wide as "Overview", so the buttons after it stay put between the views
-        if self.repository.is_some(){items.push(item(" Focus  ".into(),Action::Layout(L::ToggleFocus)));}
-        if self.repository.is_some(){items.extend([item("◀".into(),Action::Repository(RepoAction::Back)),item("▶".into(),Action::Repository(RepoAction::Forward))]);}
-        items.extend([item("↑".into(),Action::Comparison(Command::PreviousChange)),item("↓".into(),Action::Comparison(Command::NextChange))]);
-        items.extend([item("←".into(),Action::Comparison(Command::PreviousFile)),item("→".into(),Action::Comparison(Command::NextFile))]);
-        if let Some(diff)=self.diff_menu_item(&scope){items.push(diff);}
-        items.push(item("?".into(),Action::Help(lenz::catalog::HelpAction::Shortcuts)).right());
+        if self.repository.is_some(){items.extend([item("‹".into(),Action::Repository(RepoAction::Back)),item("›".into(),Action::Repository(RepoAction::Forward))]);}
+        items.push(Item::new(self.icons.label(crate::icons::Icon::Search,if self.popup_area.width<100{"Run a command"}else{"Search or run a command"}).into_owned(),Palette).field());
+        if self.repository.is_some(){
+            let focused=self.layout.focused(self.repository.as_ref().map(|r|&r.core));
+            items.extend([item("Overview".into(),Action::Layout(L::LeaveFocus)).active(!focused).radio().right(),item("Focus".into(),Action::Layout(L::ToggleFocus)).active(focused).radio().right()]);
+        }
+        items.extend(lenz::catalog::pr_tabs(&scope).into_iter().map(|e|item(e.label,e.action).active(e.current).center()));
+        // a PR's reading tab hides the diff: its options wait for Files changed, as in the GUI
+        if scope.pr_tab.is_none() && let Some(diff)=self.diff_menu_item(&scope){items.push(diff.right());}
+        items.push(item("?".into(),Action::Help(HelpAction::Shortcuts)).right());
         items.push(Item::new("⋯",Palette).overflow());
         items
+    }
+    /// The top bar's title: the project (or the two things compared), then the branch or the selection.
+    fn place(&self)->(String,String) {
+        use lenz::selection_title::Mark;use crate::icons::Icon;
+        let place=lenz::selection_title::place(self.session.spec(),self.repository.as_ref().map(|r|&r.core));
+        let icon=|mark|match mark {Mark::Branch=>Some(Icon::Branch),Mark::Commit=>Some(Icon::History),Mark::PullRequest|Mark::Folders=>None};
+        (place.name,place.detail.map_or_else(String::new,|(mark,text)|icon(mark).map_or_else(||text.clone(),|i|self.icons.label(i,&text).into_owned())))
     }
     /// While a new Change Set's first file is read (at most SWAP_WAIT), the last comparison stays on screen; otherwise
     /// remember what was drawn while one is on its way. Only repository views swap Change Sets.
@@ -619,7 +611,7 @@ impl App {
         let Event::Mouse(mouse)=event else{return false;};
         // Find, Go to line and Find in files while typed: a click off their status line closes them, then acts as usual
         if mouse.kind==MouseEventKind::Down(MouseButton::Left) {
-            let on_status=mouse.row==self.diff_area.bottom().saturating_sub(2)&&self.diff_area.contains((mouse.column,mouse.row).into());
+            let on_status=self.status_row.contains((mouse.column,mouse.row).into());
             if !on_status {
                 // find stays open for its marks on a strip
                 let on_strip=self.scrollbar_strips().iter().any(|s|s.1.contains((mouse.column,mouse.row).into()));
@@ -652,12 +644,8 @@ impl App {
         if let Some(repository)=&self.repository&&let Some(notice)=repository.core.notice.as_ref().or(repository.core.picker.error.as_ref()){text.push_str("\n\n");text.push_str(notice);}
         if text.is_empty(){"No status message".into()}else{text}
     }
-    /// Where a pull request's details tab draws: the diff body below the pane headers.
-    pub(crate) fn pr_pane(&self) -> ratatui::layout::Rect {
-        // from the diff area's top: the tabs are in the toolbar, so the diff's title and header rows have nothing to say
-        let a = self.diff_area;
-        ratatui::layout::Rect::new(a.x, a.y, a.width, a.height.saturating_sub(2))
-    }
+    /// Where a pull request's details tab or a Folder Summary draws: the whole comparison, its heading row included.
+    pub(crate) fn pr_pane(&self) -> ratatui::layout::Rect { self.diff_area }
     pub(crate) fn pr_details_shown(&self) -> bool {
         self.repository.as_ref().and_then(|r| r.core.pr.as_ref()).is_some_and(|p| p.details().is_some())
     }
@@ -907,8 +895,10 @@ impl App {
             Event::Resize(w, h) => { self.size = (w, h); true }
             Event::Paste(text) if self.prompt.is_some() => { self.type_text(&text); true }
             Event::Mouse(mouse) if self.prompt.is_none() => {
-                if !self.diff_area.contains((mouse.column,mouse.row).into()){return false;}
-                let count=self.applied_rows() as u16;let start=self.diff_area.bottom().saturating_sub(1+self.applied_panel_height());
+                // a drag may leave over the status bar below, to scroll
+                let below=u16::from(matches!(mouse.kind,MouseEventKind::Drag(_)));
+                if !(ratatui::layout::Rect{height:self.diff_area.height+below,..self.diff_area}).contains((mouse.column,mouse.row).into()){return false;}
+                let count=self.applied_rows() as u16;let start=self.diff_area.bottom().saturating_sub(self.applied_panel_height().saturating_sub(1));
                 if count>0 && mouse.row>=start && mouse.row<start+count && mouse.kind==MouseEventKind::Down(MouseButton::Left){let index=self.session.applied().len()-usize::from(count)+usize::from(mouse.row-start);if let Some(record)=self.session.applied().get(index){self.edit(lenz::edit_session::EditCommand::UndoApplied(record.id));}return true;}
                 let side = self.pane_side(self.pointer_side(mouse.column));
                 match mouse.kind {
@@ -920,9 +910,9 @@ impl App {
                     MouseEventKind::ScrollUp => self.session.scroll(-3.0, side),
                     MouseEventKind::Down(MouseButton::Left) if let Some((side,line))=self.sticky_at(mouse.column,mouse.row) => {self.focus=self.pane_side(side);self.session.go_to_line(side,line+1);}
                     MouseEventKind::Down(MouseButton::Left) => {
-                        if let Some((side,pos,annotation))=self.mouse_position(mouse.column,mouse.row){self.focus=side;if annotation{self.visual.inspect_blame(side,pos.line as usize);}else if mouse.modifiers.contains(KeyModifiers::SHIFT)&&let Some(selection)=self.selection.as_mut().filter(|s|s.side==side){selection.head=pos;}else{let now=std::time::Instant::now();let count=self.mouse_click.filter(|(time,old_side,old_pos,_)|now.duration_since(*time)<std::time::Duration::from_millis(400)&&*old_side==side&&*old_pos==pos).map_or(1,|(_,_,_,count)|count%3+1);self.mouse_click=Some((now,side,pos,count));let lines=self.session.document().map_or(&[][..],|d|d.lines_on(side));self.selection=Some(match count{2|3=>lenz::selection::Selection::word(side,lines,pos),_=>lenz::selection::Selection::caret(side,pos)});if count==3&&let(Some(word),Some(doc))=(self.selection,self.session.document()){let job=lenz::selection::group_job(word,lines,doc.text_arc(side),doc.language(side));let(tx,rx)=std::sync::mpsc::channel();std::thread::spawn(move||{let _=tx.send(job());});self.grouping=Some((word,rx));}}}else{self.focus=side;if mouse.row>=self.diff_area.y+2{self.session.expand(side,mouse.row-self.diff_area.y-2);}}
+                        if let Some((side,pos,annotation))=self.mouse_position(mouse.column,mouse.row){self.focus=side;if annotation{self.visual.inspect_blame(side,pos.line as usize);}else if mouse.modifiers.contains(KeyModifiers::SHIFT)&&let Some(selection)=self.selection.as_mut().filter(|s|s.side==side){selection.head=pos;}else{let now=std::time::Instant::now();let count=self.mouse_click.filter(|(time,old_side,old_pos,_)|now.duration_since(*time)<std::time::Duration::from_millis(400)&&*old_side==side&&*old_pos==pos).map_or(1,|(_,_,_,count)|count%3+1);self.mouse_click=Some((now,side,pos,count));let lines=self.session.document().map_or(&[][..],|d|d.lines_on(side));self.selection=Some(match count{2|3=>lenz::selection::Selection::word(side,lines,pos),_=>lenz::selection::Selection::caret(side,pos)});if count==3&&let(Some(word),Some(doc))=(self.selection,self.session.document()){let job=lenz::selection::group_job(word,lines,doc.text_arc(side),doc.language(side));let(tx,rx)=std::sync::mpsc::channel();std::thread::spawn(move||{let _=tx.send(job());});self.grouping=Some((word,rx));}}}else{self.focus=side;if mouse.row>=self.diff_area.y+HEAD{self.session.expand(side,mouse.row-self.diff_area.y-HEAD);}}
                     }
-                    MouseEventKind::Drag(MouseButton::Left)=>{let top=self.diff_area.y+2;let bottom=self.diff_area.bottom().saturating_sub(3+self.applied_panel_height());if mouse.row<top{self.session.scroll(-3.0,self.focus);}else if mouse.row>bottom{self.session.scroll(3.0,self.focus);}
+                    MouseEventKind::Drag(MouseButton::Left)=>{let top=self.diff_area.y+HEAD;let bottom=self.diff_area.bottom().saturating_sub(1+self.applied_panel_height());if mouse.row<top{self.session.scroll(-3.0,self.focus);}else if mouse.row>bottom{self.session.scroll(3.0,self.focus);}
         if let Some((side,pos,_))=self.mouse_position(mouse.column,mouse.row.clamp(top,bottom.max(top)))&&let Some(selection)=self.selection.as_mut().filter(|s|s.side==side){selection.head=pos;}},
                     _ => return false,
                 }
@@ -1031,7 +1021,7 @@ impl App {
         if self.session.markdown_mode()!=lenz::markdown::PresentationMode::Rendered {self.markdown.clear();}
         let palette=self.palette.clone();
         self.popup_area=area;
-        let items=self.toolbar_items();let body=self.toolbar.draw_with_theme(frame,area,items,&palette,self.theme_revision);
+        let items=self.toolbar_items();self.toolbar.title=self.place();let body=self.toolbar.draw_with_theme(frame,area,items,&palette,self.theme_revision);
         // the bottom row is a full-width bar (panel switches and keys), as in the GUI: side panels end above it
         let footer_row=1.min(body.height);
         let panels=ratatui::layout::Rect{height:body.height-footer_row,..body};
@@ -1048,28 +1038,23 @@ impl App {
         // a PR's Conversation and Commits read without the file list; Files changed has it
         self.navigator.suppressed=self.pr_details_shown();
         let comparison=self.navigator.prepare(self.session.change_set(),&self.session.folders,self.session.current(),repository_shown,repo_area);
-        // the comparison keeps its last row, which the full-width bar draws over
-        let comparison=ratatui::layout::Rect{height:comparison.height+footer_row,..comparison};
         self.diff_area=self.set_search.as_ref().map_or(comparison,|s|s.area(comparison));
         self.visual.pane_ratio=Some(self.pane_ratio);
         self.resizer.grips.clear();
         let image_two_up=self.visual.image().is_some()&&self.visual.image_state().mode()==lenz::image_session::Mode::TwoUp;
         // a Folder Summary has no panes to divide
         if self.diff_area.width>=70&&(self.visual.image().is_none()||image_two_up)&&self.diff_area.height>=4&&!self.markdown_inline()&&self.session.folders.summary().is_none() {
-            self.resizer.grips.push(crate::panes::Grip::vertical(ratatui::layout::Rect::new(self.diff_area.x+self.left_width(),self.diff_area.y+1,1,self.diff_area.height.saturating_sub(3+self.applied_panel_height())),0,self.diff_area.x));
+            self.resizer.grips.push(crate::panes::Grip::vertical(ratatui::layout::Rect::new(self.diff_area.x+self.left_width(),self.diff_area.y+HEAD,1,self.diff_area.height.saturating_sub(HEAD+self.applied_panel_height())),0,self.diff_area.x));
         }
         let applied=self.applied_panel_height();
-        if applied>0 {self.resizer.grips.push(crate::panes::Grip::horizontal(ratatui::layout::Rect::new(self.diff_area.x,self.diff_area.bottom().saturating_sub(2+applied),self.diff_area.width,1),1,self.diff_area.y));}
+        if applied>0 {self.resizer.grips.push(crate::panes::Grip::horizontal(ratatui::layout::Rect::new(self.diff_area.x,self.diff_area.bottom().saturating_sub(applied),self.diff_area.width,1),1,self.diff_area.y));}
         for side in [Side::Left,Side::Right]{self.clamp_horizontal(side);}
         crate::render::draw(self,frame);
         self.hold_comparison(frame.buffer_mut());
         self.resizer.draw(frame.buffer_mut(),&palette);
         if let Some(repo)=&mut self.repository{repo.icons=self.icons;repo.render_in(frame,panels,&palette);}
-        let focused=self.layout.focused(self.repository.as_ref().map(|r|&r.core));
-        // the commit message panel carries the title when it is shown
-        self.navigator.heading=(focused&&self.commit_panel.area.height==0).then(||self.repository.as_ref().and_then(|r|r.core.selection_title()).map(|t|t.text)).flatten();
         self.navigator.icons=self.icons;
-        self.navigator.draw(frame,&palette);
+        self.navigator.draw(frame,&palette);crate::bars::files_arrows(self,frame.buffer_mut());
         self.commit_panel.draw(frame,&palette);
         if let Some(search)=&mut self.set_search{search.render_in(frame,comparison,&palette);}
         if let Some(repo)=&mut self.repository{repo.draw_popup(frame,area,&palette);}
@@ -1228,12 +1213,12 @@ pub(crate) mod tests {
     fn sticky_headers_pin_in_each_pane_and_a_click_jumps() {
         let (_dir, mut app) = sticky_pair();
         let rows = screen_rows(&mut app, 120, 30);
-        let body = (app.diff_area.y + 2) as usize;
+        let body = (app.diff_area.y+1) as usize;
         assert!(rows[body].contains("mod m {"), "{rows:#?}");
         assert!(rows[body + 1].contains("fn old() {") && rows[body + 1].contains("fn new() {"), "each side from its own text: {rows:#?}");
         assert!(rows[body + 2].contains("───"), "a rule under the sticky lines: {rows:#?}");
         assert_eq!(app.sticky_lines().map(|l| l.iter().map(|s| (s.line, s.row)).collect::<Vec<_>>()), [vec![(0, 0), (1, 1)], vec![(0, 0), (1, 1)]]);
-        let (x, y) = (app.diff_area.x + app.left_width() + 12, app.diff_area.y + 3);
+        let (x, y) = (app.diff_area.x + app.left_width() + 12, app.diff_area.y+2);
         pane_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         assert!(app.session.view().frame().right_top <= 1.0, "the click on fn new's sticky line shows it");
     }
@@ -1258,7 +1243,7 @@ pub(crate) mod tests {
         app.interaction(commands::Interaction::StickyScroll);
         assert!(app.sticky_lines().iter().all(Vec::is_empty));
         let rows = screen_rows(&mut app, 120, 30);
-        assert!(!rows[(app.diff_area.y + 2) as usize].contains("mod m {"), "off");
+        assert!(!rows[(app.diff_area.y+1) as usize].contains("mod m {"), "off");
         app.interaction(commands::Interaction::StickyScroll);
         ready(&mut app);
         assert_eq!(app.sticky_lines()[1].len(), 2, "on again");
@@ -1269,7 +1254,7 @@ pub(crate) mod tests {
     fn pane_drag_source_capture_unequal_hit_testing_reset_and_modal_guard() {
         let (dir,mut app)=pair("old alpha\n", "new beta\n");screen(&mut app,120,30);
         app.selection=Some(lenz::selection::Selection::caret(Side::Right,lenz::selection::Pos::new(0,4)));
-        let selection=app.selection;let y=app.diff_area.y+2;let divider=app.diff_area.x+app.left_width();
+        let selection=app.selection;let y=app.diff_area.y+1;let divider=app.diff_area.x+app.left_width();
         pane_mouse(&mut app,MouseEventKind::Down(MouseButton::Left),divider,y);
         pane_mouse(&mut app,MouseEventKind::Drag(MouseButton::Left),84,29);
         pane_mouse(&mut app,MouseEventKind::Up(MouseButton::Left),84,29);
@@ -1390,8 +1375,8 @@ pub(crate) mod tests {
     fn line_column_selection_mouse_and_pending_file_line_share_byte_positions(){
         let(_dir,mut app)=pair("a\n", "安全 café\n");screen(&mut app,120,24);key(&mut app,KeyCode::Char('g'));for c in "1:4".chars(){key(&mut app,KeyCode::Char(c));}key(&mut app,KeyCode::Enter);
         assert_eq!(app.selection.unwrap().head.col,7);app.handle(Event::Key(KeyEvent::new(KeyCode::Right,KeyModifiers::SHIFT)));assert_eq!(app.selection.unwrap().text(app.session.document().unwrap().lines_on(Side::Right)),"c");
-        app.handle(Event::Mouse(crossterm::event::MouseEvent{kind:MouseEventKind::Down(MouseButton::Left),column:70,row:app.diff_area.y+2,modifiers:KeyModifiers::NONE}));assert_eq!(app.selection.unwrap().head.col,3);
-        app.handle(Event::Mouse(crossterm::event::MouseEvent{kind:MouseEventKind::Drag(MouseButton::Left),column:73,row:app.diff_area.y+2,modifiers:KeyModifiers::NONE}));assert!(!app.selection.unwrap().is_empty());
+        app.handle(Event::Mouse(crossterm::event::MouseEvent{kind:MouseEventKind::Down(MouseButton::Left),column:70,row:app.diff_area.y+1,modifiers:KeyModifiers::NONE}));assert_eq!(app.selection.unwrap().head.col,3);
+        app.handle(Event::Mouse(crossterm::event::MouseEvent{kind:MouseEventKind::Drag(MouseButton::Left),column:73,row:app.diff_area.y+1,modifiers:KeyModifiers::NONE}));assert!(!app.selection.unwrap().is_empty());
     }
 
     #[test]
@@ -1656,7 +1641,7 @@ pub(crate) mod tests {
     #[test]
     fn mouse_word_line_and_offscreen_drag_use_shared_selection(){
         let (_dir,mut app)=pair("old word\n",&("new word\n".repeat(80)));screen(&mut app,100,20);
-        let source_y=app.diff_area.y+2;let click=|kind,row|Event::Mouse(crossterm::event::MouseEvent{kind,column:62,row,modifiers:KeyModifiers::NONE});
+        let source_y=app.diff_area.y+1;let click=|kind,row|Event::Mouse(crossterm::event::MouseEvent{kind,column:62,row,modifiers:KeyModifiers::NONE});
         app.handle(click(MouseEventKind::Down(MouseButton::Left),source_y));app.handle(click(MouseEventKind::Down(MouseButton::Left),source_y));
         assert_eq!(app.selection.unwrap().text(app.session.document().unwrap().lines_on(Side::Right)),"word");
         app.handle(click(MouseEventKind::Down(MouseButton::Left),source_y));let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);while app.selection.unwrap().text(app.session.document().unwrap().lines_on(Side::Right))=="word"{assert!(std::time::Instant::now()<deadline);std::thread::sleep(std::time::Duration::from_millis(2));app.poll();}assert_eq!(app.selection.unwrap().text(app.session.document().unwrap().lines_on(Side::Right)),"new word\n","without a grammar the third click takes the line");

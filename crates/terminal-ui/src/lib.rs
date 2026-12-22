@@ -1,4 +1,5 @@
 //! Terminal transport and cell placement for the shared one-line editor. No GUI dependency.
+pub mod frame;
 pub mod tree;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

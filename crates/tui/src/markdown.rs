@@ -1983,7 +1983,7 @@ mod tests {
         let (dir,mut app)=pair();draw(&mut app,160,36);
         app.comparison_command(lenz::commands::Command::SetPresentation(PresentationMode::Rendered));ready(&mut app);draw(&mut app,160,36);ready(&mut app);draw(&mut app,160,36);
         app.markdown_select_all();let selected=app.session.markdown_selection();
-        let y=app.diff_area.y+2;let divider=app.diff_area.x+app.left_width();
+        let y=app.diff_area.y+1;let divider=app.diff_area.x+app.left_width();
         let mouse=|kind,x|Event::Mouse(crossterm::event::MouseEvent{kind,column:x,row:y,modifiers:KeyModifiers::NONE});
         app.handle(mouse(MouseEventKind::Down(MouseButton::Left),divider));app.handle(mouse(MouseEventKind::Drag(MouseButton::Left),110));app.handle(mouse(MouseEventKind::Up(MouseButton::Left),110));draw(&mut app,160,36);
         assert_eq!(app.session.markdown_selection(),selected);
@@ -2000,7 +2000,7 @@ mod tests {
         for mode in [PresentationMode::Source,PresentationMode::Rendered] {
             app.comparison_command(lenz::commands::Command::SetPresentation(mode));ready(&mut app);terminal.draw(|f|app.render(f)).unwrap();ready(&mut app);terminal.draw(|f|app.render(f)).unwrap();
             if mode==PresentationMode::Rendered {app.markdown_select_all();}
-            let selection=app.session.markdown_selection();let source_selection=app.selection;let y=app.diff_area.y+2;
+            let selection=app.session.markdown_selection();let source_selection=app.selection;let y=app.diff_area.y+1;
             let mouse=|kind,x|Event::Mouse(crossterm::event::MouseEvent{kind,column:x,row:y,modifiers:KeyModifiers::NONE});
             app.handle(mouse(MouseEventKind::Down(MouseButton::Left),app.diff_area.x+app.left_width()));
             let mut times=Vec::new();for i in 0..240 {let started=std::time::Instant::now();app.handle(mouse(MouseEventKind::Drag(MouseButton::Left),40+(i%80)as u16));terminal.draw(|f|app.render(f)).unwrap();times.push(started.elapsed().as_secs_f64()*1000.0);if i%20==0 {peak=peak.max(crate::perf::rss_mib().unwrap_or(0.0));}}
@@ -2046,7 +2046,7 @@ mod tests {
         assert!(syntax.upgrade().is_some());
         for (w, h) in [(1, 1), (32, 12), (160, 36), (8, 3), (160, 36)] {
             draw(&mut app, w, h);
-            if app.diff_area.height >= 4 {
+            if app.diff_area.height >= 2 {
                 assert_eq!(
                     app.markdown.layout.as_ref().unwrap().widths,
                     // less each pane's scrollbar column

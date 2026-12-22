@@ -92,10 +92,10 @@ fn files_pane_horizontal_keys_do_not_move_the_diff_selection() {
     let (_dir, mut app) = pair("old words\n", "new words\n");
     app.navigator.visible = Some(true);
     let screen = draw(&mut app, 160, 30);
-    let at = (app.diff_area.x + app.diff_area.width / 2 + 12, app.diff_area.y + 2);
+    let at = (app.diff_area.x + app.diff_area.width / 2 + 12, app.diff_area.y+1);
     click(&mut app, at);
     let selection = app.selection.unwrap();
-    click(&mut app, locate(&screen, "Files (1)"));
+    click(&mut app, locate(&screen, "Changes  1"));
     for code in [KeyCode::Left, KeyCode::Right] {
         key(&mut app, code);
         assert_eq!(app.selection, Some(selection));
@@ -118,7 +118,7 @@ fn clicking_diff_transfers_keyboard_focus_from_repository_log() {
     ready(&mut app);
     draw(&mut app, 160, 40);
     app.repository.as_mut().unwrap().core.execute(RepositoryCommand::Focus(Pane::Log));
-    let at = (app.diff_area.x + 12, app.diff_area.y + 2);
+    let at = (app.diff_area.x + 12, app.diff_area.y+1);
     click(&mut app, at);
     assert_eq!(app.repository.as_ref().unwrap().core.picker.focus, Pane::Diff);
     let before = app.selection.unwrap();
@@ -131,7 +131,7 @@ fn search_prompt_and_results_movement_do_not_move_the_diff_caret() {
     for query in ["", "unmatched"] {
     let (_dir, mut app) = pair("old words\n", "new words\n");
     draw(&mut app, 160, 30);
-    let at = (app.diff_area.x + app.diff_area.width / 2 + 12, app.diff_area.y + 2);
+    let at = (app.diff_area.x + app.diff_area.width / 2 + 12, app.diff_area.y+1);
     click(&mut app, at);
     let selection = app.selection;
     app.handle(Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)));
@@ -158,13 +158,13 @@ fn files_keep_navigation_focus_after_search_and_mouse_wheel() {
     let mut app = App::open(req, dir.path().into());
     ready(&mut app);
     let screen = draw(&mut app, 160, 30);
-    click(&mut app, locate(&screen, " M 00.txt"));
+    click(&mut app, locate(&screen, "  00.txt"));
     key(&mut app, KeyCode::Down); ready(&mut app);
     assert_eq!(app.session.current(), 1);
     key(&mut app, KeyCode::End); ready(&mut app);
     assert_eq!(app.session.current(), 39);
     let screen = draw(&mut app, 160, 30);
-    let at = locate(&screen, "Files (40)");
+    let at = locate(&screen, "Changes  40");
     let anchor = app.session.view().anchor_line();
     app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::ScrollUp, column: at.0, row: at.1, modifiers: KeyModifiers::NONE }));
     assert_eq!(app.session.view().anchor_line(), anchor);
@@ -173,7 +173,7 @@ fn files_keep_navigation_focus_after_search_and_mouse_wheel() {
     for c in "no-matches".chars() { key(&mut app, KeyCode::Char(c)); }
     key(&mut app, KeyCode::Enter); ready(&mut app);
     let screen = draw(&mut app, 160, 30);
-    click(&mut app, locate(&screen, "Files (40)"));
+    click(&mut app, locate(&screen, "Changes  40"));
     key(&mut app, KeyCode::Up); ready(&mut app);
     assert_eq!(app.session.current(), 38, "search must give keyboard focus back to the clicked files pane");
     draw(&mut app, 35, 8);
@@ -185,7 +185,7 @@ fn tab_and_shift_tab_reach_files_without_a_repository_picker() {
     let (_dir, mut app) = pair("old words\n", "new words\n");
     app.navigator.visible = Some(true);
     let screen = draw(&mut app, 160, 30);
-    let at = (app.diff_area.x + 12, app.diff_area.y + 2);
+    let at = (app.diff_area.x + 12, app.diff_area.y+1);
     click(&mut app, at);
     key(&mut app, KeyCode::BackTab);
     assert!(app.navigator.focused);
@@ -196,7 +196,7 @@ fn tab_and_shift_tab_reach_files_without_a_repository_picker() {
     assert_eq!(app.focus, lenz::view::Side::Right);
     key(&mut app, KeyCode::Tab);
     assert!(app.navigator.focused);
-    click(&mut app, locate(&screen, "Files (1)"));
+    click(&mut app, locate(&screen, "Changes  1"));
     key(&mut app, KeyCode::BackTab);
     assert!(!app.navigator.focused);
     assert_eq!(app.focus, lenz::view::Side::Right);
@@ -204,14 +204,14 @@ fn tab_and_shift_tab_reach_files_without_a_repository_picker() {
 #[test]
 fn gui_like_toolbar_dropdown_uses_real_mouse_and_keyboard() {
     let (_dir,mut app)=pair(" a \n","a\n");
-    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"⚙"));
+    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"View ▾"));
     let screen=draw(&mut app,160,30);for row in ["Layout: Split","Whitespace: Compare all","Highlight: Words","Scroll: Shared"] {assert!(text(&screen).contains(row),"{row}");}
     click(&mut app,locate(&screen,"Whitespace:"));let screen=draw(&mut app,160,30);assert!(text(&screen).contains("Ignore + trim chunks"));
     key(&mut app,KeyCode::Down);key(&mut app,KeyCode::Down);key(&mut app,KeyCode::Enter);ready(&mut app);assert_eq!(app.session.options().whitespace,lenz_engine::WhitespaceMode::Ignore);
-    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"⚙"));let screen=draw(&mut app,160,30);assert!(text(&screen).contains("Whitespace: Ignore"));click(&mut app,locate(&screen,"Highlight:"));
+    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"View ▾"));let screen=draw(&mut app,160,30);assert!(text(&screen).contains("Whitespace: Ignore"));click(&mut app,locate(&screen,"Highlight:"));
     key(&mut app,KeyCode::Down);key(&mut app,KeyCode::Enter);ready(&mut app);assert_eq!(app.session.options().highlight,lenz_engine::HighlightLevel::Char);
-    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"⚙"));let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Scroll:"));key(&mut app,KeyCode::Down);key(&mut app,KeyCode::Enter);assert_eq!(app.session.view().mode(),lenz::view::ScrollMode::Aligned);
-    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"⚙"));let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Layout:"));key(&mut app,KeyCode::Down);key(&mut app,KeyCode::Enter);assert!(app.session.view().unified(),"Layout is in the Diff menu");
+    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"View ▾"));let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Scroll:"));key(&mut app,KeyCode::Down);key(&mut app,KeyCode::Enter);assert_eq!(app.session.view().mode(),lenz::view::ScrollMode::Aligned);
+    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"View ▾"));let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Layout:"));key(&mut app,KeyCode::Down);key(&mut app,KeyCode::Enter);assert!(app.session.view().unified(),"Layout is in the Diff menu");
 }
 fn git(dir:&std::path::Path,args:&[&str]) {
     let result=std::process::Command::new("git").args(["-c","user.name=Tester","-c","user.email=test@example.com","-c","core.hooksPath=/dev/null","-c","commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
@@ -232,7 +232,7 @@ fn gui_like_log_lists_commit_files_and_clicks_open_the_correct_file() {
     let screen=draw(&mut app,160,40);
     let repository_diff=app.repository.as_ref().unwrap().area(app.popup_area);
     assert!(app.diff_area.x>repository_diff.x,"commit file navigator must sit beside the diff");
-    assert!(text(&screen).contains("Files (3)"));
+    assert!(text(&screen).contains("Changes  3"));
     let (x,y)=locate(&screen,"second.rs");assert!(x<app.diff_area.x);
     click(&mut app,(x,y));ready(&mut app);
     assert_eq!(app.session.comparisons()[app.session.current()].path,"beta/second.rs");
@@ -247,7 +247,7 @@ fn gui_like_log_lists_commit_files_and_clicks_open_the_correct_file() {
     app.repository.as_mut().unwrap().core.execute(RepositoryCommand::Focus(Pane::Log));
     key(&mut app,KeyCode::End);ready(&mut app);
     let screen=draw(&mut app,160,40);
-    assert!(text(&screen).contains("Files (2)"));
+    assert!(text(&screen).contains("Changes  2"));
     assert!(!text(&screen).contains("second.rs"),"stale commit files must disappear");
     key(&mut app,KeyCode::F(1));
     let help=draw(&mut app,160,40);
@@ -274,13 +274,13 @@ fn help_is_a_readable_scrollable_shortcut_table_at_narrow_sizes() {
 #[test]
 fn narrow_toolbar_keeps_last_controls_and_dropdown_choices_reachable() {
     let (_dir,mut app)=pair("old\n","new\n");
-    // At 35 columns everything fits (no ⋯); at 20 the last buttons fold into ⋯.
+    // At 35 columns everything fits (no ⋯); at 12 the last buttons fold into ⋯.
     let screen=draw(&mut app,35,12);assert!(!text(&screen).contains("⋯")&&text(&screen).contains("↑")&&text(&screen).contains("?"));
-    let screen=draw(&mut app,20,6);let bar:String=(0..20).map(|x|screen[(x,0)].symbol().to_string()).collect();assert!(text(&screen).contains("⋯")&&!bar.contains("?"),"{bar}");
+    let screen=draw(&mut app,12,6);let bar:String=(0..12).map(|x|screen[(x,0)].symbol().to_string()).collect();assert!(text(&screen).contains("⋯")&&!bar.contains("?"),"{bar}");
     assert!(app.handle(Event::Key(KeyEvent::new(KeyCode::F(10),KeyModifiers::ALT))));key(&mut app,KeyCode::End);key(&mut app,KeyCode::Enter);key(&mut app,KeyCode::End);
-    let s=text(&draw(&mut app,20,6));assert!(s.contains("All commands…"),"{s}");key(&mut app,KeyCode::Enter);assert!(app.command_palette.is_some());
+    let s=text(&draw(&mut app,12,6));assert!(s.contains("All com"),"{s}");key(&mut app,KeyCode::Enter);assert!(app.command_palette.is_some());
     typed(&mut app,"keyboard");key(&mut app,KeyCode::Enter);assert!(app.prompt==Some(crate::app::Prompt::Help));assert!(text(&draw(&mut app,35,12)).contains("Keyboard shortcuts"));key(&mut app,KeyCode::Esc);
-    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"⚙"));let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Whitespace:"));key(&mut app,KeyCode::End);
+    let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"View ▾"));let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Whitespace:"));key(&mut app,KeyCode::End);
     assert!(text(&draw(&mut app,160,8)).contains("Ignore + trim chunks"));key(&mut app,KeyCode::Enter);ready(&mut app);assert_eq!(app.session.options().whitespace,lenz_engine::WhitespaceMode::IgnoreTrimChunks);
 }
 
@@ -407,7 +407,7 @@ fn discard_app()->(tempfile::TempDir,App){
 }
 fn action_ready(app:&mut App){let until=std::time::Instant::now()+std::time::Duration::from_secs(5);while app.session.file_actions().busy(){app.poll();assert!(std::time::Instant::now()<until);std::thread::sleep(std::time::Duration::from_millis(2));}}
 fn file_context(app:&mut App,action:lenz::file_actions::FileAction){
-    let screen=draw(app,160,30);let(x,y)=locate(&screen,"M file.txt");app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Right),column:x,row:y,modifiers:KeyModifiers::NONE}));
+    let screen=draw(app,160,30);let(x,y)=locate(&screen,"  file.txt");app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Right),column:x,row:y,modifiers:KeyModifiers::NONE}));
     let menu=draw(app,160,30);let at=locate(&menu,action.label());click(app,at);action_ready(app);
 }
 #[test]
@@ -426,7 +426,7 @@ fn tui_file_right_click_discard_is_modal_preserves_index_and_undo_survives_refre
 fn tui_text_context_preserves_selection_and_never_leaks_menu_navigation(){
     let(_dir,mut app)=pair("old\n","new\n");ready(&mut app);draw(&mut app,160,30);
     let side=lenz::view::Side::Right;app.selection=Some(lenz::selection::Selection::all(side,app.session.document().unwrap().lines_on(side)));let selection=app.selection;
-    app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Right),column:app.diff_area.x+app.diff_area.width/2+10,row:app.diff_area.y+2,modifiers:KeyModifiers::NONE}));let menu=draw(&mut app,160,30);assert!(text(&menu).contains("Copy selection"));assert!(locate(&menu,"All commands…").1.saturating_sub(locate(&menu,"Copy selection").1)<12);assert!(text(&menu).contains("All commands…"));assert!(!text(&menu).contains("Apply current change"),"outside-workspace text omits permanent read-only edits");
+    app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Right),column:app.diff_area.x+app.diff_area.width/2+10,row:app.diff_area.y+1,modifiers:KeyModifiers::NONE}));let menu=draw(&mut app,160,30);assert!(text(&menu).contains("Copy selection"));assert!(locate(&menu,"All commands…").1.saturating_sub(locate(&menu,"Copy selection").1)<12);assert!(text(&menu).contains("All commands…"));assert!(!text(&menu).contains("Apply current change"),"outside-workspace text omits permanent read-only edits");
     let at=locate(&menu,"All commands…");click(&mut app,at);assert!(app.command_palette.is_some());assert!(text(&draw(&mut app,160,30)).contains("Commands:"));key(&mut app,KeyCode::Esc);
     app.handle(Event::Key(KeyEvent::new(KeyCode::F(10),KeyModifiers::SHIFT)));
     for code in [KeyCode::End,KeyCode::Up,KeyCode::Left,KeyCode::Right]{key(&mut app,code);assert_eq!(app.selection,selection);}
@@ -445,7 +445,7 @@ fn tui_commit_right_click_compares_with_working_tree_and_exposes_details(){
 fn horizontal_wheel_and_keyboard_scroll_only_the_target_text_pane_in_independent() {
     let (_dir,mut app)=pair(&format!("LEFT{}\n","x".repeat(300)),&format!("RIGHT{}\n","y".repeat(300)));
     app.navigator.visible=Some(false);draw(&mut app,100,20);independent(&mut app);
-    let at=(app.diff_area.x+app.diff_area.width-10,app.diff_area.y+2);
+    let at=(app.diff_area.x+app.diff_area.width-10,app.diff_area.y+1);
     let anchor=app.session.view().anchor_line();
     app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::ScrollRight,column:at.0,row:at.1,modifiers:KeyModifiers::NONE}));
     let screen=text(&draw(&mut app,100,20));assert!(screen.contains("LEFT"));assert!(!screen.contains("RIGHT"),"right horizontal wheel must reach the diff");assert_eq!(app.session.view().anchor_line(),anchor);
@@ -463,7 +463,7 @@ fn horizontal_wheel_and_keyboard_scroll_only_the_target_text_pane_in_independent
 fn horizontal_scroll_moves_both_sides_unless_independent() {
     let (_dir,mut app)=pair(&format!("LEFT{}\n","x".repeat(300)),&format!("RIGHT{}\n","y".repeat(30)));
     app.navigator.visible=Some(false);draw(&mut app,100,20);
-    let at=(app.diff_area.x+app.diff_area.width-10,app.diff_area.y+2);
+    let at=(app.diff_area.x+app.diff_area.width-10,app.diff_area.y+1);
     app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::ScrollRight,column:at.0,row:at.1,modifiers:KeyModifiers::NONE}));
     let screen=text(&draw(&mut app,100,20));assert!(!screen.contains("LEFT")&&!screen.contains("RIGHT"),"both Sides moved");
     assert!(app.horizontal[0]>0);assert_eq!(app.horizontal[0],app.horizontal[1]);
@@ -483,7 +483,7 @@ fn independent(app:&mut App){
 #[test]
 fn horizontal_scroll_clamps_wide_tabs_on_resize_and_stays_inside_modals(){
     let (dir,mut app)=pair("LEFT\n",&format!("{}END\n","界\t".repeat(20)));app.navigator.visible=Some(false);draw(&mut app,100,20);independent(&mut app);
-    let at=(app.diff_area.right()-10,app.diff_area.y+2);
+    let at=(app.diff_area.right()-10,app.diff_area.y+1);
     for _ in 0..100{app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::ScrollRight,column:at.0,row:at.1,modifiers:KeyModifiers::NONE}));}
     let screen=text(&draw(&mut app,100,20));assert!(screen.contains("END"));assert!(screen.contains("LEFT"));let offsets=app.horizontal;
     app.handle(Event::Key(KeyEvent::new(KeyCode::F(10),KeyModifiers::SHIFT)));
@@ -634,9 +634,9 @@ fn markdown_tui_code_tables_keep_horizontal_input_and_pointer_side() {
     let src="```rust\nfn very_long_name() { let 安全 = 123456789; } // beyond viewport\n```\n\n| Name | Amount |\n| :--- | ---: |\n| a long column with 安全 | 12345678901234567890 |\n";
     let (_dir,mut app)=pair_markdown(&src.replace("123456789", "987654321"),src);independent(&mut app);let screen=rendered_markdown(&mut app,100,24);
     assert!(text(&screen).contains("fn very_long_name"));let old_focus=app.focus;
-    app.handle(Event::Mouse(MouseEvent {kind:MouseEventKind::ScrollRight,column:app.diff_area.x+2,row:app.diff_area.y+2,modifiers:KeyModifiers::NONE}));
+    app.handle(Event::Mouse(MouseEvent {kind:MouseEventKind::ScrollRight,column:app.diff_area.x+2,row:app.diff_area.y+1,modifiers:KeyModifiers::NONE}));
     assert!(app.horizontal[0]>0);assert_eq!(app.horizontal[1],0);assert_eq!(app.focus,old_focus);
-    let screen=draw(&mut app,100,24);let left_cells=(0..50).map(|x|screen[(x,app.diff_area.y+2)].symbol()).collect::<String>();assert!(!left_cells.contains("fn very_long_name"));
+    let screen=draw(&mut app,100,24);let left_cells=(0..50).map(|x|screen[(x,app.diff_area.y+1)].symbol()).collect::<String>();assert!(!left_cells.contains("fn very_long_name"));
     app.focus=Side::Right;modified_key(&mut app,KeyCode::Right,KeyModifiers::CONTROL|KeyModifiers::ALT);assert!(app.horizontal[1]>0);
     key(&mut app,KeyCode::End);draw(&mut app,100,24);key(&mut app,KeyCode::Up);assert!(text(&draw(&mut app,100,24)).contains("Amount"));
 }
@@ -656,7 +656,7 @@ fn markdown_tui_hidden_pane_keyboard_focus_and_wheel_do_not_leak() {
     key(&mut app,KeyCode::Tab);assert_eq!(app.focus,Side::Right);draw(&mut app,32,12);modified_key(&mut app,KeyCode::Right,KeyModifiers::SHIFT);assert_eq!(app.session.markdown_selection().unwrap().side,Side::Right);assert_ne!(app.session.markdown_selection().unwrap(),left);
     key(&mut app,KeyCode::Esc);app.session.execute(lenz::commands::Command::SetScroll(lenz::view::ScrollMode::Aligned));draw(&mut app,160,36);
     let left=app.session.markdown_anchor(Side::Left);
-    app.handle(Event::Mouse(MouseEvent {kind:MouseEventKind::ScrollDown,column:app.diff_area.right()-2,row:app.diff_area.y+2,modifiers:KeyModifiers::NONE}));draw(&mut app,160,36);assert_eq!(app.session.markdown_anchor(Side::Left),left);
+    app.handle(Event::Mouse(MouseEvent {kind:MouseEventKind::ScrollDown,column:app.diff_area.right()-2,row:app.diff_area.y+1,modifiers:KeyModifiers::NONE}));draw(&mut app,160,36);assert_eq!(app.session.markdown_anchor(Side::Left),left);
 }
 
 #[test]
@@ -708,7 +708,7 @@ fn markdown_tui_pending_render_request_blocks_source_caret_and_write_shortcuts()
     let (dir,mut app)=pair_markdown("# Old\n", "# New\n");let screen=draw(&mut app,160,36);
     let selection=lenz::selection::Selection::caret(lenz::view::Side::Right,lenz::selection::Pos::new(0,2));app.selection=Some(selection);
     click(&mut app,locate(&screen,"Side by side"));assert!(app.session.markdown_loading());
-    let at=(app.diff_area.right()-4,app.diff_area.y+2);click(&mut app,at);modified_key(&mut app,KeyCode::Down,KeyModifiers::SHIFT);modified_key(&mut app,KeyCode::Char('a'),KeyModifiers::CONTROL);
+    let at=(app.diff_area.right()-4,app.diff_area.y+1);click(&mut app,at);modified_key(&mut app,KeyCode::Down,KeyModifiers::SHIFT);modified_key(&mut app,KeyCode::Char('a'),KeyModifiers::CONTROL);
     assert_eq!(app.selection,Some(selection));modified_key(&mut app,KeyCode::Right,KeyModifiers::ALT|KeyModifiers::SHIFT);modified_key(&mut app,KeyCode::Char('z'),KeyModifiers::CONTROL);assert_eq!(std::fs::read(dir.path().join("right.md")).unwrap(),b"# New\n");
     click(&mut app,locate(&screen,"Source"));ready(&mut app);assert_eq!(app.session.markdown_mode(),lenz::markdown::PresentationMode::Source);
 }
@@ -745,7 +745,7 @@ fn markdown_tui_source_switch_restores_visible_line_inside_long_code_block() {
     key(&mut app, KeyCode::Up);
     let screen = draw(&mut app, 160, 36);
     let x = app.diff_area.x + app.diff_area.width / 2 + 3; // past the change-mark margin
-    let y = app.diff_area.y + 2;
+    let y = app.diff_area.y+1;
     let visible = (x..screen.area.width)
         .map(|x| screen[(x, y)].symbol())
         .collect::<String>();
@@ -766,7 +766,7 @@ fn markdown_tui_quoted_code_horizontal_maximum_reveals_unique_suffix() {
     let src = format!("> ```text\n> {line}\n> ```\n");
     let (_dir, mut app) = pair_markdown(&src.replace("aaa", "bbb"), &src);
     rendered_markdown(&mut app, 160, 36);
-    let at = (app.diff_area.right() - 2, app.diff_area.y + 2);
+    let at = (app.diff_area.right() - 2, app.diff_area.y+1);
     for _ in 0..100 {
         app.handle(Event::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollRight,
@@ -1053,7 +1053,7 @@ fn markdown_tui_actual_empty_constructor_lists_all_commands_and_stays_source() {
 
 fn markdown_right_text(app: &App, screen: &Buffer) -> String {
     let x=if app.diff_area.width<70 {app.diff_area.x}else{app.diff_area.x+app.diff_area.width/2+1};
-    (app.diff_area.y+2..app.diff_area.bottom().saturating_sub(2)).flat_map(|y|(x..app.diff_area.right()).map(move |x|screen[(x,y)].symbol())).collect()
+    (app.diff_area.y+1..app.diff_area.bottom().saturating_sub(2)).flat_map(|y|(x..app.diff_area.right()).map(move |x|screen[(x,y)].symbol())).collect()
 }
 
 #[test]
@@ -1148,7 +1148,7 @@ fn active_toolbar_text_stays_readable_in_light_accent_themes() {
     let ratatui::style::Color::Rgb(r,g,b)=cell.fg else {panic!("theme RGB text")};
     let fg=(u32::from(r)<<16)|(u32::from(g)<<8)|u32::from(b);
     assert!(lenz::theme::contrast(fg,palette.selected_bg)>=3.0);
-    assert!(cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+    assert_eq!(cell.bg,crate::chrome::color(palette.selected_bg));
 }
 
 #[test]
@@ -1160,7 +1160,7 @@ fn nerd_files_keep_names_status_and_click_targets_in_both_themes() {
         app.navigator.visible=Some(true);
         let screen=draw(&mut app,100,24);
         assert!(text(&screen).contains("\u{f15c} right.txt"));
-        click(&mut app,locate(&screen,"right.txt"));
+        click(&mut app,locate(&screen,"\u{f15c} right.txt"));
         assert_eq!(app.session.current(),0);
         assert_eq!(std::fs::read_to_string(dir.path().join("right.txt")).unwrap(),"new\n");
         app.icons=crate::icons::Icons::Plain;
@@ -1176,10 +1176,10 @@ fn compact_toolbar_keeps_primary_actions_and_mouse_palettes_modal() {
     let (dir,mut app)=crate::app::tests::writable_pair(&"old\n".repeat(80),&"new\n".repeat(80));
     app.icons=crate::icons::Icons::Plain;
     let screen=draw(&mut app,80,24);assert!(app.diff_area.y<=2);
-    for label in ["☰","↑","↓","⚙","Files"] {assert!(text(&screen).contains(label),"{label}");}
+    for label in ["☰","↑","↓","View ▾","Files"] {assert!(text(&screen).contains(label),"{label}");}
     click(&mut app,locate(&screen,"F10 commands"));typed(&mut app,"find");key(&mut app,KeyCode::Enter);assert!(app.prompt==Some(crate::app::Prompt::Search));key(&mut app,KeyCode::Esc);
     let before=app.session.view().frame();let bytes=std::fs::read(dir.path().join("right.txt")).unwrap();
-    let screen=draw(&mut app,80,24);click(&mut app,locate(&screen,"⚙"));assert!(app.toolbar.menu_open());
+    let screen=draw(&mut app,80,24);click(&mut app,locate(&screen,"View ▾"));assert!(app.toolbar.menu_open());
     let reason=text(&draw(&mut app,80,24));assert!(reason.contains("Whitespace:"));
     app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::ScrollDown,column:40,row:12,modifiers:KeyModifiers::NONE}));assert_eq!(app.session.view().frame(),before);key(&mut app,KeyCode::Esc);
     let screen=draw(&mut app,48,16);click(&mut app,locate(&screen,"☰"));let screen=draw(&mut app,48,16);click(&mut app,locate(&screen,"About Lenz"));assert!(app.about.is_some());
@@ -1188,7 +1188,7 @@ fn compact_toolbar_keeps_primary_actions_and_mouse_palettes_modal() {
     key(&mut app,KeyCode::Char('w'));assert_eq!(std::fs::read(dir.path().join("right.txt")).unwrap(),bytes);key(&mut app,KeyCode::Esc);
     let screen=draw(&mut app,80,24);click(&mut app,locate(&screen,"☰"));let screen=draw(&mut app,80,24);let options=app.session.options();
     app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::ScrollDown,column:40,row:12,modifiers:KeyModifiers::NONE}));assert_eq!(app.session.options(),options);assert_eq!(app.session.view().frame(),before);
-    click(&mut app,locate(&screen,"Nerd Font icons"));assert!(app.icons.nerd());let screen=draw(&mut app,80,24);assert!(text(&screen).contains("\u{f07b} Files"));assert!(text(&screen).contains("?"));assert_eq!(std::fs::read(dir.path().join("right.txt")).unwrap(),bytes);
+    click(&mut app,locate(&screen,"Nerd Font icons"));assert!(app.icons.nerd());let screen=draw(&mut app,80,24);assert!(text(&screen).contains("\u{f002} Run a command"));assert!(text(&screen).contains("?"));assert_eq!(std::fs::read(dir.path().join("right.txt")).unwrap(),bytes);
 }
 
 #[test]
@@ -1200,7 +1200,7 @@ fn palette_find_targets_files_and_commits_and_repository_palette_rows_click() {
     for path in ["a.txt","b.txt"]{std::fs::write(dir.path().join(path),"new\n").unwrap();}
     let req=lenz::cli::parse(&["log".into()],dir.path()).unwrap();let mut app=App::open(req,dir.path().into());ready(&mut app);
     app.repository.as_mut().unwrap().core.execute(RepositoryCommand::SelectRow{row:0,extend:false,two:false});ready(&mut app);
-    app.icons=crate::icons::Icons::Plain;let screen=draw(&mut app,160,36);click(&mut app,locate(&screen,"Files (2)"));let spec=app.session.spec().clone();let file=app.session.current();
+    app.icons=crate::icons::Icons::Plain;let screen=draw(&mut app,160,36);click(&mut app,locate(&screen,"Changes  2"));let spec=app.session.spec().clone();let file=app.session.current();
     let screen=draw(&mut app,160,36);click(&mut app,locate(&screen,"F10 commands"));typed(&mut app,"find");key(&mut app,KeyCode::Enter);assert!(app.navigator.search.active());assert!(app.prompt.is_none());key(&mut app,KeyCode::Esc);
     app.navigator.focused=false;app.repository.as_mut().unwrap().core.execute(RepositoryCommand::Focus(Pane::Log));
     let screen=draw(&mut app,160,36);click(&mut app,locate(&screen,"F10 commands"));typed(&mut app,"find");key(&mut app,KeyCode::Enter);assert!(app.repository.as_ref().unwrap().core.picker.pane_search.active());assert!(app.prompt.is_none());key(&mut app,KeyCode::Char('I'));assert_eq!(app.session.spec(),&spec);assert_eq!(app.session.current(),file);
@@ -1397,31 +1397,31 @@ fn tui_toolbar_is_lean_and_its_menus_come_from_the_catalog() {
     let (_dir, mut app) = pair("a\nb\n", "a\nB\n");
     let screen = draw(&mut app, 160, 30);
     let bar: String = (0..160).map(|x| screen[(x, 0)].symbol().to_string()).collect();
-    for label in ["☰", "↑", "↓", "⚙", "?"] { assert!(bar.contains(label), "{label}: {bar}"); }
+    for label in ["☰", "Search or run a command", "View ▾", "?"] { assert!(bar.contains(label), "{label}: {bar}"); }
     assert!(!bar.contains("⋯"), "no ⋯ when every button fits: {bar}");
     assert!(bar.trim_end().ends_with('?'), "? at the right end, as in the GUI: {bar}");
-    for gone in ["Find", "Edit ▾", "View ▾", "More ▾", "Prev", "Next"] { assert!(!bar.contains(gone), "{gone}: {bar}"); }
+    for gone in ["Find", "Edit ▾", "↑", "More ▾", "Prev", "Next"] { assert!(!bar.contains(gone), "{gone}: {bar}"); }
     click(&mut app, locate(&screen, "☰"));
     let menu = text(&draw(&mut app, 160, 30));
     for label in ["Settings…", "Change theme", "Keyboard shortcuts", "Report last error"] { assert!(menu.contains(label), "{label}"); }
     key(&mut app, KeyCode::Esc);
     let screen = draw(&mut app, 160, 30);
-    click(&mut app, locate(&screen, "⚙"));
+    click(&mut app, locate(&screen, "View ▾"));
     let menu = text(&draw(&mut app, 160, 30));
     for label in ["Layout: Split", "Highlight: Words", "Scroll: Shared"] { assert!(menu.contains(label), "{label}"); }
     key(&mut app, KeyCode::Esc);
     let screen = draw(&mut app, 160, 30);
-    click(&mut app, locate(&screen, "⚙"));
+    click(&mut app, locate(&screen, "View ▾"));
     let menu = draw(&mut app, 160, 30);
     click(&mut app, locate(&menu, "Whitespace"));
     let menu = draw(&mut app, 160, 30);
     click(&mut app, locate(&menu, "Trim"));
     assert_eq!(app.session.options().whitespace, lenz_engine::WhitespaceMode::Trim);
     // narrower: everything still fits, so no ⋯; it comes back when buttons have to fold (see the narrow-toolbar test)
+    ready(&mut app);
     let narrow = text(&draw(&mut app, 50, 20));
     assert!(!narrow.contains("⋯") && narrow.contains("☰") && narrow.contains("?"));
-    // previous/next file stay on a narrow bar, and fold into ⋯ only when they don't fit
-    assert!(narrow.contains("←") && narrow.contains("→"), "{narrow}");
+    assert!(narrow.contains("↑ 1 of 1 ↓"), "the way through the changes is in the heading: {narrow}");
 }
 
 fn alt(app: &mut App, c: char) { assert!(app.handle(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)))); }
@@ -1464,7 +1464,7 @@ fn tui_plain_window_has_no_overview() {
 fn tui_pane_header_switches_markdown_views_and_image_modes() {
     let (_dir, mut app) = pair_markdown("# A\n\nold\n", "# A\n\nnew\n");
     let screen = draw(&mut app, 160, 30);
-    let row = app.diff_area.y + 1;
+    let row = app.diff_area.y;
     let header: String = (0..160).map(|x| screen[(x, row)].symbol().to_string()).collect();
     assert!(header.contains("Source") && header.contains("Inline") && header.contains("Side by side"), "{header}");
     let toolbar: String = (0..160).map(|x| screen[(x, 0)].symbol().to_string()).collect();
@@ -1486,7 +1486,7 @@ fn tui_pane_header_switches_markdown_views_and_image_modes() {
     let mut image = App::new(lenz::session::Session::open(request, dir.path().into()));
     ready(&mut image);
     let screen = draw(&mut image, 160, 30);
-    let row = image.diff_area.y + 1;
+    let row = image.diff_area.y;
     let header: String = (0..160).map(|x| screen[(x, row)].symbol().to_string()).collect();
     for mode in ["2-up", "Swipe", "Onion skin", "Difference"] { assert!(header.contains(mode), "{mode}: {header}"); }
     assert!(!text(&screen).contains("Inline"));
@@ -1513,7 +1513,7 @@ fn tui_svg_source_mode_shows_a_change_its_rendering_does_not() {
     let (_dir, mut app) = svg_pair(SVG, &script);
     let screen = draw(&mut app, 160, 30);
     assert!(app.visual.image().is_some(), "the rendering opens");
-    let row = app.diff_area.y + 1;
+    let row = app.diff_area.y;
     let header: String = (0..160).map(|x| screen[(x, row)].symbol().to_string()).collect();
     assert!(header.contains("Source"), "{header}");
     assert!(!text(&screen).contains("Identical"), "0 px changed, but the bytes differ: {}", text(&screen));
@@ -1539,7 +1539,7 @@ fn tui_svg_source_mode_shows_a_change_its_rendering_does_not() {
     click(&mut app, locate(&screen, "2-up"));
     assert!(app.visual.image().is_some());
     // too narrow for the header's modes: the palette still offers Source, enabled
-    let screen = draw(&mut app, 60, 20);
+    let screen = draw(&mut app, 50, 20);
     assert!(app.header_switch.is_empty(), "{}", text(&screen));
     use lenz::catalog::Availability as _;
     let source = lenz::image_session::image_commands().iter().position(|e| e.command == lenz::image_session::ImageCommand::SetMode(Mode::Source)).unwrap();
@@ -1604,8 +1604,8 @@ fn tui_back_and_forward_return_to_the_previous_commit() {
     app.handle(Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT))); ready(&mut app);
     assert_eq!(anchor(&app), second, "Alt+Right goes forward");
     let screen = draw(&mut app, 160, 30);
-    click(&mut app, locate(&screen, "◀")); ready(&mut app);
-    assert_eq!(anchor(&app), first, "◀ goes back");
+    click(&mut app, locate(&screen, "‹")); ready(&mut app);
+    assert_eq!(anchor(&app), first, "‹ goes back");
     // outside a repository the keys do nothing
     let (pdir, mut plain) = pair("a\n", "b\n");
     let before = std::fs::read(pdir.path().join("right.txt")).unwrap();
@@ -1670,10 +1670,10 @@ fn tui_diff_options_entry_opens_the_diff_menu() {
     key(&mut app, KeyCode::Char(':'));
     typed(&mut app, "diff options");
     key(&mut app, KeyCode::Enter);
-    assert!(app.command_palette.is_none() && app.toolbar.menu_open(), "the ⚙ menu, not the palette again");
+    assert!(app.command_palette.is_none() && app.toolbar.menu_open(), "the View menu, not the palette again");
     assert!(text(&draw(&mut app, 160, 30)).contains("Highlight: Words"));
     key(&mut app, KeyCode::Esc);
-    // too narrow for the ⚙ button: the palette's Diff group instead
+    // too narrow for the View button: the palette's Diff group instead
     draw(&mut app, 8, 6);
     key(&mut app, KeyCode::Char(':'));
     typed(&mut app, "diff options");
@@ -1948,17 +1948,17 @@ fn tui_editable_toolbar_hides_edit_buttons_even_with_a_dirty_draft() {
 fn tui_focus_toolbar_matches_the_gui() {
     let (_dir, mut app) = two_commit_log();
     let overview = toolbar_row(&mut app, 160);
-    assert_eq!(overview.split_whitespace().take(2).collect::<Vec<_>>(), ["☰", "Focus"], "☰, then Focus: {overview}");
+    assert_eq!(overview.split_whitespace().take(3).collect::<Vec<_>>(), ["☰", "‹", "›"], "☰, then Back and Forward: {overview}");
     assert!(!overview.contains("History") && overview.contains("☰"), "History toggles at the bottom: {overview}");
     alt(&mut app, '0');
     let focus = toolbar_row(&mut app, 160);
-    assert_eq!(focus.split_whitespace().take(2).collect::<Vec<_>>(), ["☰", "Overview"], "Overview where Focus was: {focus}");
-    for want in ["Overview", "◀", "⚙", "?"] { assert!(focus.contains(want), "{want} missing: {focus}"); }
+    assert_eq!(overview, focus, "only the filled half of Overview and Focus changes");
+    for want in ["Overview  Focus", "‹", "View ▾", "?"] { assert!(focus.contains(want), "{want} missing: {focus}"); }
     assert!(!focus.contains("⋯") && focus.trim_end().ends_with('?'), "? at the right end, no ⋯: {focus}");
-    for gone in ["History", "Branches", "Focus "] { assert!(!focus.contains(gone), "{gone} in Focus: {focus}"); }
+    for gone in ["History", "Branches"] { assert!(!focus.contains(gone), "{gone} in Focus: {focus}"); }
     let (_dir2, mut plain) = pair("a\n", "b\n");
     let plain_row = toolbar_row(&mut plain, 160);
-    assert!(plain_row.contains("⚙") && !plain_row.contains("Overview"), "a plain window is Focus without Overview: {plain_row}");
+    assert!(plain_row.contains("View ▾") && !plain_row.contains("Overview"), "a plain window is Focus without Overview: {plain_row}");
 }
 
 #[test]
@@ -1976,7 +1976,7 @@ fn tui_files_enter_and_double_click_enter_focus() {
     let (_dir, mut app) = two_commit_log();
     let focused = |app: &App| app.layout.focused(app.repository.as_ref().map(|r| &r.core));
     let screen = draw(&mut app, 160, 36);
-    let at = locate(&screen, "M a.txt");
+    let at = locate(&screen, "  a.txt");
     click(&mut app, at);
     assert!(!focused(&app), "one click opens the file");
     click(&mut app, at);
@@ -1986,7 +1986,7 @@ fn tui_files_enter_and_double_click_enter_focus() {
     if focused(&app) { key(&mut app, KeyCode::Esc); }
     assert!(!focused(&app));
     let screen = draw(&mut app, 160, 36);
-    click(&mut app, locate(&screen, "M a.txt"));
+    click(&mut app, locate(&screen, "  a.txt"));
     std::thread::sleep(std::time::Duration::from_millis(450));
     key(&mut app, KeyCode::Enter);
     assert!(focused(&app), "Enter on Files enters Focus");
@@ -2045,7 +2045,7 @@ fn tui_unified_is_one_column_with_selection_on_either_side() {
     let (bx, by) = locate(&screen, "beta");
     let (cx, cy) = locate(&screen, "BETA");
     assert_eq!((bx, by + 1), (cx, cy), "one column: the deleted line, then the inserted one below it");
-    click(&mut app, locate(&screen, "⚙"));
+    click(&mut app, locate(&screen, "View ▾"));
     assert!(text(&draw(&mut app, 120, 20)).contains("Layout: Unified"), "the Diff menu names the layout");
     key(&mut app, KeyCode::Esc);
     for (at, side) in [((bx, by), lenz::view::Side::Left), ((cx, cy), lenz::view::Side::Right)] {
@@ -2074,8 +2074,8 @@ fn tui_focus_names_the_selection_in_the_bottom_panel() {
     assert!(screen.contains(&format!("┌{title}")), "the commit panel is headed by the selection: {screen}");
     // the commit message box carries the name, the list above it keeps its own
     let buffer = draw(&mut app, 160, 36);
-    assert!(locate(&buffer, &format!("┌{title}")).1 > locate(&buffer, "Files (1)").1, "{screen}");
-    assert_eq!(screen.matches(&title).count(), 1, "named once: {screen}");
+    assert!(locate(&buffer, &format!("┌{title}")).1 > locate(&buffer, "Changes  1").1, "{screen}");
+    assert_eq!(screen.matches(&title).count(), 2, "in the top bar and over its message: {screen}");
 }
 
 #[test]
@@ -2084,8 +2084,8 @@ fn tui_focus_and_overview_buttons_match_and_back_forward_stay() {
     let overview = toolbar_row(&mut app, 160);
     alt(&mut app, '0');
     let focus = toolbar_row(&mut app, 160);
-    assert!(focus.contains("◀") && focus.contains("▶"), "Back and Forward in Focus too: {focus}");
-    assert_eq!(overview.find('◀'), focus.find('◀'), "Focus and Overview are one size, so ◀ stays put:\n{overview}\n{focus}");
+    assert!(focus.contains("‹") && focus.contains("›"), "Back and Forward in Focus too: {focus}");
+    assert_eq!(overview.find('‹'), focus.find('‹'), "Focus and Overview are one size, so ‹ stays put:\n{overview}\n{focus}");
 }
 
 #[test]
@@ -2096,16 +2096,16 @@ fn tui_panel_switches_sit_glued_at_the_bottom() {
     assert!(bar.contains("?"), "{bar}");
     let screen = draw(&mut app, 160, 36);
     let bottom: String = (0..160).map(|x| screen[(x, 35)].symbol().to_string()).collect();
-    assert!(bottom.contains("Branches│History│Files"), "glued at the bottom: {bottom}");
+    assert!(bottom.contains(" Files   Branches   History "), "at the bottom: {bottom}");
     let history = |app: &App| app.layout.panels(app.repository.as_ref().map(|r| &r.core)).history;
     let before = history(&app);
-    click(&mut app, locate(&screen, "History│"));
+    click(&mut app, locate(&screen, " History "));
     assert_eq!(history(&app), !before, "a click toggles History");
     alt(&mut app, '0');
     let focus = toolbar_row(&mut app, 160);
     assert!(!focus.contains("≡") && focus.contains("?"), "{focus}");
     let screen = draw(&mut app, 160, 36);
-    click(&mut app, locate(&screen, "History│"));
+    click(&mut app, locate(&screen, " History "));
     assert!(app.layout.focused(app.repository.as_ref().map(|r| &r.core)), "Focus refuses History");
 }
 
@@ -2119,7 +2119,7 @@ fn tui_a_click_outside_closes_any_popup() {
     key(&mut app, KeyCode::F(10)); assert!(app.command_palette.is_some());
     corner(&mut app); if app.command_palette.is_some() { stuck.push("palette"); app.command_palette = None; }
     // a toolbar dropdown
-    let screen = draw(&mut app, 120, 30); click(&mut app, locate(&screen, "⚙")); assert!(app.toolbar.menu_open());
+    let screen = draw(&mut app, 120, 30); click(&mut app, locate(&screen, "View ▾")); assert!(app.toolbar.menu_open());
     corner(&mut app); if app.toolbar.menu_open() { stuck.push("toolbar menu"); key(&mut app, KeyCode::Esc); }
     // help
     key(&mut app, KeyCode::Char('?')); assert!(app.prompt == Some(crate::app::Prompt::Help));
@@ -2212,7 +2212,7 @@ fn tui_focus_shows_the_commit_message_below_files_and_diff() {
     let screen = draw(&mut app, 160, 40);
     // the file list and diff end above the panel, and its rows still open their files
     let (_, subject_row) = locate(&screen, "▾ Subject two");
-    let file = locate(&screen, "M a.txt");
+    let file = locate(&screen, "  a.txt");
     assert!(file.1 < subject_row, "{}", text(&screen));
     assert_eq!(app.commit_panel.area.width,160);
     assert!(app.diff_area.bottom() <= app.commit_panel.area.y + 1);
@@ -2444,25 +2444,25 @@ fn the_bottom_bar_spans_the_window_under_the_files_panel() {
     let bottom = row(h - 1);
     let files = bottom.find("Files").expect("the panel switch is on the bottom bar");
     assert!(bottom[..files].chars().count() <= 3, "it starts at the window's left edge: {bottom:?}");
-    assert!(bottom.trim_end().ends_with("q quit"), "the keys end at the right edge: {bottom:?}");
-    let bar = [app.palette.status_bg, app.palette.selected_bg].map(crate::chrome::color);
+    assert!(bottom.trim_end().ends_with("? help"), "the keys end at the right edge: {bottom:?}");
+    let bar = [app.palette.header_bg, app.palette.selected_bg].map(crate::chrome::color);
     assert!((0..w).all(|x| bar.contains(&screen[(x, h - 1)].bg)), "one bar across the window (the shown panel's switch selected)");
-    assert!(row(h - 2).starts_with('╰'), "the Files panel ends above the bar: {:?}", row(h - 2));
+    assert_eq!(app.navigator.area.bottom(), h - 1, "the Files panel ends above the bar");
 }
 
 #[test]
 fn the_header_names_what_a_command_line_comparison_compares(){
     let (_dir,mut app)=pair("old\n","new\n");ready(&mut app);
-    let header=text(&draw(&mut app,100,20));assert!(header.contains(" left.txt ⟷ right.txt  1/1"),"{header}");
+    let header=text(&draw(&mut app,100,20));assert!(header.contains(" left.txt and right.txt "),"{header}");
 }
 
 #[test]
 fn several_views_are_named_in_the_footer_without_covering_its_keys(){
     let (_dir,mut app)=pair("old\n","new\n");ready(&mut app);
-    app.views=Some("view 2/2 · F8/Shift-F8 switch · Ctrl-Q close view".into());
+    app.views=Some("view 2/2".into());
     let screen=text(&draw(&mut app,200,20)).chars().collect::<Vec<_>>();
     let footer=screen.chunks(200).last().unwrap().iter().collect::<String>();
-    assert!(footer.contains("Files")&&footer.contains("view 2/2 · F8/Shift-F8 switch · Ctrl-Q close view · n/p changes")&&footer.trim_end().ends_with("q quit"),"{footer:?}");
+    assert!(footer.contains("Files")&&footer.contains("F8 view 2/2   n/p change")&&footer.contains("Ctrl-Q close view")&&footer.trim_end().ends_with("? help"),"{footer:?}");
 }
 
 #[test]
@@ -2472,4 +2472,70 @@ fn a_multiline_paste_into_find_keeps_its_lines_apart(){
     app.handle(Event::Paste("first\r\nsecond\n".into()));assert_eq!(app.input,"first second");
     key(&mut app,KeyCode::Esc);key(&mut app,KeyCode::Char(':'));
     app.handle(Event::Paste("discard\nunsaved\n".into()));assert_eq!(app.command_palette.as_ref().unwrap().query(),"discard unsaved");
+}
+
+fn row_text(screen: &Buffer, y: u16) -> String { (0..screen.area.width).map(|x| screen[(x, y)].symbol()).collect() }
+
+#[test]
+fn the_new_bars_draw_at_every_size_and_keep_their_click_areas_inside_the_window() {
+    let (_dir, mut app) = two_commit_log();
+    for focus in [false, true] {
+        if focus { alt(&mut app, '0'); }
+        for w in (0..=40).chain([69, 70, 80, 100, 160]) { for h in [0, 1, 2, 3, 5, 12, 36] {
+            app.handle(Event::Resize(w, h));
+            draw(&mut app, w, h);
+            let window = ratatui::layout::Rect::new(0, 0, w, h);
+            for (cell, action) in app.panel_switch.iter().chain(&app.header_switch) {
+                assert_eq!(cell.intersection(window), *cell, "{w}x{h}: {action:?} at {cell:?}");
+            }
+        } }
+    }
+}
+
+#[test]
+fn heading_arrows_and_status_switches_are_clickable() {
+    let left: String = (0..40).map(|i| format!("line {i}\n")).collect();
+    let right = left.replace("line 3\n", "three\n").replace("line 30\n", "thirty\n");
+    let (_dir, mut app) = pair(&left, &right);
+    let screen = draw(&mut app, 120, 20);
+    let (x, y) = locate(&screen, "1 of 2 ↓");
+    assert_eq!(y, app.diff_area.y);
+    click(&mut app, (x + 7, y));
+    let screen = draw(&mut app, 120, 20);
+    assert_eq!(locate(&screen, "2 of 2 ↓"), (x, y), "the heading does not move");
+    click(&mut app, (x - 2, y));
+    locate(&draw(&mut app, 120, 20), "1 of 2 ↓");
+    let shown = app.navigator.shown();
+    let screen = draw(&mut app, 120, 20);
+    click(&mut app, locate(&screen, "Files "));
+    draw(&mut app, 120, 20);
+    assert_eq!(app.navigator.shown(), !shown);
+}
+
+#[test]
+fn a_cut_status_message_says_where_the_rest_is_and_a_short_one_does_not() {
+    let (_dir, mut app) = pair("a\n", "b\n");
+    app.session.set_notice("Saved");
+    let row = row_text(&draw(&mut app, 100, 12), 11);
+    assert!(row.contains("Saved") && !row.contains("F2"), "{row}");
+    app.session.set_notice("The file could not be written because the folder is read-only. ".repeat(4));
+    for w in [60, 100] {
+        let row = row_text(&draw(&mut app, w, 12), 11);
+        assert!(row.contains("The file could") && row.contains('…'), "{w}: {row}");
+        assert!(w < 100 || row.contains("F2 details"), "{w}: {row}");
+    }
+}
+
+#[test]
+fn find_is_typed_in_the_status_bar_at_every_width() {
+    let (_dir, mut app) = pair("alpha\nbeta\n", "alpha\ngamma\n");
+    draw(&mut app, 120, 12);
+    modified_key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    typed(&mut app, "alp");
+    for w in [20, 30, 50, 80, 120] {
+        let row = row_text(&draw(&mut app, w, 12), 11);
+        assert!(row.contains("Find") && row.contains("alp"), "{w}: {row}");
+    }
+    let row = row_text(&draw(&mut app, 120, 12), 11);
+    assert!(row.contains("Enter done") && row.trim_end().ends_with("1 of 1"), "{row}");
 }

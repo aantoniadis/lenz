@@ -208,13 +208,13 @@ mod tests {
                 assert!(text.width >= 12 && text.right() == s.x && s.width == 1 && s.height > 0, "{w}x{h}: text {text:?} beside strip {s:?}");
                 assert!(s.right() <= app.diff_area.right());
             }
-            let body = app.diff_area.height.saturating_sub(4 + app.applied_panel_height());
+            let body = app.diff_area.height.saturating_sub(crate::app::HEAD + app.applied_panel_height());
             let side = if w < 70 { app.focus } else { Side::Right };
             let text = app.source_rect(side).width;
             if body > 0 && text >= 12 { assert!(strips.iter().any(|s| s.0 == side), "{w}x{h}: {text} columns of text keep a strip"); }
             if text < 12 { assert!(strips.is_empty(), "{w}x{h}: the strip goes before the text"); }
             // a press where the strip would be never panics
-            let (x, y) = (app.diff_area.right().saturating_sub(1), app.diff_area.y + 2);
+            let (x, y) = (app.diff_area.right().saturating_sub(1), app.diff_area.y+1);
             mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
             mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
         }

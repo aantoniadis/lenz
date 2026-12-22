@@ -775,6 +775,13 @@ impl View {
         self.segs.iter().filter(|s| s.change.is_some()).count()
     }
 
+    /// "4 modified", "3 inserted": how many Change Blocks of each kind there are, for the status bar.
+    pub fn change_kinds(&self) -> Vec<String> {
+        let mut n = [0usize; 4];
+        for b in &self.blocks { n[if b.ignored { 3 } else if b.left.is_empty() { 1 } else if b.right.is_empty() { 2 } else { 0 }] += 1; }
+        ["modified", "inserted", "deleted", "ignored"].iter().zip(n).filter(|(_, n)| *n > 0).map(|(name, n)| format!("{n} {name}")).collect()
+    }
+
     /// Borrow original source ranges and current inline refinements for a compact snapshot.
     pub(crate) fn source_changes(&self) -> &[ChangeBlock] {
         &self.blocks

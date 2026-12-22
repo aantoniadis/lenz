@@ -44,9 +44,6 @@ type PaintRow = (&'static str,Vec<PaintChoice>);
 #[derive(Clone,Copy,Debug,Default)]
 pub(super) struct DiffOptions { pub row: usize, pub col: usize, pub x: f32 }
 
-/// A title's sides joined by a word: the interface font has no `⟷`, and looking for one loads the installed fonts.
-fn worded(title:String)->String {title.replace(" ⟷ "," and ")}
-
 impl Viewer {
     /// Every button the frame shows at the current size, in reading order.
     pub(super) fn slots(&self)->Vec<Slot>{
@@ -185,37 +182,23 @@ impl Viewer {
     /// "4 modified · 3 inserted" for the comparison on screen.
     fn change_kinds(&self)->String {
         if self.merge.is_some()||self.picker_v.is_some()||self.pr_details_shown()||self.summary_shown()||self.doc().is_none() {return String::new();}
-        let mut n=[0usize;4];
-        for b in self.comparison.view.source_changes() {n[if b.ignored {3} else if b.left.is_empty() {1} else if b.right.is_empty() {2} else {0}]+=1;}
-        ["modified","inserted","deleted","ignored"].iter().zip(n).filter(|(_,n)|*n>0).map(|(name,n)|format!("{n} {name}")).collect::<Vec<_>>().join("  ·  ")
+        self.comparison.view.change_kinds().join("  ·  ")
     }
 
     /// What the window looks at, at the start of the top bar: a project (or the merged file, or the two things
     /// compared), then the branch or the selection, with the full revisions for a tooltip.
     pub(super) fn place(&self)->(String,Option<(char,String)>,String){
+        use crate::selection_title::Mark;
         let file=|path:&str|(path.rsplit('/').next().unwrap_or(path).to_string(),None,path.to_string());
         if let Some(s)=&self.merge {return file(&s.path);}
-        if let Some(r)=&self.repo {
-            let name=r.picker.root.file_name().map_or_else(||r.picker.root.display().to_string(),|n|n.to_string_lossy().into_owned());
-            if let Some(t)=self.focus_title() {
-                let icon=if r.pr.is_some() {icons::GIT_PULL_REQUEST} else {icons::GIT_COMMIT};
-                return (name,Some((icon,worded(t.text))),worded(t.detail));
-            }
-            let branch=(!r.picker.title_branch.is_empty()).then(||(icons::GIT_BRANCH,r.picker.title_branch.clone()));
-            return (name,branch,r.picker.root.display().to_string());
-        }
-        // two versions of one file: its name, then where each is
-        if let Spec::Plain{left,right}=&self.spec && let (Some(name),true)=(right.file_name(),left.file_name()==right.file_name()) {
-            let dir=|p:&std::path::Path|p.parent().filter(|d|!d.as_os_str().is_empty()).map_or_else(||".".to_string(),|d|d.display().to_string());
-            return (name.to_string_lossy().into_owned(),Some((icons::DIFF,format!("{} and {}",dir(left),dir(right)))),format!("{} and {}",left.display(),right.display()));
-        }
-        crate::selection_title::title(&self.spec,None,&[],None).map_or_else(||("Lenz Diff".into(),None,String::new()),|t|(worded(t.text),None,worded(t.detail)))
+        let place=crate::selection_title::place(&self.spec,self.repo.as_ref());
+        let icon=|mark|match mark {Mark::Branch=>icons::GIT_BRANCH,Mark::Commit=>icons::GIT_COMMIT,Mark::PullRequest=>icons::GIT_PULL_REQUEST,Mark::Folders=>icons::DIFF};
+        (place.name,place.detail.map(|(mark,text)|(icon(mark),text)),place.tip)
     }
 
-    /// The selection the top bar names; local changes go by their branch.
+    #[cfg(all(test,feature="gui-test"))]
     pub(super) fn focus_title(&self)->Option<crate::selection_title::SelectionTitle>{
-        let local=matches!(&self.spec,Spec::Git{revs,cached:false,..} if revs.len()==1&&revs[0]=="HEAD");
-        self.repo.as_ref().filter(|r|!local||r.pr.is_some())?.selection_title()
+        crate::selection_title::selected(&self.spec,self.repo.as_ref())
     }
 
     /// A toolbar click: with a dropdown open it only closes it (so its own button toggles it); unavailable buttons

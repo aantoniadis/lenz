@@ -20,7 +20,7 @@ impl Grip {
     pub fn vertical(area: Rect, id: u8, origin: u16) -> Self { Self { position: area.x, area, id, horizontal: false, origin } }
     pub fn horizontal(area: Rect, id: u8, origin: u16) -> Self { Self { position: area.y, area, id, horizontal: true, origin } }
     pub fn draw(&self, buf: &mut Buffer, palette: &lenz::theme::Palette) {
-        let style=crate::chrome::style_with(palette).fg(crate::chrome::color(palette.border));
+        let style=ratatui::style::Style::default().fg(crate::chrome::color(palette.border));
         // Bordered panes already paint their divider and may put a title on it.
         // Only fill a wholly empty, reserved separator; never turn title spaces
         // into strokes or overwrite document glyphs with the drag affordance.

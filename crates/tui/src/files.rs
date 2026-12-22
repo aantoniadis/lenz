@@ -25,8 +25,6 @@ pub struct Files {
     summary:bool,summary_row:Option<usize>,selected:usize,scroll:usize,reveal_current:bool,
     pub(crate) search:lenz::pane_search::PaneSearch,search_origin:Option<(usize,usize)>,
     pub focused:bool,pub visible:Option<bool>,pub(crate) area:Rect,available:Rect,
-    /// Replaces "Files (N)" as the box title (Focus names the selection there).
-    pub(crate) heading:Option<String>,
     /// Hidden for now without changing whether Files is on (a PR's Conversation and Commits).
     pub(crate) suppressed:bool,
     pub(crate) desired_width:Option<f32>,pub(crate) resizer:crate::panes::Resizer,
@@ -64,7 +62,7 @@ impl Files {
     }
     pub fn resize_input(&mut self,event:&Event,blocked:bool)->bool {match self.resizer.handle(event,blocked){crate::panes::Resize::None=>false,crate::panes::Resize::Captured=>true,crate::panes::Resize::Move(_,width)=>{self.desired_width=Some((width+1.0).max(0.0));true}}}
     pub fn file_at(&self,column:u16,row:u16)->Option<usize>{
-        if !self.shown()||!self.area.contains((column,row).into())||row<=self.area.y||row>=self.area.bottom().saturating_sub(1){return None;}
+        if !self.shown()||!self.area.contains((column,row).into())||row<=self.area.y{return None;}
         match self.rows.get(self.scroll+usize::from(row-self.area.y-1)){Some(NavRow::File{index,..})=>Some(*index),_=>None}
     }
     pub fn can_show(&self)->bool{self.available.width>=50&&self.available.height>=5}
@@ -116,14 +114,14 @@ impl Files {
             Event::Mouse(m) if self.area.contains((m.column,m.row).into())=>{
                 match m.kind {
                     MouseEventKind::ScrollUp=>self.scroll=self.scroll.saturating_sub(3),
-                    MouseEventKind::ScrollDown=>self.scroll=(self.scroll+3).min(self.rows.len().saturating_sub(self.area.height.saturating_sub(2)as usize)),
+                    MouseEventKind::ScrollDown=>self.scroll=(self.scroll+3).min(self.rows.len().saturating_sub(self.area.height.saturating_sub(1)as usize)),
                     MouseEventKind::Down(MouseButton::Left)=>{
                         self.focused=true;
                         let row=self.scroll+usize::from(m.row.saturating_sub(self.area.y+1));
-                        if m.row>self.area.y&&m.row<self.area.bottom().saturating_sub(1) {
+                        if m.row>self.area.y {
                             match self.rows.get(row) {
                                 Some(NavRow::File{index,..})=>{self.selected= *index;self.search_origin=Some((self.selected,self.scroll));return(true,Some(Pick::File(*index)));}
-                                // the arrow (its first two cells) collapses or expands; the name shows the summary
+                                // the arrow (its first cells) collapses or expands; the name shows the summary
                                 Some(NavRow::Dir{path,..}) if m.column<self.area.x+3=>return(true,Some(Pick::Toggle(path.clone()))),
                                 Some(NavRow::Dir{path,..})=>return(true,Some(Pick::Summary{folder:path.clone(),group:self.group_of(row)})),
                                 _=>{}
@@ -152,14 +150,14 @@ impl Files {
                         KeyCode::Enter=>{if let Some(index)=self.search.confirm(){self.selected=index;self.search_origin=Some((index,self.scroll));return(true,Some(Pick::File(index)));}return(true,None);}
                         KeyCode::Esc=>{if let Some((selected,scroll))=self.search_origin.take(){self.selected=selected;self.scroll=scroll;}self.search.cancel();self.reveal_current=false;return(true,None);}
                         KeyCode::Home|KeyCode::End|KeyCode::PageUp|KeyCode::PageDown=>{
-                            let height=usize::from(self.area.height.saturating_sub(2)).max(1);let max=self.rows.len().saturating_sub(height);
+                            let height=usize::from(self.area.height.saturating_sub(1)).max(1);let max=self.rows.len().saturating_sub(height);
                             self.scroll=match k.code{KeyCode::Home=>0,KeyCode::End=>max,KeyCode::PageUp=>self.scroll.saturating_sub(height),_=>self.scroll.saturating_add(height).min(max)};
                             self.reveal_current=false;return(true,None);
                         },
                         _=>{}
                     }
                 }
-                let page=self.area.height.saturating_sub(2) as isize;
+                let page=self.area.height.saturating_sub(1) as isize;
                 let heading=self.cursor().and_then(|row|match &self.rows[row]{NavRow::Dir{path,collapsed,..}=>Some((path.clone(),*collapsed)),_=>None});
                 let row=match k.code {
                     KeyCode::Down=>step(1),KeyCode::Up=>step(-1),
@@ -181,44 +179,54 @@ impl Files {
             _=>(false,None)
         }
     }
-    fn reveal(&mut self,row:usize){let height=usize::from(self.area.height.saturating_sub(2));if row<self.scroll{self.scroll=row;}else if row>=self.scroll+height{self.scroll=row.saturating_add(1).saturating_sub(height);}}
+    fn reveal(&mut self,row:usize){let height=usize::from(self.area.height.saturating_sub(1));if row<self.scroll{self.scroll=row;}else if row>=self.scroll+height{self.scroll=row.saturating_add(1).saturating_sub(height);}}
     pub fn draw(&mut self,frame:&mut Frame,palette:&lenz::theme::Palette) {
         if !self.shown(){return;}
         let area=self.area;let Some(set)=self.set.upgrade()else{return;};
-        let title=if self.search.active(){crate::pane_search::status(&self.search,set.comparisons.len())}else{self.heading.clone().unwrap_or_else(||format!("Files ({})",set.comparisons.len()))};
-        let title=self.icons.label(crate::icons::Icon::Folder,&title);
-        frame.render_widget(crate::chrome::pane(title.as_ref(),palette,self.focused).style(style_with(palette).bg(color(palette.sidebar_bg))),area);
-        let height=usize::from(area.height.saturating_sub(2));
+        frame.buffer_mut().set_style(area,style_with(palette).bg(color(palette.sidebar_bg)));
+        let (title,about)=if self.search.active(){(crate::pane_search::status(&self.search,set.comparisons.len()),String::new())}else{("Changes".into(),set.comparisons.len().to_string())};
+        lenz_terminal_ui::frame::heading(frame.buffer_mut(),area,&title,&about,self.focused,palette);
+        let height=usize::from(area.height.saturating_sub(1));
         // Keep file switching visible, without snapping manually scrolled rows back every frame.
         if self.reveal_current&&!self.search.active(){self.reveal_current=false;if let Some(row)=self.cursor(){self.reveal(row);}}
-        // The list's scrollbar, on its right border.
+        // The panel's edge, and the list's scrollbar on it.
+        for y in area.y..area.bottom(){lenz_terminal_ui::frame::text(frame.buffer_mut(),area.right()-1,y,area.right(),"│",ratatui::style::Style::default().fg(color(palette.border)));}
         if area.width>1 {lenz_terminal_ui::scroll_thumb(frame.buffer_mut(),area.right()-1,area.y+1,height as u16,(self.rows.len(),self.scroll,height),ratatui::style::Style::default().fg(color(palette.fg)).bg(color(palette.sidebar_bg)));}
         for (row,item) in self.rows.iter().enumerate().skip(self.scroll).take(height) {
-            let(label,fg,selected,decoration)=match item {
-                NavRow::Group(name,count)=>(format!("{name} ({count})"),palette.fg,false,None),
+            let(label,fg,selected,decoration,badge)=match item {
+                NavRow::Group(name,count)=>{
+                    let y=area.y+1+(row-self.scroll) as u16;let s=style_with(palette).bg(color(palette.sidebar_bg));
+                    let x=lenz_terminal_ui::frame::text(frame.buffer_mut(),area.x+1,y,area.right()-1,name,s.add_modifier(Modifier::BOLD));
+                    lenz_terminal_ui::frame::text(frame.buffer_mut(),x+2,y,area.right()-1,&count.to_string(),s.fg(color(palette.dim)));
+                    continue;
+                }
                 // the heading whose summary shows reads as the current row, in the text colour
                 NavRow::Dir{path,collapsed,files,..}=>{
                     let current=self.summary_row==Some(row);
                     let icon=lenz::file_icons::folder(!collapsed);
                     let name=icon.label(self.icons.nerd(),path);
                     let label=if *collapsed{format!("▸ {name} · {files} file{}",if *files==1{""}else{"s"})}else{format!("▾ {name}")};
-                    (label,if current{palette.fg}else{palette.dim},current,Some((2,icon)))
+                    (label,if current{palette.fg}else{palette.dim},current,Some((2,icon)),"")
                 }
                 NavRow::File{index,name,from}=>{
-                    let c=&set.comparisons[*index];let kind=match navigator::badge(&c.status){"A"=>0,"D"=>1,"M"=>2,"R"=>3,_=>4};
+                    let c=&set.comparisons[*index];let badge=navigator::badge(&c.status);let kind=match badge{"A"=>0,"D"=>1,"M"=>2,"R"=>3,_=>4};
                     let icon=lenz::file_icons::file(&c.path);
                     let name=icon.label(self.icons.nerd(),if self.search.active(){c.path.as_str()}else{name.as_str()});
-                    (format!(" {} {}{}",navigator::badge(&c.status),name,from.as_ref().map_or(String::new(),|p|format!(" ← {p}"))),palette.status[kind],*index==if self.search.active(){self.selected}else{self.current}&&(self.search.active()||!self.summary),Some((3,icon)))
+                    (format!("  {name}{}",from.as_ref().map_or(String::new(),|p|format!(" ← {p}"))),palette.status[kind],*index==if self.search.active(){self.selected}else{self.current}&&(self.search.active()||!self.summary),Some((2,icon)),badge)
                 }
             };
-            let rect=Rect::new(area.x+1,area.y+1+(row-self.scroll)as u16,area.width.saturating_sub(2),1);
-            let bg=if selected{palette.selected_bg}else{palette.sidebar_bg};let s=style_with(palette).fg(color(fg)).bg(color(bg)).add_modifier(if selected&&self.focused{Modifier::BOLD}else{Modifier::empty()});
-            frame.buffer_mut().set_style(rect,s);frame.render_widget(Paragraph::new(crate::pane_search::line(label,&self.search,s,palette)),rect);
+            // the keyboard's bar, the label, then the status letter before the panel's edge
+            let line=Rect::new(area.x,area.y+1+(row-self.scroll)as u16,area.width.saturating_sub(1),1);
+            let rect=Rect{x:line.x+1,width:line.width.saturating_sub(if badge.is_empty(){2}else{4}),..line};
+            let bg=if selected{palette.selected_bg}else{palette.sidebar_bg};let s=style_with(palette).fg(color(fg)).bg(color(bg));let s=if selected{lenz_terminal_ui::frame::current(s)}else{s};
+            frame.buffer_mut().set_style(line,s);frame.render_widget(Paragraph::new(crate::pane_search::line(label,&self.search,s,palette)),rect);
+            if let Some(x)=line.right().checked_sub(2).filter(|x|*x>line.x&&!badge.is_empty()){frame.buffer_mut().set_stringn(x,line.y,badge,1,s);}
+            if selected&&self.focused{lenz_terminal_ui::frame::mark(frame.buffer_mut(),line.x,line.y,palette);}
             if self.icons.nerd() && let Some((offset,icon))=decoration && rect.width>offset {
                 frame.buffer_mut()[(rect.x+offset,rect.y)].set_fg(color(icon.color_on(palette,bg)));
             }
         }
         self.resizer.draw(frame.buffer_mut(),palette);
-        if set.comparisons.is_empty() {crate::visual::safe_text(frame.buffer_mut(),Rect::new(area.x+1,area.y+1,area.width.saturating_sub(2),1),"No changed files",style_with(palette));}
+        if set.comparisons.is_empty() {crate::visual::safe_text(frame.buffer_mut(),Rect::new(area.x+1,area.y+1,area.width.saturating_sub(2),1),"No changed files",style_with(palette).fg(color(palette.dim)).bg(color(palette.sidebar_bg)));}
     }
 }

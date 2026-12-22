@@ -4,7 +4,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::{Modifier, Style}, widgets::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use lenz::{document::Placeholder, view::{Content, Side}};
-use crate::app::{App, Prompt};
+use crate::app::{App, HEAD, Prompt};
 
 use crate::chrome::color;
 fn base(palette:&lenz::theme::Palette) -> Style { crate::chrome::style_with(palette) }
@@ -16,7 +16,7 @@ pub(crate) fn text_geometry(area: Rect, side: Side, focus: Side, blame: bool) ->
 }
 pub(crate) fn text_geometry_ratio(area:Rect,side:Side,focus:Side,blame:bool,ratio:f32)->Rect {
     let narrow = area.width < 70;
-    if narrow && side != focus { return Rect::new(area.x, area.y + 2, 0, 0); }
+    if narrow && side != focus { return Rect::new(area.x, area.y + HEAD, 0, 0); }
     let left = crate::panes::left(area.width,ratio);
     let x = area.x + if !narrow && side == Side::Right { left + 1 } else { 0 };
     let width = if narrow { area.width } else if side == Side::Left { left } else { area.width.saturating_sub(left + 1) };
@@ -24,7 +24,7 @@ pub(crate) fn text_geometry_ratio(area:Rect,side:Side,focus:Side,blame:bool,rati
     let annotation = if blame { annotation_width(width,gutter) } else { 0 };
     // the scrollbar takes the text's last column
     let text = width - gutter - annotation;
-    Rect::new(x + gutter + annotation, area.y + 2, text - crate::scrollbar::strip_w(text), area.height.saturating_sub(4))
+    Rect::new(x + gutter + annotation, area.y + HEAD, text - crate::scrollbar::strip_w(text), area.height.saturating_sub(HEAD))
 }
 
 /// Unified: one full-width pane for both Sides.
@@ -32,7 +32,7 @@ pub(crate) fn unified_geometry(area:Rect,blame:bool)->Rect {
     let gutter=area.width.min(7);
     let annotation=if blame {annotation_width(area.width,gutter)} else {0};
     let text=area.width-gutter-annotation;
-    Rect::new(area.x+gutter+annotation,area.y+2,text-crate::scrollbar::strip_w(text),area.height.saturating_sub(4))
+    Rect::new(area.x+gutter+annotation,area.y+HEAD,text-crate::scrollbar::strip_w(text),area.height.saturating_sub(HEAD))
 }
 
 pub(crate) fn annotation_width(width:u16,gutter:u16)->u16 {width.saturating_sub(gutter).saturating_sub(4).min(26)}
@@ -100,21 +100,14 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame) {
     let palette=app.palette.clone();let palette=&*palette;
     let area = app.diff_area;
     app.size = (area.width, area.height);
+    app.panel_switch.clear();app.header_switch.clear();
+    crate::bars::status(app, frame);
     frame.buffer_mut().set_style(area, base(palette));
-    if area.width == 0 || area.height < 4 {app.markdown.suspend();}
+    if area.width == 0 || area.height < 2 {app.markdown.suspend();}
     if area.width == 0 || area.height == 0 { return; }
-    let applied_rows=app.applied_rows().min(area.height.saturating_sub(4)as usize);
-    let body_h = area.height.saturating_sub(4+app.applied_panel_height());
+    let applied_rows=app.applied_rows().min(area.height.saturating_sub(HEAD)as usize);
+    let body_h = area.height.saturating_sub(HEAD+app.applied_panel_height());
     app.session.resize(body_h);
-    // what is compared, then the file's place in the Change Set
-    // in Focus, Files' title names the selection while it shows
-    let in_files = app.layout.focused(app.repository.as_ref().map(|r| &r.core)) && app.navigator.shown();
-    // a comparison the repository didn't open (command line revisions, folders, files) is named from its own spec
-    let named = (!in_files).then(|| app.repository.as_ref().and_then(|r| r.core.selection_title()).or_else(|| lenz::selection_title::title(app.session.spec(), None, &[], None))).flatten().map_or_else(|| "Lenz".into(), |t| t.text);
-    let title = format!(" {named}  {}/{}",app.session.current()+usize::from(!app.session.comparisons().is_empty()),app.session.comparisons().len());
-    label(palette,frame, Rect::new(area.x, area.y, area.width, 1), &title, base(palette).fg(color(palette.accent)).add_modifier(Modifier::BOLD));
-    if area.height < 4 { return; }
-    let (left_name, right_name) = app.session.labels();
     let inline = app.markdown_inline();
     let unified = app.unified();
     let narrow = area.width < 70 || inline || unified;
@@ -124,17 +117,9 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame) {
     let text_focused=!app.navigator.focused&&!app.commit_panel.focused&&!app.set_search.as_ref().is_some_and(|s|s.focused)
         &&app.repository.as_ref().is_none_or(|r|r.core.picker.focus==lenz::repository_session::Pane::Diff);
     let model = (!rendered).then(||app.session.view().frame());
+    crate::bars::headings(app,frame.buffer_mut(),&panes,text_focused);
+    if area.height<2 {return;}
     for &(side, pane) in &panes {
-        let name = if side == Side::Left { left_name } else { right_name };
-        let encoding = app.session.document().and_then(|d| d.encoding(side));
-        let icon=lenz::file_icons::file(name);
-        let name=icon.label(app.icons.nerd(),name);
-        let title = format!("{} {}{}", if side == app.focus { "▶" } else { " " }, name, encoding.map_or(String::new(), |e| format!(" · {e}")));
-        let focused=text_focused&&side==app.focus;
-        let heading=base(palette).bg(color(palette.header_bg)).fg(if focused { color(palette.readable_on(palette.accent,palette.header_bg)) } else { color(palette.dim) }).add_modifier(if focused{Modifier::BOLD|Modifier::UNDERLINED}else{Modifier::empty()});
-        frame.buffer_mut().set_style(Rect::new(pane.x,area.y+1,pane.width,1),heading);
-        label(palette,frame, Rect::new(pane.x, area.y+1, pane.width, 1), &title, heading);
-        if app.icons.nerd() && pane.width>2 {frame.buffer_mut()[(pane.x+2,area.y+1)].set_fg(color(icon.color_on(palette,palette.header_bg)));}
         if app.visual.image().is_some() || rendered { continue; }
         let model=model.as_ref().expect("source frame");
         // Unified: both Sides' rows in this one pane, each drawn from its own Side
@@ -202,14 +187,11 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame) {
     for (side,strip) in app.scrollbar_strips() {crate::scrollbar::draw(frame.buffer_mut(),strip,app.scrollbar(side).as_ref(),palette);}
     let pane=app.pr_pane();
     if let Some(repo)=app.repository.as_mut()&&let Some(pr)=repo.core.pr.as_mut().filter(|p|p.details().is_some()){repo.pr_dialog.draw(frame,pr,pane,palette);}
-    // the header row across both panes: the PR's tabs sit in its middle
-    let row=panes.first().zip(panes.last()).map(|(&(_,a),&(_,b))|Rect::new(a.x,area.y+1,b.right().saturating_sub(a.x),1));
-    header_switch(app,frame,row,palette);
     // a PR tab covers both panes: no split line over it
     if !narrow && app.visual.image().is_none() && !app.pr_details_shown() && app.session.folders.summary().is_none() {
-        for y in area.y+1..area.y+area.height.saturating_sub(2) { frame.buffer_mut().set_string(area.x+left_w, y, "│", base(palette).fg(color(palette.dim))); }
+        for y in area.y+HEAD..area.bottom() { frame.buffer_mut().set_string(area.x+left_w, y, "│", base(palette).fg(color(palette.border))); }
     }
-    if app.visual.image().is_some(){app.visual.draw_image(frame.buffer_mut(),Rect::new(area.x,area.y+2,area.width,body_h),palette);}
+    if app.visual.image().is_some(){app.visual.draw_image(frame.buffer_mut(),Rect::new(area.x,area.y+HEAD,area.width,body_h),palette);}
     // a Folder Summary covers the comparison behind it
     let summary=app.session.folders.summary().is_some();
     if summary&&let Some(set)=app.session.change_set(){let pane=app.pr_pane();app.summary.draw(frame,pane,&set,&app.session.folders,palette);}
@@ -223,61 +205,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame) {
         label(palette,frame, Rect::new(area.x+1, area.y+3.min(area.height - 1), area.width.saturating_sub(2), 1), message, base(palette).fg(color(palette.accent)));
     }
     for (i,record) in app.session.applied().iter().rev().take(if summary{0}else{applied_rows}).collect::<Vec<_>>().into_iter().rev().enumerate(){
-        let message=format!("{} · {} · A history",record.label(),app.session.applied_undo_disabled(record).unwrap_or("[Undo] click or A"));label(palette,frame,Rect::new(area.x,area.y+3+body_h+i as u16,area.width,1),&message,base(palette).fg(color(palette.accent)));
+        let message=format!("{} · {} · A history",record.label(),app.session.applied_undo_disabled(record).unwrap_or("[Undo] click or A"));label(palette,frame,Rect::new(area.x,area.y+HEAD+body_h+1+i as u16,area.width,1),&message,base(palette).fg(color(palette.accent)));
     }
-    // the separator only before a message
-    let status=match status_text(app){text if text.is_empty()=>"F2 details".to_string(),text=>format!("F2 details · {text}")};
-    label(palette,frame, Rect::new(area.x, area.y+area.height - 2, area.width, 1), &status, base(palette).fg(color(palette.accent)));
-    if let Some(kind @ (Prompt::Search | Prompt::Line)) = app.prompt {
-        let prefix=if kind==Prompt::Search {format!("Find {}: ",app.session.find().map_or_else(String::new,|f|f.counter()))} else {"Line: ".into()};let offset=(lenz::wrap::width(&prefix) as u16).min(area.width);
-        let row=Rect::new(area.x,area.y+area.height-2,area.width,1);
-        frame.render_widget(Clear,row);
-        label(palette,frame,row,&prefix,base(palette));
-        lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:&app.input,cursor:app.field_inputs.cursor(kind as u64,0).unwrap_or_default(),area:Rect::new(row.x+offset,row.y,row.width.saturating_sub(offset),1),active:true},base(palette),base(palette).bg(color(palette.selected_bg)));
-    }
-    let lists=app.navigator.focused||app.repository.as_ref().is_some_and(|r|r.core.picker.shown&&r.core.picker.focus==lenz::repository_session::Pane::Log);
-    let footer=if lists{" Type to find  ↑/↓ or F3 matches  Enter open  Esc cancel  F10 commands  Ctrl-Q quit"}else{" n/p changes  [/] files  / find  f files  F10 commands  ? help  q quit"};
-    // a full-width bar under the side panels: the panel switches, glued, at the left and the keys at the right
-    let y=app.popup_area.bottom().saturating_sub(1);
-    let bar=Rect::new(app.popup_area.x,y,app.popup_area.width,1);
-    frame.buffer_mut().set_style(bar,base(palette).bg(color(palette.status_bg)));
-    let area=bar;
-    let panels=app.layout.panels(app.repository.as_ref().map(|r|&r.core));
-    let mut cells=Vec::new();
-    let branches=app.icons.label(crate::icons::Icon::Branch,"Branches");
-    let history=app.icons.label(crate::icons::Icon::History,"History");
-    if app.repository.is_some(){cells.extend([(branches.as_ref(),panels.branches,lenz::catalog::Action::Layout(lenz::layout::LayoutCommand::ToggleBranches)),(history.as_ref(),panels.history,lenz::catalog::Action::Layout(lenz::layout::LayoutCommand::ToggleHistory))]);}
-    let files=app.icons.label(crate::icons::Icon::Folder,"Files");
-    cells.push((files.as_ref(),app.navigator.shown(),lenz::catalog::Action::Layout(lenz::layout::LayoutCommand::ToggleFiles)));
-    if app.layout.focused(app.repository.as_ref().map(|r|&r.core)) && let Some(r)=app.repository.as_ref().filter(|r|r.core.message_panel().is_some()) {
-        cells.push((lenz::catalog::COMMIT_PANEL_LABEL,!r.core.message_collapsed(),lenz::catalog::Action::Repository(lenz::catalog::RepoAction::ToggleMessage)));
-    }
-    let mut cells_drawn=Vec::new();
-    let mut x=area.x+1.min(area.width);
-    for (i,(name,on,command)) in cells.into_iter().enumerate() {
-        if x>=area.right() { break; }
-        if i>0 {frame.buffer_mut().set_string(x,y,"│",base(palette).bg(color(palette.status_bg)).fg(color(palette.dim)));x+=1;}
-        if x>=area.right() { break; }
-        let enabled=lenz::catalog::Availability::disabled(app,command).is_none();
-        let style=if on {base(palette).bg(color(palette.selected_bg)).fg(color(palette.fg))} else {base(palette).bg(color(palette.status_bg)).fg(color(if enabled {palette.fg} else {palette.dim}))};
-        let width=unicode_width::UnicodeWidthStr::width(name) as u16;
-        let cell=Rect::new(x,y,width.min(area.right().saturating_sub(x)),1);
-        frame.buffer_mut().set_stringn(x,y,name,usize::from(cell.width),style);
-        cells_drawn.push((cell,command));
-        x+=width;
-    }
-    app.panel_switch=cells_drawn;
-    // several views: which one, ahead of the keys (they give way at the right first)
-    let keys=app.views.as_ref().map_or_else(||footer.trim_start().to_string(),|v|format!("{v} · {}",footer.trim_start()));
-    let keys=keys.as_str();
-    let room=area.right().saturating_sub(x+2);
-    let at=area.right().saturating_sub((unicode_width::UnicodeWidthStr::width(keys) as u16).min(room)+1);
-    label(palette,frame, Rect::new(at, y, area.right().saturating_sub(at), 1), keys, base(palette).bg(color(palette.status_bg)).fg(color(palette.dim)));
-    // "F10 commands" opens the palette on a click, like the GUI's "Commands" (the toolbar has no button for it)
-    app.palette_hint=keys.find("F10 commands").map(|i|{
-        let x=at+keys.get(..i).map_or(0,unicode_width::UnicodeWidthStr::width) as u16;
-        Rect::new(x,y,12.min(area.right().saturating_sub(x)),1)
-    }).filter(|r|r.width==12).unwrap_or_default();
 }
 
 /// The find options that are on, as " [Aa W .*]" (empty when none is).
@@ -311,32 +240,6 @@ pub(crate) fn status_text(app:&App)->String {
         let presentation=if complete {"Rendered Markdown"}else{"Preparing rendered Markdown"};
         if status.is_empty(){presentation.into()}else{format!("{presentation} · {status}")}
     }else{status}
-}
-
-/// A PR's tabs in the middle of the header row; Source | Inline | Side by side, or the image modes, at its right end.
-/// Clicks run them.
-fn header_switch(app:&mut App,frame:&mut ratatui::Frame,row:Option<Rect>,palette:&lenz::theme::Palette){
-    use unicode_width::UnicodeWidthStr;
-    app.header_switch.clear();
-    let Some(row)=row else{return;};
-    let mut entries=lenz::catalog::header_switch(&app.scope());
-    // nothing open: no presentation to switch (the palette still lists the commands, disabled)
-    if app.session.comparisons().is_empty(){entries.retain(|e|matches!(e.action,lenz::catalog::Action::Pr(_)));}
-    let total=|es:&[lenz::catalog::Entry]|es.iter().map(|e|e.label.width() as u16+3).sum::<u16>();
-    // too narrow: the PR tabs give way first, then everything; the palette still lists them
-    if total(&entries)+12>row.width{entries.retain(|e|!matches!(e.action,lenz::catalog::Action::Pr(_)));}
-    if entries.is_empty()||total(&entries)+12>row.width{return;}
-    let (tabs,modes):(Vec<_>,Vec<_>)=entries.into_iter().partition(|e|matches!(e.action,lenz::catalog::Action::Pr(_)));
-    let modes_x=row.right()-total(&modes);
-    let tabs_x=(row.x+(row.width.saturating_sub(total(&tabs)))/2).min(modes_x.saturating_sub(total(&tabs)+1)).max(row.x);
-    for (mut x,group) in [(tabs_x,tabs),(modes_x,modes)] {
-        for entry in group {
-            let width=entry.label.width() as u16+2;let cell=Rect::new(x,row.y,width,1);
-            let style=if entry.current{base(palette).bg(color(palette.selected_bg)).fg(color(palette.fg))}else{base(palette).fg(color(palette.dim))};
-            frame.buffer_mut().set_style(cell,style);label(palette,frame,cell,&format!(" {} ",entry.label),style);
-            app.header_switch.push((cell,entry.action));x+=width+1;
-        }
-    }
 }
 
 pub(crate) fn draw_popup(app:&mut App,frame:&mut ratatui::Frame){
@@ -434,16 +337,16 @@ mod tests {
         terminal.draw(|frame| app.render(frame)).unwrap();
         assert!(app.visual.image().is_some());
         let (left, right) = app.session.labels();
-        assert!(header(&terminal,app.diff_area.y+1).contains(left));
-        assert!(header(&terminal,app.diff_area.y+1).contains(right));
-        assert!(header(&terminal,app.diff_area.y+1).contains("first.svg"));
+        assert!(header(&terminal,app.diff_area.y).contains(left));
+        assert!(header(&terminal,app.diff_area.y).contains(right));
+        assert!(header(&terminal,app.diff_area.y).contains("first.svg"));
 
         app.handle(Event::Key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE)));
         ready(&mut app);
         terminal.draw(|frame| app.render(frame)).unwrap();
         assert!(app.visual.image().is_some());
-        assert!(header(&terminal,app.diff_area.y+1).contains("second.svg"));
-        assert!(!header(&terminal,app.diff_area.y+1).contains("first.svg"));
+        assert!(header(&terminal,app.diff_area.y).contains("second.svg"));
+        assert!(!header(&terminal,app.diff_area.y).contains("first.svg"));
 
         let mut named_args = vec!["--name".into(), "Image review λ".into()];
         named_args.extend(args);
@@ -452,17 +355,17 @@ mod tests {
         ready(&mut named);
         terminal.draw(|frame| named.render(frame)).unwrap();
         assert!(named.visual.image().is_some());
-        assert_eq!(header(&terminal,named.diff_area.y+1).matches("Image review λ").count(), 2);
+        assert_eq!(header(&terminal,named.diff_area.y).matches("Image review λ").count(), 2);
     }
 
     #[test]
     fn source_geometry_accounts_for_blame_narrow_views_and_nested_origins() {
         let area = Rect::new(10, 4, 120, 20);
-        assert_eq!(text_geometry(area, Side::Left, Side::Right, false), Rect::new(17, 6, 52, 16), "the scrollbar takes the text's last column");
-        assert_eq!(text_geometry(area, Side::Left, Side::Right, true), Rect::new(43, 6, 26, 16));
-        assert_eq!(text_geometry(area, Side::Right, Side::Right, true), Rect::new(104, 6, 25, 16));
+        assert_eq!(text_geometry(area, Side::Left, Side::Right, false), Rect::new(17, 5, 52, 19), "the scrollbar takes the text's last column");
+        assert_eq!(text_geometry(area, Side::Left, Side::Right, true), Rect::new(43, 5, 26, 19));
+        assert_eq!(text_geometry(area, Side::Right, Side::Right, true), Rect::new(104, 5, 25, 19));
         let narrow = Rect::new(10, 4, 69, 20);
-        assert_eq!(text_geometry(narrow, Side::Right, Side::Right, true), Rect::new(43, 6, 35, 16));
+        assert_eq!(text_geometry(narrow, Side::Right, Side::Right, true), Rect::new(43, 5, 35, 19));
         assert_eq!(text_geometry(narrow, Side::Left, Side::Right, false).width, 0);
         assert_eq!(text_geometry(Rect::new(0, 0, 70, 20), Side::Left, Side::Left, true).width, 4, "under 12 columns of text: no strip");
     }
@@ -527,11 +430,11 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
         app.handle(Event::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left), column: 8, row: app.diff_area.y+2,
+            kind: MouseEventKind::Down(MouseButton::Left), column: 8, row: app.diff_area.y+1,
             modifiers: KeyModifiers::NONE,
         }));
         terminal.draw(|frame| app.render(frame)).unwrap();
-        let y=app.diff_area.y+2;let cell = &terminal.backend().buffer()[(8, y)];
+        let y=app.diff_area.y+1;let cell = &terminal.backend().buffer()[(8, y)];
         assert_eq!(cell.symbol(), "界");
         assert!(cell.modifier.contains(Modifier::REVERSED), "bare caret must be visible without a selected range");
 

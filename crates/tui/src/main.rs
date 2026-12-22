@@ -28,6 +28,7 @@ mod repository;
 mod pr_details;
 mod visual;
 mod app;
+mod bars;
 mod fields;
 mod context;
 mod palette;
@@ -150,7 +151,7 @@ impl Screens {
         // the picker shows the highlighted theme live; a distinct revision refreshes cached drawing
         if let Some((selected,palette))=self.chooser.as_ref().and_then(|c|c.highlighted().and_then(|id|self.themes.preview(id)).map(|p|(c.selected(),p))){snapshot.palette=palette;snapshot.revision=u64::MAX-selected as u64;}
         // several views: the footer says which, instead of a bar drawn over its keys
-        let views=(self.views.len()>1).then(||format!("view {}/{} · F8/Shift-F8 switch · Ctrl-Q close view",self.active+1,self.views.len()));
+        let views=(self.views.len()>1).then(||format!("view {}/{}",self.active+1,self.views.len()));
         let palette=&snapshot.palette;match &mut self.views[self.active]{Screen::Diff(a)=>{a.palette=palette.clone();a.theme_revision=snapshot.revision;a.views=views;a.render(frame)},Screen::Merge{controller,..}=>{controller.palette=palette.clone();controller.theme_revision=snapshot.revision;controller.views=views;controller.render(frame)}}
         if let Some(chooser)=&mut self.chooser{chooser.draw(frame,&self.themes,palette);}
         let logo=if self.chooser.is_some(){ratatui::layout::Rect::default()}else{match &self.views[self.active]{Screen::Diff(app)=>app.about.as_ref().map_or(ratatui::layout::Rect::default(),|about|about.logo_rect),Screen::Merge{controller,..}=>controller.about_logo()}};
@@ -232,7 +233,7 @@ fn choose_repository(terminal:&mut ratatui::DefaultTerminal,cwd:std::path::PathB
     let palette=themes.snapshot().palette;
     let mut view=repo_picker::View::new(lenz::repo_picker::RepoPicker::new(cwd).with_optional_comparisons(comparisons,new));
     loop {
-        terminal.draw(|frame|view.draw(frame,&palette))?;
+        terminal.draw(|frame|{view.draw(frame,&palette);lenz_terminal_ui::frame::finish(frame);})?;
         match view.handle(&event::read()?) {
             repo_picker::Outcome::Quit=>return Ok(None),
             repo_picker::Outcome::Chosen(root)=>return Ok(Some(root)),
@@ -279,13 +280,13 @@ fn run(args: &[String], mut request: Request, mut cwd: std::path::PathBuf) -> io
     let mut fast_poll_until=Instant::now()+Duration::from_millis(100);
     loop {
         dirty |= app.poll();
-        if dirty { terminal.draw(|frame| app.render(frame))?;
+        if dirty { terminal.draw(|frame| {app.render(frame);lenz_terminal_ui::frame::finish(frame);})?;
             // Sixel has no image-delete command: erase terminal pixels and repaint underlying cells.
             if std::mem::take(&mut app.sixel_repaint){
                 use ratatui::backend::Backend;
                 // Cursor is hidden; a direct clear avoids Terminal::clear's cursor-query round trip.
                 terminal.backend_mut().clear()?;terminal.swap_buffers();
-                terminal.draw(|frame|app.render(frame))?;
+                terminal.draw(|frame|{app.render(frame);lenz_terminal_ui::frame::finish(frame);})?;
             }
             {let graphics=app.take_graphics();if !graphics.is_empty(){use std::io::Write;let mut out=std::io::stdout().lock();for sequence in graphics{out.write_all(sequence.as_bytes())?;}out.flush()?;}} app.themes.start();for notice in app.themes.take_notices(){app.notice(notice);} dirty = app.poll(); }
         if dirty { continue; }

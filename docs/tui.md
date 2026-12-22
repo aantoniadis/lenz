@@ -701,9 +701,11 @@ cargo build --locked --release -p lenz-tui
 
 ## Keyboard and mouse basics
 
-- **Command palette:** `:` or F10 opens it (the toolbar's `⋯` too). It lists every command from the shared catalog, filtered as you type, with its group and shortcut in right-aligned columns and, when the command cannot run, the reason (a reason too long for the row takes the columns' place). Enter or a click runs a row, Esc closes, F2 explains the selected row. In the Files, Sources and History lists `:` is search text, so use F10 there.
-- **Toolbar:** click a control, or press Alt-F10 and use the arrows, Home/End and Enter. `?` sits at the right end, as in the GUI. On a terminal too narrow for every button, the ones that do not fit fold into `⋯`, whose last row opens the palette; otherwise there is no `⋯`, and clicking **F10 commands** in the bottom bar opens the palette (the GUI's **Commands**). Ordinary comparisons hide the Undo/Redo/Save controls even with a dirty draft; they stay in the palette and keep their shortcuts.
-- **Help and details:** `?` or F1 opens a wrapped, scrollable shortcut table for the current view. F2 opens the full status message, or the explanation of the selected command, in a scrollable Details dialog; Esc, Enter or F2 closes it and returns to the menu it came from. Merge and Version Picker recovery questions are explained there too.
+- **Command palette:** `:` or F10 opens it (a click on the **Search or run a command** field too). It lists every command from the shared catalog, filtered as you type, with its group and shortcut in right-aligned columns and, when the command cannot run, the reason (a reason too long for the row takes the columns' place). Enter or a click runs a row, Esc closes, F2 explains the selected row. In the Files, Sources and History lists `:` is search text, so use F10 there.
+- **Top bar:** one row. ☰, Back and Forward, the repository and what is compared, the command field, **Overview | Focus**, **View ▾** and `?`. Click a control, or press Alt-F10 and use the arrows, Home/End and Enter. On a narrow terminal the command field gives way first, then the last controls fold into `⋯`, whose last row opens the palette.
+- **Headings:** the row above each pane names its file, folder and version. `↑ 1 of 7 ↓` walks the changes. `‹ ›` walks the files, from the Changes list or, while that is hidden, from the left heading.
+- **Status bar:** the bottom row holds the panel switches, then the current message (without one, how many changes of each kind the file has), then the keys that work now. A click on **F10 commands** opens the palette. Find and Go to line are typed there. Ordinary comparisons hide the Undo/Redo/Save controls even with a dirty draft; they stay in the palette and keep their shortcuts.
+- **Help and details:** `?` or F1 opens a wrapped, scrollable shortcut table for the current view. F2 opens the full status message (the status bar offers it when the message is cut), or the explanation of the selected command, in a scrollable Details dialog; Esc, Enter or F2 closes it and returns to the menu it came from. Merge and Version Picker recovery questions are explained there too.
 - **Panes:** Tab/Shift-Tab (or F6) cycle through the visible sources, log, files, comparison sides and search results; hidden panes are skipped. Clicking a pane focuses it. Arrows and Page/Home/End act on the focused pane, and the mouse wheel on the pane under the pointer. Pane dividers drag with the left button; **Reset pane sizes** in the palette restores the default layout.
 - **Horizontal scrolling:** in Shared, Aligned and Padded, both Sides of a comparison move sideways together (to the end of the wider one); in Independent each keeps its own position, as do the three Merge View panes. Use the horizontal wheel, Shift-wheel or Ctrl-Alt-Left/Right. Emulators differ in how they deliver horizontal wheel events, so the keys are the reliable route.
 - **Context actions:** right click, or Shift-F10 for the focused pane, opens actions for the text, file or commit under the pointer: a right click opens the menu at the pointer, Shift-F10 in the middle of the terminal. Text menus list only what applies there (Copy, Fold/Unfold, Move change, Open in editor, blame, and in the Markdown Preview Show in source); **All commands…** opens the palette.
@@ -727,7 +729,7 @@ Up/Down and PageUp/PageDown still navigate picker results; Tab switches fields o
 | --- | --- |
 | Command palette / focus toolbar | `:` or F10 / Alt-F10 |
 | Files / Branches / History / Focus | Alt-1 / Alt-2 / Alt-3 / Alt-0; Esc leaves Focus |
-| Back / Forward (repository views) | Alt-Left / Alt-Right, ◀ ▶ |
+| Back / Forward (repository views) | Alt-Left / Alt-Right, `‹` `›` in the top bar |
 | Changes / files | n/p or F7/Shift-F7; [ / ] |
 | Scroll / focused pane | Arrows, j/k, PageUp/PageDown, Home/End; Tab/Shift-Tab |
 | Context / fold / unfold | z / x / X; click a folded row |
@@ -782,7 +784,7 @@ The terminal shares the GUI's themes and the [theme IDs, file format and precede
 
 **Nerd Font icons** decorate files, folders, comparison and merge headers, repository headings and panel switches by default. `LENZ_ICONS=plain|nerd` or `[tools] icons = "plain"` in the settings file chooses at launch, and the ☰ toggle lasts for the current view. Both TUIs use the same glyph set. Configure a [Nerd Font Mono](https://www.nerdfonts.com/) in your terminal for single-cell glyphs, such as JetBrainsMono Nerd Font Mono. Lenz installs no fonts. Command menus keep full action names.
 
-Pane borders use quiet theme colors and rounded corners, with accent headings for keyboard focus. Active toolbar controls and comparison headers use bold and underline as well as color. Existing theme choices apply to this styling in both light and dark appearances.
+Panes are separated by one quiet line, and the pane with the keyboard has its name in the accent color. A switch that is on is filled; without color (`NO_COLOR`) it is underlined, and so is the current file. Existing theme choices apply to this styling in both light and dark appearances.
 
 File icons share the GUI reader's file-type mapping and colors; names and Git status badges retain their existing colors. `NO_COLOR` disables all terminal colors, including syntax and diff highlighting. For a colored launch, use `env -u NO_COLOR lenz-tui` (or the staged `lenz diff --tui`).
 
@@ -804,8 +806,8 @@ Selecting or refreshing a PR in the repository view shows a persistent **Loading
 
 Both frontends share the **Overview** (Branches, History, Files and the diff) and **Focus** (Files and the diff) through the shared layout. Focus hides Branches and History; Alt-2 and Alt-3 are refused there with their reason. A window without a repository has no Overview, and Alt-0 there says why. Enter or a double click on a file in Files enters Focus.
 
-- **Toolbar:** it starts with ☰, then **Focus** in the Overview or **Overview** in Focus, then ◀ ▶. Both views share **⚙** (Layout Split | Unified, whitespace, highlighting, scrolling, context, case, blame); Focus adds **≡ Unchanged** and **?**. A PR's **Conversation | Commits | Files changed** tabs sit in the middle and give way to the Markdown modes when the header is too narrow. The pane header carries **Source | Inline | Side by side** for Markdown and **2-up | Swipe | Onion skin | Difference** for images, plus **Source** for an SVG.
-- **Selection Title:** the name of what is compared (`main ~ feature/x`, `v0.1.0 (a1b2c3d)`) leads the diff title line and the History header. The terminal has no window title to carry it.
+- **Top bar:** it is the same in both views, with the current one of **Overview | Focus** filled. **View ▾** holds the diff options (Layout Split | Unified, whitespace, highlighting, scrolling, context, case, blame). A PR's **Conversation | Commits | Files changed** tabs sit in the middle and give way to the Markdown modes when the header is too narrow. The pane header carries **Source | Inline | Side by side** for Markdown and **2-up | Swipe | Onion skin | Difference** for images, plus **Source** for an SVG.
+- **Selection Title:** the name of what is compared (`main ~ feature/x`, `v0.1.0 (a1b2c3d)`) is in the top bar and the History header. The terminal has no window title to carry it.
 - **Unified:** one full-width column (deleted rows, then inserted, unchanged once). Selection and copy work on the Side of the row under the pointer, one horizontal scroll covers both Sides, and editing is refused with "Switch to Split to edit". Images and the Preview keep their own layouts.
 - **Commit message:** in Focus, the file tree and diff sit above a full-width bottom panel showing the commit's subject, author, date, hash and body. A range lists its newest 200 commits, each opening on a click. The panel takes at most a third of the available height. **Commit** in the bottom bar or **Show / hide commit message** in the palette hides or restores the whole panel; clicking its first line also hides it. It stays available when Files is hidden. Down on the last file gives the panel the keyboard: Up/Down walk a range or scroll one message, Enter or Space opens the commit, Esc or moving past an end returns to Files (or the diff if Files is hidden), Ctrl-C copies the message. The GUI also selects text by dragging; the terminal leaves text selection to the emulator. Working tree, index and pull requests show none. Very small terminals omit the panel until there is room.
 
@@ -837,7 +839,7 @@ In the Version Picker the digit keys take a complete version, including a deleti
 Both adapters build their menus, labels, availability and disabled reasons from the shared catalog (`crates/app/src/catalog.rs`). Equivalent operations and outcomes are available in both; layouts and shortcuts differ.
 
 - The command palette opens with `:` or F10 instead of Ctrl/Cmd+Shift+P; `f` opens the file finder and Alt-0 is Focus.
-- **Diff options…** opens the ⚙ menu, or the palette's Diff group when the button has folded into `⋯`.
+- **Diff options…** opens the **View ▾** menu, or the palette's Diff group when the button has folded into `⋯`.
 - Alt-Left/Right outside a repository only says that Back and Forward work in repository views.
 - Lenz Code on macOS with macOS Word Motion on: Option+Left/Right move by word in the text when the emulator sends Option as Alt (Esc-prefixed
   arrows); Terminal.app's default Esc b / Esc f arrive as Alt+B / Alt+F instead. Option+Shift+Left/Right keep moving the

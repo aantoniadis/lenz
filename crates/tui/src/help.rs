@@ -7,7 +7,7 @@ pub const COMPARISON:&[Row]=&[
     ("","Comparison"),("n / p, F7 / Shift-F7","Next / previous change"),("[ / ]","Previous / next file"),
     ("Arrows, j / k","Scroll focused side"),("PgUp / PgDn, Home / End","Page / jump to start or end"),("Tab / Shift-Tab","Focus next / previous visible pane"),
     ("z / x / X","Context / fold change / unfold all"),("s / w / h / i","Scroll / whitespace / highlight / ignore case"),
-    ("","Navigation and search"),(": / F10 / Alt-F10","Command palette / focus toolbar"),("☰ / ⚙ / PR / ⋯","App menu / diff options / pull request / all commands"),("F6","Cycle repository, log, files and comparison"),
+    ("","Navigation and search"),(": / F10 / Alt-F10","Command palette / focus toolbar"),("☰ / View ▾ / PR / ⋯","App menu / diff options / pull request / all commands"),("F6","Cycle repository, log, files and comparison"),
     ("Alt-1 / Alt-2 / Alt-3","Show / hide Files / Branches / History"),("Alt-0, Esc","Focus: the diff alone / restore the panels"),("Alt-Left / Alt-Right","Back / forward (repository views)"),("f / Ctrl-P","Find file (name:line)"),("g","Go to line or line:column"),
     ("/ / Ctrl-F","Find in focused side"),("F3 / Shift-F3","Next / previous match"),("Ctrl-Shift-F","Find across Change Set (Alt-O: changed lines only)"),("Alt-C / Alt-W / Alt-R","Find options: match case / whole word / regex"),
     ("","Selection and editing"),("Click / drag","Select text; double/triple click word/syntax group"),("Shift-arrows / Ctrl-A","Extend selection / select all"),

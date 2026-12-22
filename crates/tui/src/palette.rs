@@ -114,8 +114,8 @@ impl App {
             Action::Merge(_) | Action::Pick(_) => self.session.set_notice("Only in the merge view"),
             Action::Layout(command) => self.layout_command(command),
             Action::Help(HelpAction::Shortcuts) => self.begin(Prompt::Help),
-            // the ⚙ menu; when it folded into ⋯ on a narrow terminal, the palette's Diff group
-            Action::Help(HelpAction::DiffOptions) => if !self.toolbar.open("⚙") {
+            // the View menu; when it folded into ⋯ on a narrow terminal, the palette's Diff group
+            Action::Help(HelpAction::DiffOptions) => if !self.toolbar.open(crate::app::DIFF_OPTIONS) {
                 self.open_palette();
                 if let Some(p) = &mut self.command_palette { p.command(PaletteCommand::Type("diff ".into())); }
             },

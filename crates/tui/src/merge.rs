@@ -1181,7 +1181,7 @@ impl Merger {
                 );
             }
         }
-        let footer = [question.map(|text|format!("F2 details · {text}")).unwrap_or_default(),format!("F2 details · {}",self.workspace.notice.clone().unwrap_or_else(||match &self.workspace.file {Some(FileView::Merge(m))=>m.notices().join(" · "),_=>String::new()})),format!("{}1–5 choose · n/p changes · N/P conflicts · [/] files · Ctrl-s Save · Ctrl-Enter Done · M stage · R reopen · c/C copy commands · : merge commands · F4 comparison commands · q quit",self.views.as_ref().map_or(String::new(),|v|format!("{v} · ")))];
+        let footer = [question.map(|text|format!("F2 details · {text}")).unwrap_or_default(),format!("F2 details · {}",self.workspace.notice.clone().unwrap_or_else(||match &self.workspace.file {Some(FileView::Merge(m))=>m.notices().join(" · "),_=>String::new()})),format!("{}1–5 choose · n/p changes · N/P conflicts · [/] files · Ctrl-s Save · Ctrl-Enter Done · M stage · R reopen · c/C copy commands · : merge commands · F4 comparison commands · q quit",self.views.as_ref().map_or(String::new(),|v|format!("{v} · F8/Shift-F8 switch · Ctrl-Q close view · ")))];
         frame.render_widget(
             Paragraph::new(
                 footer
