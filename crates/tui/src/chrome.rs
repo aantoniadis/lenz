@@ -1,6 +1,6 @@
 //! Terminal chrome: shared GUI palette and bounded, keyboard/mouse-accessible toolbars.
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
-use ratatui::{Frame, buffer::Buffer, layout::Rect, style::{Modifier, Style}, widgets::{Block, BorderType, Borders, Clear}};
+use ratatui::{Frame, buffer::Buffer, layout::Rect, style::{Modifier, Style}};
 use unicode_width::UnicodeWidthStr;
 use std::borrow::Cow;
 
@@ -18,26 +18,24 @@ pub fn initial_palette()-> &'static lenz::theme::Palette {
 pub use lenz_terminal_ui::frame::color;
 pub fn style_with(palette:&lenz::theme::Palette)->Style { Style::default().fg(color(palette.fg)).bg(color(palette.bg)) }
 
-pub fn pane<'a>(title:impl Into<ratatui::text::Line<'a>>,palette:&lenz::theme::Palette,focused:bool)->Block<'a> {
-    Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(color(if focused{palette.accent}else{palette.border})))
-        .title(title).title_style(Style::default().fg(color(if focused{palette.readable_on(palette.accent,palette.sidebar_bg)}else{palette.fg})).add_modifier(Modifier::BOLD))
-}
-
+const MENU_HINT:&str="Enter selects · Esc closes";
 #[derive(Clone)]
 pub struct Item<A> { pub label:Cow<'static,str>, pub action:A, pub active:bool, pub disabled:Option<Cow<'static,str>>, pub choices:Vec<Item<A>>, overflow:bool,at:At,
     /// One of several choices side by side: the current one stays as it is when clicked.
-    radio:bool }
+    radio:bool,
+    /// A filled button; the window's main one in the accent colour.
+    button:Option<bool> }
 /// Where on the bar an item sits: from the left, in the middle (a pull request's tabs), at the right end, or the command
 /// field, which takes the free middle and gives way first.
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum At {Left,Center,Right,Field}
 impl<A> Item<A> {
-    pub fn new(label:impl Into<Cow<'static,str>>,action:A)->Self {Self{label:label.into(),action,active:false,disabled:None,choices:Vec::new(),overflow:false,at:At::Left,radio:false}}
+    pub fn new(label:impl Into<Cow<'static,str>>,action:A)->Self {Self{label:label.into(),action,active:false,disabled:None,choices:Vec::new(),overflow:false,at:At::Left,radio:false,button:None}}
     pub fn center(mut self)->Self {self.at=At::Center;self}
     pub fn right(mut self)->Self {self.at=At::Right;self}
     pub fn field(mut self)->Self {self.at=At::Field;self}
     pub fn radio(mut self)->Self {self.radio=true;self}
+    pub fn button(mut self,main:bool)->Self {self.button=Some(main);self.at=At::Right;self}
     pub fn active(mut self,on:bool)->Self {self.active=on;self}
     pub fn disabled(mut self,why:Option<&'static str>)->Self {self.disabled=why.map(Cow::Borrowed);self}
     pub fn disabled_message(mut self,why:Option<String>)->Self {self.disabled=why.map(Cow::Owned);self}
@@ -48,11 +46,13 @@ pub struct Bar<A> {
     items:Vec<Item<A>>, hits:Vec<(usize,Rect)>, selected:Option<usize>,
     /// What the window looks at (its name, then the branch or selection), after the left items.
     pub title:(String,String),
+    /// Between the two: a filled label for what needs attention, and its fill.
+    pub badge:Option<(String,u32)>,
     dropdown:Option<usize>, path:Vec<usize>, row:usize, menu_first:usize, popup:Rect, bounds:Rect, notice:Option<Cow<'static,str>>,
-    painted:Option<Buffer>,paint_revision:u64,paint_focus:Option<usize>,paint_title:(String,String),
+    painted:Option<Buffer>,paint_revision:u64,paint_focus:Option<usize>,paint_title:(String,String),paint_badge:Option<(String,u32)>,
 }
 impl<A> Default for Bar<A> {
-    fn default()->Self {Self{items:Vec::new(),hits:Vec::new(),selected:None,title:Default::default(),dropdown:None,path:Vec::new(),row:0,menu_first:0,popup:Rect::default(),bounds:Rect::default(),notice:None,painted:None,paint_revision:0,paint_focus:None,paint_title:Default::default()}}
+    fn default()->Self {Self{items:Vec::new(),hits:Vec::new(),selected:None,title:Default::default(),badge:None,dropdown:None,path:Vec::new(),row:0,menu_first:0,popup:Rect::default(),bounds:Rect::default(),notice:None,painted:None,paint_revision:0,paint_focus:None,paint_title:Default::default(),paint_badge:None}}
 }
 impl<A:Copy> Bar<A> {
     pub fn focused(&self)->bool {self.selected.is_some()}
@@ -61,7 +61,7 @@ impl<A:Copy> Bar<A> {
         let items=compact(items,area.width);
         // A file switch can replace text controls with image controls while a menu is open.
         if self.dropdown.is_some_and(|i|self.items.get(i).zip(items.get(i)).is_none_or(|(old,new)|old.label!=new.label||old.choices.iter().map(|r|&r.label).ne(new.choices.iter().map(|r|&r.label)))) || self.selected.is_some_and(|i|i>=items.len()){self.close();}
-        let reuse=self.paint_revision==revision&&self.bounds==area&&self.paint_focus==self.selected&&self.paint_title==self.title&&self.items.len()==items.len()
+        let reuse=self.paint_revision==revision&&self.bounds==area&&self.paint_focus==self.selected&&self.paint_title==self.title&&self.paint_badge==self.badge&&self.items.len()==items.len()
             &&self.items.iter().zip(&items).all(|(old,new)|old.label==new.label&&old.active==new.active&&old.disabled==new.disabled);
         self.paint_revision=revision;self.bounds=area;self.items=items;
         if area.width==0||area.height==0{self.painted=None;self.hits.clear();return area;}
@@ -93,6 +93,12 @@ impl<A:Copy> Bar<A> {
             let name=lenz_terminal_ui::frame::fit(&self.title.0,room);
             let limit=x+1+room;
             x=lenz_terminal_ui::frame::text(buf,x+1,area.y,limit,&name,header.add_modifier(Modifier::BOLD));
+            let limit=if let Some((label,fill))=&self.badge {
+                let w=label.width() as u16+2;
+                if x+w+2<=end {x=lenz_terminal_ui::frame::text(buf,x+2,area.y,end,&format!(" {label} "),header.bg(color(*fill)).fg(color(palette.readable_on(palette.fg,*fill))));}
+                // whole or not at all beside it
+                let whole=x+2+self.title.1.width() as u16;if whole<end {whole}else{x}
+            }else{limit};
             if limit>=x+6 {x=lenz_terminal_ui::frame::text(buf,x+2,area.y,limit,&lenz_terminal_ui::frame::fit(&self.title.1,limit-x-2),dim);}
         }
         let middle=|w:u16|(area.x+area.width.saturating_sub(w)/2).min(end.saturating_sub(w+2)).max(x+2);
@@ -109,12 +115,18 @@ impl<A:Copy> Bar<A> {
             let bg=if selected {palette.menu_selected(palette.header_bg)}else if item.active {palette.selected_bg}else if item.at==At::Field {palette.bg}else{palette.header_bg};
             let plain=if item.active {lenz_terminal_ui::frame::on(palette)}else{style_with(palette)};
             let s=plain.bg(color(bg)).fg(color(if item.disabled.is_some()||item.at==At::Field{palette.dim}else{palette.fg})).add_modifier(if selected{Modifier::BOLD|Modifier::UNDERLINED}else{Modifier::empty()});
+            // buttons stand one column apart
+            let (rect,s)=if let Some(main)=item.button {
+                let fill=if main&&item.disabled.is_none() {palette.accent}else{lenz::theme::blend(palette.fg,palette.header_bg,if selected {30}else{16})};
+                let ink=if item.disabled.is_some() {palette.dim}else if main {palette.bg}else{palette.fg};
+                (Rect{width:rect.width.saturating_sub(1),..rect},s.bg(color(fill)).fg(color(palette.readable_on(ink,fill))).add_modifier(if main {Modifier::BOLD}else{Modifier::empty()}))
+            }else{(rect,s)};
             frame.buffer_mut().set_style(rect,s);
             crate::visual::safe_text(frame.buffer_mut(),rect,&format!(" {} ",item.label),s);
             if item.at==At::Field {crate::visual::safe_text(frame.buffer_mut(),Rect::new(rect.right()-4,rect.y,3,1),"F10",s);}
         }
         let rect=Rect{height:1,..area};let mut painted=Buffer::empty(rect);
-        copy_rows(frame.buffer_mut(),&mut painted,rect);self.painted=Some(painted);self.paint_focus=self.selected;self.paint_title.clone_from(&self.title);
+        copy_rows(frame.buffer_mut(),&mut painted,rect);self.painted=Some(painted);self.paint_focus=self.selected;self.paint_title.clone_from(&self.title);self.paint_badge.clone_from(&self.badge);
         Rect::new(area.x,area.y+1,area.width,area.height-1)
     }
     fn activate(&mut self,index:usize)->Option<A> {
@@ -199,20 +211,19 @@ impl<A:Copy> Bar<A> {
     }
     pub fn draw_menu_with_theme(&mut self,frame:&mut Frame,palette:&lenz::theme::Palette) {
         let Some(index)=self.dropdown else{
-            if let Some(reason)=&self.notice {let area=self.bounds;if area.width>2&&area.height>2{let height=area.height.min(3);let rect=Rect::new(area.x,area.y+area.height-height,area.width,height);frame.render_widget(Clear,rect);frame.render_widget(pane("",palette,false).style(style_with(palette).bg(color(palette.status_bg))),rect);crate::visual::safe_text(frame.buffer_mut(),Rect::new(rect.x+1,rect.y+1,rect.width-2,1),reason,style_with(palette).bg(color(palette.status_bg)));}}
+            if let Some(reason)=&self.notice {let area=self.bounds;if area.width>2&&area.height>2{let height=area.height.min(3);let rect=Rect::new(area.x,area.y+area.height-height,area.width,height);lenz_terminal_ui::frame::popup(frame.buffer_mut(),rect,"",palette);crate::visual::safe_text(frame.buffer_mut(),Rect::new(rect.x+1,rect.y+1,rect.width-2,1),reason,style_with(palette).bg(color(palette.status_bg)));}}
             return;
         };
         if self.items.get(index).is_none(){self.close();return;}
         let rows=self.menu_rows().to_vec();
-        let mut title=self.items[index].label.trim_end_matches(" ▾").to_string();
+        let mut title=match self.items[index].label.trim_end_matches(" ▾") {"☰"=>"Lenz",label=>label}.to_string();
         let mut item=&self.items[index];for &index in &self.path {if let Some(child)=item.choices.get(index){title.push_str(" / ");title.push_str(child.label.trim_end_matches(" ▾"));item=child;}}
         let area=self.bounds;if area.width<4||area.height<4{return;}
-        let width=(rows.iter().map(|r|r.label.width()).max().unwrap_or(0)as u16+6).min(area.width);
+        let width=(rows.iter().map(|r|r.label.width()).max().unwrap_or(0).max(MENU_HINT.width())as u16+6).min(area.width);
         let height=(rows.len()as u16+3).min(area.height.saturating_sub(1));
         let anchor=self.hits.iter().find(|(i,_)|*i==index).map_or(area,|(_,r)|*r);
         self.popup=Rect::new(anchor.x.min(area.right()-width),(anchor.y+1).min(area.bottom()-height),width,height);
-        frame.render_widget(Clear,self.popup);
-        frame.render_widget(pane(title,palette,true).style(style_with(palette).bg(color(palette.status_bg))),self.popup);
+        lenz_terminal_ui::frame::popup(frame.buffer_mut(),self.popup,&title,palette);
         let visible=height.saturating_sub(3).max(1)as usize;
         self.menu_first=if self.row<self.menu_first{self.row}else if self.row>=self.menu_first+visible{self.row.saturating_add(1).saturating_sub(visible)}else{self.menu_first};
         self.menu_first=self.menu_first.min(rows.len().saturating_sub(visible));
@@ -221,14 +232,15 @@ impl<A:Copy> Bar<A> {
             let bg=if self.row==i{palette.menu_selected(palette.status_bg)}else{palette.status_bg};
             let s=style_with(palette).bg(color(bg)).fg(color(if row.disabled.is_some(){palette.dim}else{palette.fg}));
             frame.buffer_mut().set_style(rect,s);
-            crate::visual::safe_text(frame.buffer_mut(),rect,&format!("{} {}",if row.active{"✓"}else{" "},row.label),s);
+            crate::visual::safe_text(frame.buffer_mut(),rect,&format!(" {} {}",if row.active{"✓"}else{" "},row.label),s);
+            if self.row==i {lenz_terminal_ui::frame::mark(frame.buffer_mut(),rect.x,rect.y,palette);}
         }
         lenz_terminal_ui::scroll_thumb(frame.buffer_mut(),self.popup.right()-1,self.popup.y+1,visible.min(usize::from(height.saturating_sub(2))) as u16,(rows.len(),self.menu_first,visible),Style::default().fg(color(palette.fg)).bg(color(palette.status_bg)));
-        if height>=4 {let reason=rows.get(self.row).and_then(|r|r.disabled.as_deref()).unwrap_or("Enter selects · Esc closes");crate::visual::safe_text(frame.buffer_mut(),Rect::new(self.popup.x+1,self.popup.bottom()-2,width-2,1),reason,style_with(palette).bg(color(palette.status_bg)).fg(color(palette.dim)));}
+        if height>=4 {let reason=rows.get(self.row).and_then(|r|r.disabled.as_deref()).unwrap_or(MENU_HINT);crate::visual::safe_text(frame.buffer_mut(),Rect::new(self.popup.x+2,self.popup.bottom()-2,width-3,1),reason,style_with(palette).bg(color(palette.status_bg)).fg(color(palette.dim)));}
     }
 }
 
-fn width_of<A>(item:&Item<A>)->u16 {if item.at==At::Field {0}else{item.label.width() as u16+2}}
+fn width_of<A>(item:&Item<A>)->u16 {if item.at==At::Field {0}else{item.label.width() as u16+2+u16::from(item.button.is_some())}}
 // What does not fit moves into ⋯ from the end. Hidden controls retain their short submenus; direct actions take two
 // clicks and settings keep their hierarchy.
 fn compact<A:Copy>(mut items:Vec<Item<A>>,width:u16)->Vec<Item<A>> {

@@ -416,7 +416,8 @@ fn tui_file_right_click_discard_is_modal_preserves_index_and_undo_survives_refre
     assert!(app.session.file_actions().confirmation().unwrap().contains("file.txt"));
     for (w,h)in[(30,8),(8,5),(1,1),(160,30)]{draw(&mut app,w,h);key(&mut app,KeyCode::End);key(&mut app,KeyCode::Up);app.handle(Event::Key(KeyEvent::new(KeyCode::Right,KeyModifiers::ALT|KeyModifiers::SHIFT)));click(&mut app,(0,0));assert_eq!(std::fs::read(&path).unwrap(),b"working\n");}
     key(&mut app,KeyCode::Esc);assert!(app.session.file_actions().confirmation().is_none());
-    file_context(&mut app,FileAction::Discard);key(&mut app,KeyCode::Enter);action_ready(&mut app);ready(&mut app);
+    file_context(&mut app,FileAction::Discard);let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Cancel  Esc"));assert!(app.session.file_actions().confirmation().is_none());assert_eq!(std::fs::read(&path).unwrap(),b"working\n");
+    file_context(&mut app,FileAction::Discard);let screen=draw(&mut app,160,30);click(&mut app,locate(&screen,"Discard  Enter"));action_ready(&mut app);ready(&mut app);
     assert_eq!(std::fs::read(&path).unwrap(),b"indexed\r\n");assert_eq!(lenz::git::run(dir.path(),&["show",":file.txt"]).unwrap(),b"indexed\r\n");assert_eq!(app.session.comparisons().len(),1);
     assert_eq!(app.session.notice(),Some("Discarded changes to file.txt — Undo Git discard restores them"));
     file_context(&mut app,FileAction::UndoDiscard);ready(&mut app);assert_eq!(std::fs::read(&path).unwrap(),b"working\n");
@@ -427,7 +428,7 @@ fn tui_text_context_preserves_selection_and_never_leaks_menu_navigation(){
     let(_dir,mut app)=pair("old\n","new\n");ready(&mut app);draw(&mut app,160,30);
     let side=lenz::view::Side::Right;app.selection=Some(lenz::selection::Selection::all(side,app.session.document().unwrap().lines_on(side)));let selection=app.selection;
     app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Right),column:app.diff_area.x+app.diff_area.width/2+10,row:app.diff_area.y+1,modifiers:KeyModifiers::NONE}));let menu=draw(&mut app,160,30);assert!(text(&menu).contains("Copy selection"));assert!(locate(&menu,"All commands…").1.saturating_sub(locate(&menu,"Copy selection").1)<12);assert!(text(&menu).contains("All commands…"));assert!(!text(&menu).contains("Apply current change"),"outside-workspace text omits permanent read-only edits");
-    let at=locate(&menu,"All commands…");click(&mut app,at);assert!(app.command_palette.is_some());assert!(text(&draw(&mut app,160,30)).contains("Commands:"));key(&mut app,KeyCode::Esc);
+    let at=locate(&menu,"All commands…");click(&mut app,at);assert!(app.command_palette.is_some());assert!(text(&draw(&mut app,160,30)).contains("Type a command"));key(&mut app,KeyCode::Esc);
     app.handle(Event::Key(KeyEvent::new(KeyCode::F(10),KeyModifiers::SHIFT)));
     for code in [KeyCode::End,KeyCode::Up,KeyCode::Left,KeyCode::Right]{key(&mut app,code);assert_eq!(app.selection,selection);}
     key(&mut app,KeyCode::Esc);app.navigator.focused=true;app.handle(Event::Key(KeyEvent::new(KeyCode::F(10),KeyModifiers::SHIFT)));assert!(text(&draw(&mut app,160,30)).contains("Discard working-tree changes"));
@@ -1962,13 +1963,13 @@ fn tui_focus_toolbar_matches_the_gui() {
 }
 
 #[test]
-fn tui_shows_the_selection_title_in_the_diff_title_and_history_header() {
+fn tui_shows_the_selection_title_in_the_top_bar() {
     let (_dir, mut app) = two_commit_log();
     let mut screen = text(&draw(&mut app, 160, 36));
     for _ in 0..200 { if app.repository.as_ref().unwrap().core.picker.refs.is_some() { break; } std::thread::sleep(std::time::Duration::from_millis(5)); app.handle(Event::Resize(160, 36)); screen = text(&draw(&mut app, 160, 36)); }
     let title = app.repository.as_ref().unwrap().core.selection_title().expect("a commit is selected").text;
     assert!(title.starts_with("main ("), "{title}");
-    assert!(screen.matches(&title).count() >= 2, "diff title and History header: {screen}");
+    assert!(screen.contains(&title), "in the top bar: {screen}");
 }
 
 #[test]
@@ -2071,10 +2072,10 @@ fn tui_focus_names_the_selection_in_the_bottom_panel() {
     if !app.navigator.shown() { alt(&mut app, '1'); }
     let screen = text(&draw(&mut app, 160, 36));
     assert!(app.navigator.shown());
-    assert!(screen.contains(&format!("┌{title}")), "the commit panel is headed by the selection: {screen}");
+    assert!(screen.contains(&format!("Commit  {title}")), "the commit panel is headed by the selection: {screen}");
     // the commit message box carries the name, the list above it keeps its own
     let buffer = draw(&mut app, 160, 36);
-    assert!(locate(&buffer, &format!("┌{title}")).1 > locate(&buffer, "Changes  1").1, "{screen}");
+    assert!(locate(&buffer, &format!("Commit  {title}")).1 > locate(&buffer, "Changes  1").1, "{screen}");
     assert_eq!(screen.matches(&title).count(), 2, "in the top bar and over its message: {screen}");
 }
 
@@ -2099,13 +2100,13 @@ fn tui_panel_switches_sit_glued_at_the_bottom() {
     assert!(bottom.contains(" Files   Branches   History "), "at the bottom: {bottom}");
     let history = |app: &App| app.layout.panels(app.repository.as_ref().map(|r| &r.core)).history;
     let before = history(&app);
-    click(&mut app, locate(&screen, " History "));
+    click(&mut app, locate(&screen, " History   "));
     assert_eq!(history(&app), !before, "a click toggles History");
     alt(&mut app, '0');
     let focus = toolbar_row(&mut app, 160);
     assert!(!focus.contains("≡") && focus.contains("?"), "{focus}");
     let screen = draw(&mut app, 160, 36);
-    click(&mut app, locate(&screen, " History "));
+    click(&mut app, locate(&screen, " History   "));
     assert!(app.layout.focused(app.repository.as_ref().map(|r| &r.core)), "Focus refuses History");
 }
 

@@ -12,9 +12,8 @@ use lenz::{
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier},
     text::Line,
-    widgets::{Clear, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 use std::path::PathBuf;
 
@@ -38,7 +37,7 @@ pub struct Repository {
     prompt: Option<Prompt>,
     input: String,
     command_selected: usize,
-    command_hits:Vec<(usize,Rect)>,prompt_area:Rect,
+    command_hits:Vec<(usize,Rect)>,checkout_hits:Vec<(Rect,lenz::branches::CheckoutChoice)>,prompt_area:Rect,
     overlay_scroll: u16,
     pub(crate) pr_dialog:crate::pr_details::Dialog,
     current: usize,
@@ -56,8 +55,8 @@ pub struct Repository {
     prompt_error: Option<String>,
     /// The checkout dialog's first shown line (a long Force list scrolls).
     dialog_scroll: u16,
-    /// The log rows and title last drawn, for a restarted log's hold.
-    held_log: Option<(Vec<ratatui::text::Line<'static>>,String)>,
+    /// The log last drawn, for a restarted log's hold.
+    held_log: Option<crate::sources::History>,
     pub(crate) interaction:Option<lenz::commands::Interaction>,
     context_row:Option<u32>,
     log_search_origin:Option<f32>,
@@ -76,7 +75,7 @@ impl Repository {
             quit: false,
             prompt: None,
             input: String::new(),
-            command_selected: 0,command_hits:Vec::new(),prompt_area:Rect::default(),
+            command_selected: 0,command_hits:Vec::new(),checkout_hits:Vec::new(),prompt_area:Rect::default(),
             overlay_scroll: 0,pr_dialog:Default::default(),
             current: 0,
             current_path: String::new(),
@@ -266,7 +265,7 @@ impl Repository {
             return (picker.shown&&picker.sidebar&&picker.focus==Pane::Sidebar).then(||self.core.source_menu(picker.sources.selected));
         };
         let area=self.bounds;let diff=self.area(area);
-        if !picker.shown||!picker.sidebar||x>=diff.x||!area.contains((x,y).into())||y<=area.y||y+1>=area.bottom(){return None;}
+        if !picker.shown||!picker.sidebar||x>=diff.x||!area.contains((x,y).into())||y<=area.y{return None;}
         Some(self.core.source_menu(usize::from(y-area.y-1)+picker.sources.scroll as usize))
     }
     /// "Compare with Branch…" for the context menu's commit.
@@ -351,6 +350,10 @@ impl Repository {
                     match mouse.kind {
                         MouseEventKind::ScrollUp => self.dialog_scroll = self.dialog_scroll.saturating_sub(3),
                         MouseEventKind::ScrollDown => self.dialog_scroll = self.dialog_scroll.saturating_add(3),
+                        // as its keys: not just as the dialog pops up
+                        MouseEventKind::Down(MouseButton::Left) if self.core.checkout_keys_ready() => {
+                            self.git = self.checkout_hits.iter().find(|(cell, _)| cell.contains((mouse.column, mouse.row).into())).map(|(_, choice)| Command::CheckoutChoice(*choice));
+                        }
                         _ => {}
                     }
                     return true;
@@ -401,7 +404,7 @@ impl Repository {
                             } else {
                                 3.0
                             },
-                            visible: height.saturating_sub(2) as f32,
+                            visible: f32::from(height.saturating_sub(if pane == Pane::Sidebar { 1 } else { 2 })),
                         });
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
@@ -412,7 +415,8 @@ impl Repository {
                             && self.core.picker.merge_parents() > 1
                         {
                             self.run_command("parent");
-                        } else if mouse.row > top && mouse.row < top + height.saturating_sub(1) {
+                        // the log's last row is its divider
+                        } else if mouse.row > top && mouse.row < top + height.saturating_sub(u16::from(pane == Pane::Log)) {
                             let row = u32::from(mouse.row - top - 1) + scroll as u32;
                             match pane {
                                 Pane::Sidebar => self.execute(Command::SourceSelect(row as usize)),
@@ -800,7 +804,6 @@ impl Repository {
         self.bounds=area;
         self.size = (area.width, area.height);
         let diff = self.area(area);
-        let selection = self.core.selection_title().map_or(String::new(), |t| format!(" · {}", safe_label(&t.text)));
         let pr_title = self.core.pr.as_ref().map(|pr| {
             let count = pr.viewed_count(self.core.comparisons());
             format!(
@@ -826,151 +829,37 @@ impl Repository {
             && (!picker.shown || !picker.log_shown)
             && diff.y > area.y
         {
-            frame.render_widget(
-                Paragraph::new(title.clone()).style(crate::chrome::style_with(palette).fg(crate::chrome::color(palette.accent))),
-                Rect::new(diff.x, area.y, diff.width, 1.min(area.height)),
-            );
+            lenz_terminal_ui::frame::heading(frame.buffer_mut(), Rect::new(diff.x, area.y, diff.width, 1.min(area.height)), "Pull request", title, false, palette);
         }
         if picker.shown {
-            if picker.sidebar {
+            if picker.sidebar && diff.x > area.x {
                 let sidebar = Rect::new(area.x, area.y, diff.x - area.x, area.height);
-                let rows = picker
-                    .sources
-                    .rows_with_palette(&picker.branches, source_palette(palette));
-                let height = sidebar.height.saturating_sub(2).max(1) as usize;
+                let rows = picker.sources.rows_with_palette(&picker.branches, source_palette(palette));
                 let selected = picker.sources.selected.min(rows.len().saturating_sub(1));
-                let first = if self.manual_scroll[0] {
-                    picker.sources.scroll as usize
-                } else if selected < picker.sources.scroll as usize {
-                    selected
-                } else if selected >= picker.sources.scroll as usize + height {
-                    selected + 1 - height
-                } else {
-                    picker.sources.scroll as usize
-                };
+                let first = first_row(picker.sources.scroll as usize, selected, usize::from(sidebar.height.saturating_sub(1)), self.manual_scroll[0]);
                 picker.sources.scroll = first as f32;
-                let lines: Vec<_> = rows
-                    .iter()
-                    .enumerate()
-                    .skip(first)
-                    .take(height)
-                    .map(|(index, row)| {
-                        let color = Color::Rgb(
-                            (row.color >> 16) as u8,
-                            (row.color >> 8) as u8,
-                            row.color as u8,
-                        );
-                        let mut style = crate::chrome::style_with(palette).fg(color);
-                        if row.current || picker.focus == Pane::Sidebar && selected == index {
-                            style = style.bg(crate::chrome::color(palette.selected_bg)).add_modifier(Modifier::BOLD);
-                        }
-                        Line::styled(safe_label(&row.text), style)
-                    })
-                    .collect();
-                let title = if picker.sources.filter.is_empty() {
-                    "Repository".into()
-                } else {
-                    format!("Sources: {}", safe_label(&picker.sources.filter))
-                };
-                frame.render_widget(Clear, sidebar);
-                frame.render_widget(
-                    Paragraph::new(lines).style(crate::chrome::style_with(palette).bg(crate::chrome::color(palette.sidebar_bg)))
-                        .block(crate::chrome::pane(self.icons.label(crate::icons::Icon::Branch,&title).into_owned(),palette,picker.focus==Pane::Sidebar)),
-                    sidebar,
-                );
+                let about = if picker.sources.filter.is_empty() { String::new() } else { format!("“{}”", picker.sources.filter) };
+                crate::sources::branches(frame.buffer_mut(), sidebar, &rows, first, &about, (picker.focus == Pane::Sidebar).then_some(selected), self.icons, palette);
             }
-            if picker.log_shown {
+            if picker.log_shown && diff.y > area.y {
                 let log = Rect::new(diff.x, area.y, diff.width, diff.y - area.y);
-                let height = log.height.saturating_sub(2).max(1) as u32;
-                let selected = picker.pane_search.current().map(|i|i as u32).unwrap_or(picker.second.unwrap_or(picker.anchor));
-                let first = if self.manual_scroll[1] || picker.pane_search.active() {
-                    picker.scroll as u32
-                } else if selected < picker.scroll as u32 {
-                    selected
-                } else if selected >= picker.scroll as u32 + height {
-                    selected + 1 - height
-                } else {
-                    picker.scroll as u32
-                };
+                let height = usize::from(log.height.saturating_sub(2));
+                let selected = picker.pane_search.current().unwrap_or(picker.second.unwrap_or(picker.anchor) as usize);
+                let first = first_row(picker.scroll as usize, selected, height, self.manual_scroll[1] || picker.pane_search.active()) as u32;
                 picker.scroll = first as f32;
-                let mut lines = Vec::new();
-                for row in first..(first + height).min(picker.rows()) {
-                    let text = if let Some(index) = picker.log_row(row) {
-                        let id = picker.log.id(index);
-                        let refs = picker
-                            .refs
-                            .as_ref()
-                            .map(|refs| {
-                                refs.at(&id)
-                                    .iter()
-                                    .map(|reference| reference.name.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            })
-                            .unwrap_or_default();
-                        let graph = if picker.matches.is_none() {
-                            graph_row(
-                                &picker.log,
-                                index,
-                                log.width.saturating_sub(15) as usize / 3,
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let query=picker.pane_search.query();let email=picker.log.author(index).1;
-                        let matched=if picker.pane_search.active(){format!("{}{}",if lenz::pane_search::contains(&id,query){format!("{id} · ")}else{String::new()},if lenz::pane_search::contains(email,query){format!("{email} · ")}else{String::new()})}else{String::new()};
-                        format!(
-                            "{} {}{} {}{}  {}",
-                            graph,
-                            matched,
-                            &id[..id.len().min(8)],
-                            if refs.is_empty() {
-                                String::new()
-                            } else {
-                                format!("[{refs}] ")
-                            },
-                            picker.log.subject(index),
-                            picker.log.author(index).0
-                        )
-                    } else {
-                        "± Uncommitted changes".into()
-                    };
-                    let candidate=picker.pane_search.current()==Some(row as usize);
-                    let style = if if picker.pane_search.active(){candidate}else{picker.selected(row)} {
-                        crate::chrome::style_with(palette)
-                            .bg(crate::chrome::color(palette.selected_bg))
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        crate::chrome::style_with(palette)
-                    };
-                    lines.push(crate::pane_search::line(safe_label(&text),&picker.pane_search,style,palette));
-                }
-                let title = if picker.pane_search.active(){crate::pane_search::status(&picker.pane_search,picker.rows()as usize)}else{pr_title.clone().unwrap_or_else(|| {
-                    let scope=picker.history_path_label();
-                    // a branch comparison names both sides; `t` switches since base ⟷ tip to tip
-                    let compared=picker.compare.as_ref().filter(|_|scope.is_none()).map(|c|format!("{} (Ctrl-T switches, Esc leaves)",c.title()));
-                    format!(
-                        "Log {}{}{}",
-                        if scope.is_some(){"of "}else{""},
-                        safe_label(scope.as_deref().or(compared.as_deref()).unwrap_or(&picker.title_branch)),
-                        match picker.more_label() {
-                            Some(more) => format!(" · {more}"),
-                            None if picker.loading => " · loading".into(),
-                            None => String::new(),
-                        }
-                    ) + &selection
-                })};
-                // a restarted log with no rows yet keeps its last rows up (shared LOG_HOLD); clicks reach nothing there
-                let (lines,title)=match &self.held_log {
-                    Some(held) if holding=>held.clone(),
-                    _=>{self.held_log=Some((lines.clone(),title.clone()));(lines,title)}
+                let (name, about) = picker.log_title(pr_title);
+                let walked = if picker.pane_search.active() { String::new() } else { match &picker.branches {
+                    Branches::One(r) => ["refs/heads/", "refs/remotes/"].iter().find_map(|p| r.strip_prefix(p)).unwrap_or(r).to_string(),
+                    _ => "All branches".into(),
+                } };
+                let fresh = crate::sources::History {
+                    // the terminal has Ctrl alone
+                    name, about: about.replace("Ctrl/Cmd+", "Ctrl+"), walked,
+                    rows: (first..first.saturating_add(height as u32).min(picker.rows())).map(|row| crate::sources::commit(picker, row, usize::from(log.width.saturating_sub(15)) / 3)).collect(),
                 };
-                frame.render_widget(Clear, log);
-                frame.render_widget(
-                    Paragraph::new(lines).style(crate::chrome::style_with(palette).bg(crate::chrome::color(palette.sidebar_bg)))
-                        .block(crate::chrome::pane(self.icons.label(crate::icons::Icon::History,&title).into_owned(),palette,picker.focus==Pane::Log)),
-                    log,
-                );
+                // a restarted log with no rows yet keeps its last rows up (shared LOG_HOLD); clicks reach nothing there
+                if !holding || self.held_log.is_none() { self.held_log = Some(fresh); }
+                if let Some(shown) = &self.held_log { shown.draw(frame.buffer_mut(), log, picker.focus == Pane::Log, &picker.pane_search, self.icons, palette); }
             }
         }
         self.resizer.draw(frame.buffer_mut(),palette);
@@ -978,30 +867,35 @@ impl Repository {
     pub fn draw_popup(&mut self,frame:&mut Frame,area:Rect,palette:&lenz::theme::Palette){
         // kept while the PR is open: each tab's scroll survives Files changed
         if self.core.pr.is_none(){self.pr_dialog=Default::default();}
-        self.command_hits.clear();self.prompt_area=Rect::default();
+        self.command_hits.clear();self.checkout_hits.clear();self.prompt_area=Rect::default();
         if self.core.checkout_problem().is_none() { self.dialog_scroll = 0; }
         if let Some(problem) = self.core.checkout_problem() {
-            let keys: Vec<String> = problem.choices().into_iter().map(|(label, c)| {
-                use lenz::branches::CheckoutChoice as K;
-                let key = match c { K::Smart => "s", K::Force => "f", K::ConfirmForce => "y", K::Cancel => "Esc" };
-                format!("{key} {label}")
+            use lenz::branches::CheckoutChoice as K;
+            use lenz_terminal_ui::frame::{Button, buttons, dialog};
+            let choices: Vec<_> = problem.choices().into_iter().rev().map(|(label, c)| match c {
+                K::Cancel => (label, "Esc", Button::Plain),
+                K::Smart => (label, "s", Button::Main),
+                K::Force => (label, "f", Button::Danger),
+                K::ConfirmForce => (label, "y", Button::Danger),
             }).collect();
             let text = problem.text();
-            let style = crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg));
-            let width = area.width.saturating_sub(4).max(1) as usize;
-            // Wrapped rows, the key line last and always shown; the text scrolls above it.
+            let w = area.width.saturating_sub(2).min(84);
+            let width = w.saturating_sub(4).max(1) as usize;
+            // Wrapped rows, the buttons last and always shown; the text scrolls above them.
             let rows: usize = text.lines().map(|l| l.chars().count().max(1).div_ceil(width)).sum();
-            let height = (rows as u16 + 3).min(area.height.saturating_sub(2));
-            let popup = Rect::new(area.x + 1, area.y + 1, area.width.saturating_sub(2), height);
-            let inner = Rect::new(popup.x + 1, popup.y + 1, popup.width.saturating_sub(2), popup.height.saturating_sub(2));
-            let body = Rect::new(inner.x, inner.y, inner.width, inner.height.saturating_sub(1));
+            let height = (rows as u16 + 4).min(area.height.saturating_sub(2));
+            let popup = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, height);
+            let inner = Rect::new(popup.x + 2, popup.y + 1, popup.width.saturating_sub(4), popup.height.saturating_sub(2));
+            let body = Rect::new(inner.x, inner.y, inner.width, inner.height.saturating_sub(2).max(inner.height.min(1)));
             self.dialog_scroll = self.dialog_scroll.min((rows as u16).saturating_sub(body.height));
-            frame.render_widget(Clear, popup);
-            frame.render_widget(crate::chrome::pane("Checkout",palette,true).style(style), popup);
+            let style = dialog(frame.buffer_mut(), popup, "Checkout", palette);
             let lines: Vec<Line> = text.lines().map(|l| Line::from(safe_label(l))).collect();
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((self.dialog_scroll, 0)).style(style), body);
-            let hint = Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, inner.height.min(1));
-            frame.render_widget(Paragraph::new(Line::from(keys.join(" · "))).wrap(Wrap { trim: false }).style(style), hint);
+            let row = Rect::new(inner.x, (inner.y + inner.height).saturating_sub(1), inner.width, inner.height.min(1));
+            if row.height > 0 {
+                let labels: Vec<_> = choices.iter().map(|(label, key, kind)| (*label, *key, *kind)).collect();
+                self.checkout_hits = buttons(frame.buffer_mut(), row, &labels, palette).into_iter().zip(problem.choices().into_iter().rev()).map(|(cell, (_, choice))| (cell, choice)).collect();
+            }
             return;
         }
         if let Some(prompt) = self.prompt.clone() {
@@ -1015,115 +909,38 @@ impl Repository {
                 }
                 Prompt::Revision => "Checkout tag or revision".to_string(),
             };
-            let mut lines = vec![Line::from(label), Line::from("")];
-            lines.extend(self.prompt_error.as_deref().map(|e| Line::from(safe_label(e))));
-            let popup = Rect::new(
-                area.x + 1,
-                area.y + 1,
-                area.width.saturating_sub(2),
-                (lines.len() as u16 + 2).min(area.height.saturating_sub(2)),
-            );
+            use lenz_terminal_ui::frame::{dialog, field, hints, text};
+            let w = area.width.saturating_sub(2).min(84);
+            let height = 4 + u16::from(self.prompt_error.is_some());
+            let popup = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, height.min(area.height.saturating_sub(2)));
             self.prompt_area=popup;
-            frame.render_widget(Clear, popup);
-            frame.render_widget(
-                Paragraph::new(lines).style(crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg))).block(
-                    crate::chrome::pane("F2 details · Enter executes · Esc closes", palette, true),
-                ),
-                popup,
-            );
-            let inner=Rect::new(popup.x+1,popup.y+2,popup.width.saturating_sub(2),popup.height.saturating_sub(3).min(1));
-            lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:&self.input,cursor:self.input_cursor,area:inner,active:true},crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg)),crate::chrome::style_with(palette).bg(crate::chrome::color(palette.selected_bg)));
-
+            let style = dialog(frame.buffer_mut(), popup, &label, palette);
+            let row = |at: u16| Rect::new(popup.x + 2, popup.y + at, popup.width.saturating_sub(4), u16::from(at + 1 < popup.height));
+            field(frame, row(1), "", "", (&self.input, self.input_cursor), palette);
+            let mut at = 2;
+            if let Some(error) = self.prompt_error.as_deref().filter(|_| row(at).height > 0) {
+                text(frame.buffer_mut(), row(at).x + 1, row(at).y, row(at).right(), &safe_label(error), style.fg(crate::chrome::color(palette.readable_on(palette.error, palette.status_bg))));
+                at += 1;
+            }
+            if row(at).height > 0 {
+                let row = Rect { x: row(at).x + 1, width: row(at).width.saturating_sub(1), ..row(at) };
+                hints(frame.buffer_mut(), row, &[("Enter", "run"), ("Esc", "close"), ("F2", "details")], palette);
+            }
         }
         if let Some(text) = &self.core.overlay {
             if text==HELP{let mut scroll=self.overlay_scroll as usize;crate::help::draw(frame,area,crate::help::REPOSITORY,&mut scroll,palette);self.overlay_scroll=scroll as u16;return;}
-            let popup = Rect::new(
-                area.x + 1,
-                area.y + 1,
-                area.width.saturating_sub(2),
-                area.height.saturating_sub(2),
-            );
-            frame.render_widget(Clear, popup);
-            frame.render_widget(
-                Paragraph::new(safe(text)).style(crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg)))
-                    .wrap(Wrap { trim: false })
-                    .scroll((self.overlay_scroll, 0))
-                    .block(
-                        crate::chrome::pane("Esc closes · arrows scroll", palette, true),
-                    ),
-                popup,
-            );
+            let popup = Rect::new(area.x + 1.min(area.width), area.y + 1.min(area.height), area.width.saturating_sub(2), area.height.saturating_sub(2));
+            let style = lenz_terminal_ui::frame::dialog(frame.buffer_mut(), popup, "Esc closes · arrows scroll", palette);
+            let inner = Rect::new(popup.x + 1, popup.y + 1, popup.width.saturating_sub(2), popup.height.saturating_sub(2));
+            frame.render_widget(Paragraph::new(safe(text)).style(style).wrap(Wrap { trim: false }).scroll((self.overlay_scroll, 0)), inner);
         }
     }
 }
-/// Cell topology from the shared history's edges; horizontal joins keep merge parents distinguishable.
-fn graph_row(log: &lenz::history::Log, row: u32, lanes: usize) -> String {
-    let lanes = lanes.min(log.width() as usize);
-    if lanes == 0 {
-        return String::new();
-    }
-    let mut cells = vec![0u8; lanes * 2 - 1];
-    let mut arrows = Vec::new();
-    for edge in log.edges(row..row + 1) {
-        let lane = edge.lane as usize * 2;
-        let endpoint = if edge.child == row {
-            Some((edge.child_col, 2u8))
-        } else if edge.parent == Some(row) {
-            Some((edge.parent_col, 1u8))
-        } else {
-            None
-        };
-        if let Some((column, vertical)) = endpoint {
-            if let Some(cell) = cells.get_mut(lane) {
-                *cell |= vertical;
-            }
-            let column = column as usize * 2;
-            let (from, to) = (column.min(lane), column.max(lane));
-            for position in from..=to.min(cells.len() - 1) {
-                if position > from {
-                    cells[position] |= 4;
-                }
-                if position < to {
-                    cells[position] |= 8;
-                }
-            }
-            if edge.stub {
-                arrows.push((lane, if vertical == 2 { '↧' } else { '↥' }));
-            }
-        } else if !edge.stub
-            && let Some(cell) = cells.get_mut(lane)
-        {
-            *cell |= 3;
-        }
-    }
-    let mut cells: Vec<char> = cells
-        .into_iter()
-        .map(|bits| match bits {
-            0 => ' ',
-            1..=3 => '│',
-            4 | 8 | 12 => '─',
-            5 => '┘',
-            9 => '└',
-            6 => '┐',
-            10 => '┌',
-            7 => '┤',
-            11 => '├',
-            13 => '┴',
-            14 => '┬',
-            _ => '┼',
-        })
-        .collect();
-    for (lane, arrow) in arrows {
-        if let Some(cell) = cells.get_mut(lane) {
-            *cell = arrow;
-        }
-    }
-    if let Some(cell) = cells.get_mut(log.column(row) as usize * 2) {
-        *cell = '●';
-    }
-    cells.into_iter().collect()
+/// The first row a list shows: where it was scrolled to, moved just enough to show the selected row.
+fn first_row(scroll: usize, selected: usize, height: usize, manual: bool) -> usize {
+    if manual { return scroll; }
+    scroll.min(selected).max((selected + 1).saturating_sub(height.max(1)))
 }
-
 pub(crate) fn safe_label(text: &str) -> String {
     text.chars()
         .map(|character| {

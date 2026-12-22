@@ -933,7 +933,7 @@ fn directory_log_startup_renders_the_shared_scope_and_only_its_changes(){
     let mut app=open(root,&["log","--",":(literal)dir space"]);
     let picker=&app.repository.as_ref().unwrap().core.picker;assert_eq!(picker.log.len(),1);assert_eq!(picker.log.subject(0),"Inside directory");
     assert_eq!(app.session.comparisons().len(),1);assert_eq!(app.session.comparisons()[0].path,"dir space/a.txt");
-    let visible=screen(&draw(&mut app,120,36));assert!(visible.contains("Log of dir space"),"{visible}");assert!(!visible.contains("Outside directory"),"{visible}");
+    let visible=screen(&draw(&mut app,120,36));assert!(visible.contains("History of dir space"),"{visible}");assert!(!visible.contains("Outside directory"),"{visible}");
     for (width,height) in [(40,10),(1,1)]{draw(&mut app,width,height);}
 }
 
@@ -956,7 +956,7 @@ fn launch_from_subdirectory_resolves_root_files_sources_follow_and_search() {
 
 #[test]
 fn comparison_popups_paint_above_visible_repository_panes(){
-    let dir=repository();let mut app=open(dir.path(),&["log"]);draw(&mut app,120,36);key(&mut app,KeyCode::F(6),KeyModifiers::NONE);key(&mut app,KeyCode::F(6),KeyModifiers::NONE);key(&mut app,KeyCode::Char(':'),KeyModifiers::NONE);let painted=screen(&draw(&mut app,120,36));assert!(painted.contains("Commands:"),"{painted}");assert!(painted.contains("Next change"),"{painted}");
+    let dir=repository();let mut app=open(dir.path(),&["log"]);draw(&mut app,120,36);key(&mut app,KeyCode::F(6),KeyModifiers::NONE);key(&mut app,KeyCode::F(6),KeyModifiers::NONE);key(&mut app,KeyCode::Char(':'),KeyModifiers::NONE);let painted=screen(&draw(&mut app,120,36));assert!(painted.contains("Type a command"),"{painted}");assert!(painted.contains("Next change"),"{painted}");
 }
 
 #[test]
@@ -1641,7 +1641,7 @@ fn the_checkout_dialog_offers_smart_and_a_confirmed_force_in_the_terminal() {
     app.git_command(lenz::repository_session::RepositoryCommand::Checkout(lenz::branches::Target::Branch("other".into())));
     ready(&mut app);
     let shown = screen(&draw(&mut app, 120, 30));
-    assert!(shown.contains("s Smart Checkout") && shown.contains("would overwrite your local changes"), "{shown}");
+    assert!(shown.contains("Smart Checkout  s") && shown.contains("would overwrite your local changes"), "{shown}");
     // Keys typed as it pops up, Ctrl+S, and clicks and the wheel on the panes beneath change nothing.
     key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
     std::thread::sleep(lenz::repository_session::DIALOG_GRACE);
@@ -1659,9 +1659,11 @@ fn the_checkout_dialog_offers_smart_and_a_confirmed_force_in_the_terminal() {
     }
     assert!(app.repository.as_ref().unwrap().core.checkout_problem().is_some_and(|p| p.discards.is_none()));
     assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "mine\n");
-    key(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    // its buttons are clickable
+    let (column, row) = find(&draw(&mut app, 120, 30), "Force Checkout  f");
+    app.handle(Event::Mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: column + 1, row, modifiers: KeyModifiers::NONE }));
     ready(&mut app);
-    assert!(screen(&draw(&mut app, 120, 30)).contains("y Force Checkout"));
+    assert!(screen(&draw(&mut app, 120, 30)).contains("Force Checkout  y"));
     // Enter, a held y and s do nothing at the confirmation.
     std::thread::sleep(lenz::repository_session::DIALOG_GRACE);
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -1740,4 +1742,15 @@ fn shift_f10_on_the_sidebar_lists_the_selected_rows_actions() {
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     ready(&mut app);
     assert_eq!(current_branch(dir.path()), "other");
+}
+
+#[test]
+fn a_failed_pull_request_says_why_over_no_differences() {
+    let dir = repository();
+    let mut app = open(dir.path(), &["log"]);
+    app.session.set_notice("No differences");
+    app.repository.as_mut().unwrap().core.notice = Some("This pull request belongs to o/r".into());
+    assert!(screen(&draw(&mut app, 120, 30)).contains("This pull request belongs to o/r"));
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert!(!screen(&draw(&mut app, 120, 30)).contains("belongs to o/r"));
 }

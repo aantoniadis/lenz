@@ -20,7 +20,7 @@ _spec.loader.exec_module(_bench)
 TerminalProbe = _bench.TerminalProbe
 # This line exists only after commit details load, never in the background log.
 COMMIT_DETAILS_MARKER = 'Workflow Author <workflow@example.invalid>'
-PROMPT_EXECUTE_MARKER = 'Enter executes · Esc closes'
+PROMPT_EXECUTE_MARKER = 'Enter run   Esc close'
 SET_SEARCH_PROMPT_MARKER = 'Alt-O changed lines only:'
 
 
@@ -167,7 +167,7 @@ class Workflow:
         # by timeout, and rapid ESC+letter is intentionally decoded as Alt-letter.
         # F10 opens the shared command palette in every pane; ':' is list-search text. `repository` is kept for
         # callers: the palette lists the repository commands by their labels.
-        self.key(b'\x1b[21~', 'Commands:')
+        self.key(b'\x1b[21~', 'Type a command')
         self.key(text.encode(), text)
         self.key(b'\r', *expected, metric=metric)
 
@@ -247,7 +247,7 @@ def repository_workflow(app, root, lines, rounds):
         workflow.close_overlay()  # leave committed pane search before cycling focus
         workflow.key(b'\t\t', 'WORKFLOW_2')
         workflow.menu('Find in Change Set', 'Find in Change Set', SET_SEARCH_PROMPT_MARKER)
-        workflow.key(b'needle\r', 'Find in Change Set ·', matches, 'needle', metric='change-set-search')
+        workflow.key(b'needle\r', 'Find in Change Set  ', matches, 'needle', metric='change-set-search')
         workflow.key(b'\r', 'needle')
         workflow.close_overlay()
         workflow.key(b'\t')
@@ -281,7 +281,7 @@ def repository_workflow(app, root, lines, rounds):
         # Include About only after the existing measured workflows. Readiness requires
         # author/version rows absent from the toolbar and the command menu.
         for _ in range(rounds):
-            workflow.key(b'\x1b[21~', 'Commands:')
+            workflow.key(b'\x1b[21~', 'Type a command')
             workflow.key(b'about', 'About Lenz')
             workflow.key(b'\r', 'About Lenz', 'Version:', 'MIT; engine Apache-2.0', metric='about-open')
             workflow.key(b'w', 'About Lenz', 'MIT; engine Apache-2.0')
@@ -303,7 +303,7 @@ def conflict_workflow(app, root):
     (root / 'file').write_text('main\n'); git(root, 'commit', '-qam', 'Conflict main')
     workflow = Workflow(app, root, ['log'], scenario='conflict')
     try:
-        workflow.wait('Conflict main', 'Repository')
+        workflow.wait('Conflict main', 'Branches')
         git(root, 'merge', 'side', expected=1)
         workflow.menu('refresh repository', '1 of 1 left', metric='conflict-source-refresh', repository=True)
         # First sidebar row is the conflict source (one-based terminal coordinates).
@@ -313,7 +313,7 @@ def conflict_workflow(app, root):
         (root / 'file').write_text('resolved\n')
         git(root, 'add', 'file')
         workflow.key(b'\x1b[I')  # owned terminal focus reporting, no desktop focus
-        workflow.key(b'\x12', 'Repository', 'All resolved', 'git merge --continue', metric='conflict-return-refresh')
+        workflow.key(b'\x12', 'Branches', 'All resolved', 'git merge --continue', metric='conflict-return-refresh')
         assert (root / 'file').read_text() == 'resolved\n'
         assert not git(root, 'ls-files', '-u'), 'return must preserve externally staged resolution'
         workflow.finish()

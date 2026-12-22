@@ -3,7 +3,7 @@ use crate::chrome::{color, style_with};
 use crossterm::event::{Event, MouseButton, MouseEventKind};
 use lenz::commit_message::{Line, LineKind};
 use lenz::repository_session::{MessagePanel, RepositoryCommand, RepositorySession};
-use ratatui::{Frame, layout::Rect, widgets::{Block, Borders}};
+use ratatui::{Frame, layout::Rect, widgets::Clear};
 
 #[derive(Default)]
 pub(crate) struct CommitPanel {
@@ -20,7 +20,7 @@ impl CommitPanel {
         self.title = title;
         self.current = Some(current);
         if self.lines.is_empty() || files.width < 3 || files.height < 8 { self.area = Rect::default(); self.focused = false; return; }
-        let h = u16::try_from(self.lines.len()).unwrap_or(u16::MAX).saturating_add(2).min(files.height / 3).max(3);
+        let h = u16::try_from(self.lines.len()).unwrap_or(u16::MAX).saturating_add(1).min(files.height / 3).max(3);
         self.area = Rect::new(files.x, files.bottom() - h, files.width, h);
         files.height -= h;
         // the keyboard's commit moved: bring it into view
@@ -38,9 +38,9 @@ impl CommitPanel {
     }
     /// The width the panel's lines wrap to.
     pub(crate) fn columns(files: Rect) -> usize { usize::from(files.width.saturating_sub(2)).max(1) }
-    fn rows(&self) -> usize { usize::from(self.area.height.saturating_sub(2)) }
+    fn rows(&self) -> usize { usize::from(self.area.height.saturating_sub(1)) }
     fn line_at(&self, column: u16, row: u16) -> Option<(usize, &Line)> {
-        let inner = Rect::new(self.area.x + 1, self.area.y + 1, self.area.width.saturating_sub(2), self.area.height.saturating_sub(2));
+        let inner = Rect::new(self.area.x + 1, self.area.y + 1, self.area.width.saturating_sub(2), self.area.height.saturating_sub(1));
         if !inner.contains((column, row).into()) { return None; }
         let at = self.scroll + usize::from(row - inner.y);
         self.lines.get(at).map(|l| (at, l))
@@ -74,7 +74,9 @@ impl CommitPanel {
     pub(crate) fn draw(&self, frame: &mut Frame, palette: &lenz::theme::Palette) {
         if self.area.height == 0 { return; }
         let base = style_with(palette).bg(color(palette.sidebar_bg));
-        frame.render_widget(Block::default().borders(Borders::ALL).title(crate::repository::safe_label(&self.title)).style(base), self.area);
+        frame.render_widget(Clear, self.area);
+        frame.buffer_mut().set_style(self.area, base);
+        lenz_terminal_ui::frame::heading(frame.buffer_mut(), Rect { height: 1, ..self.area }, lenz::catalog::COMMIT_PANEL_LABEL, &self.title, self.focused, palette);
         for (row, line) in self.lines.iter().skip(self.scroll).take(self.rows()).enumerate() {
             let r = Rect::new(self.area.x + 1, self.area.y + 1 + row as u16, self.area.width.saturating_sub(2), 1);
             let style = if line.kind == LineKind::Meta { base.fg(color(palette.dim)) } else { base };

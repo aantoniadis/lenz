@@ -168,6 +168,35 @@ pub struct SourceRow {
     pub current: bool,
 }
 
+/// What a sidebar row is, for the adapter's icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceIcon { Open, Closed, Changes, Current, Branch, Tag, Folder, PullRequest, Conflicts }
+
+impl SourceRow {
+    /// The row's icon, its label without the one-cell marks in `text`, and the count at its end.
+    pub fn look(&self) -> (Option<SourceIcon>, String, String) {
+        let text = self.text.trim_start_matches(['▾', '▸', '●', '⎇', '◆', '⧉', '±', '⚠', ' ']).trim_end_matches([' ', '⧉']);
+        let counted = |text: &str| text.rsplit_once("  ").map_or((text.to_string(), String::new()), |(a, b)| (a.trim_end().to_string(), b.to_string()));
+        let marked = self.text.starts_with('●');
+        let plain = |icon| (Some(icon), text.to_string(), String::new());
+        match &self.action {
+            Some(SourceAction::Toggle(title)) => (Some(if self.text.starts_with('▾') { SourceIcon::Open } else { SourceIcon::Closed }), title.to_string(), counted(text).1),
+            Some(SourceAction::Local) => { let (label, n) = counted(text); (Some(SourceIcon::Changes), label, n) }
+            Some(SourceAction::Branch(..) | SourceAction::Worktree(_)) if marked => plain(SourceIcon::Current),
+            Some(SourceAction::AllBranches | SourceAction::Branch(..)) => plain(SourceIcon::Branch),
+            Some(SourceAction::Tag(_)) => plain(SourceIcon::Tag),
+            Some(SourceAction::Worktree(_)) => plain(SourceIcon::Folder),
+            Some(SourceAction::Pr(_)) => plain(SourceIcon::PullRequest),
+            Some(SourceAction::Conflicts) if self.text.starts_with('⚠') => plain(SourceIcon::Conflicts),
+            _ => (None, text.to_string(), String::new()),
+        }
+    }
+    /// A section, a loading line or a "Load more" row: it names no source of its own.
+    pub fn quiet(&self) -> bool {
+        matches!(self.action, None | Some(SourceAction::Toggle(_) | SourceAction::ShowAllBranches | SourceAction::MoreRemotes | SourceAction::MorePrs))
+    }
+}
+
 /// Sections that start collapsed.
 /// Commits the log reads beyond the furthest row in view before pausing git.
 pub const HISTORY_WINDOW: u64 = 50_000;
@@ -819,6 +848,37 @@ impl Picker {
     }
 
     /// Shared wording for a paused log, e.g. in a title: "50000+ commits, more as you scroll".
+    /// The History header: what the log lists, and how much of it. `pr` is the open pull request's state.
+    pub fn log_title(&self, pr: Option<String>) -> (String, String) {
+        let commits = |n: u32| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+        if self.pane_search.active() {
+            let mut status = self.pane_search.status();
+            if self.pane_search.searching(self.rows() as usize) || self.loading {
+                status = status.replace("No matches", "0 matches so far") + " · searching…";
+            }
+            return ("History".into(), status);
+        }
+        let (name, mut about) = if self.filter_editing || !self.filter.is_empty() {
+            let shown = self.matches.as_ref().map_or(self.log.len() as usize, Vec::len);
+            ("History".into(), format!("{shown} of {} match “{}”  ·  Esc clears", commits(self.log.len()), self.filter))
+        } else if let Some(pr) = pr.filter(|_| self.compare.is_none() && self.file_paths.is_none()) {
+            ("Pull request".into(), pr)
+        } else if let Some(c) = &self.compare {
+            let how = if c.since { "Ctrl/Cmd+T compares the tips" } else { "Ctrl/Cmd+T counts from the split" };
+            (c.title(), format!("{}  ·  {how}  ·  Esc leaves", commits(self.rows().saturating_sub(1))))
+        } else if let Some(path) = self.history_path_label() {
+            (format!("History of {path}"), commits(self.rows().saturating_sub(1)) + if self.file_paths.is_some() { "  ·  Esc leaves" } else { "" })
+        } else {
+            ("History".into(), match (&self.error, self.loading) {
+                (Some(e), _) => e.clone(),
+                (None, true) => format!("{}, loading…", commits(self.log.len())),
+                (None, false) => self.more_label().map_or_else(|| commits(self.log.len()), |more| more.to_string()),
+            })
+        };
+        if self.graph_notice { about += "  ·  slow without a commit-graph file: Ctrl/Cmd+G writes one"; }
+        (name, about)
+    }
+
     pub fn more_label(&self) -> Option<String> {
         self.paused.then(|| format!("{}+ commits, more as you scroll", self.log.len()))
     }

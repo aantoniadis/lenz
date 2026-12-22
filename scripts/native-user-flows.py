@@ -213,7 +213,7 @@ def tui(binary, root, output, rounds, original, applied):
                 (output / f'{width}x{height}-{name}.txt').write_text(probe.screen.text())
                 if opening:
                     probe.close_overlay()
-                    probe.wait(absent=('Keyboard shortcuts',) if name == 'help' else ('Commands:',))
+                    probe.wait(absent=('Keyboard shortcuts',) if name == 'help' else ('Type a command',))
                 assert (root / 'right.txt').read_bytes() == external
         result = {'rounds': rounds, 'disk_boundaries': True, 'external_save_recovery': True, 'settled': probe.probe.sample()}
         probe.probe.finish(key=b'\x11')

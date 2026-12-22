@@ -15,14 +15,14 @@ class ScreenTests(unittest.TestCase):
         workflow = _workflow.Workflow.__new__(_workflow.Workflow)
         workflow.key = lambda data, *texts, **kwargs: calls.append((data, texts, kwargs))
         workflow.history_filter('first', 'Workflow first commit', absent=('Workflow second commit',), metric='history-filter')
-        self.assertEqual(calls[0][:2], (b'\x1b[21~', ('Commands:',)))
+        self.assertEqual(calls[0][:2], (b'\x1b[21~', ('Type a command',)))
         self.assertEqual(calls[1][0], b'filter history')
         self.assertEqual(calls[2][:2], (b'\r', ('Log filter', _workflow.PROMPT_EXECUTE_MARKER)))
         self.assertEqual(calls[3], (b'first\r', ('Workflow first commit',),
             {'absent': ('Workflow second commit',), 'metric': 'history-filter'}))
         calls.clear()
         workflow.menu('Find in Change Set', 'Find in Change Set', _workflow.SET_SEARCH_PROMPT_MARKER)
-        self.assertEqual(calls[0][:2], (b'\x1b[21~', ('Commands:',)))
+        self.assertEqual(calls[0][:2], (b'\x1b[21~', ('Type a command',)))
 
     def test_prompt_ready_requires_editing_controls_beside_its_label(self):
         probe = SimpleNamespace(output=bytearray(b'\x1b[1;1HLog filter'), proc=SimpleNamespace(poll=lambda: None), sample=lambda: {}, reads=0)
@@ -51,12 +51,12 @@ class ScreenTests(unittest.TestCase):
 
     def test_reconstructed_cells_discard_previous_popup(self):
         screen = _workflow.Screen(16, 4)
-        probe = SimpleNamespace(output=bytearray(b'\x1b[2;2HCommands: old'))
+        probe = SimpleNamespace(output=bytearray(b'\x1b[2;2HType a command'))
         screen.update(probe)
-        self.assertIn('Commands: old', screen.text())
+        self.assertIn('Type a command', screen.text())
         probe.output.extend(b'\x1b[2;2H\x1b[2Knew')
         screen.update(probe)
-        self.assertNotIn('Commands:', screen.text())
+        self.assertNotIn('Type a command', screen.text())
         self.assertIn('new', screen.text())
         probe.output.extend(b'\x1b[2J\x1b[1;1HReady')
         screen.update(probe)

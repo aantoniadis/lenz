@@ -324,7 +324,7 @@ impl Viewer {
         }
         // while its filter is typed, the canvas paints the field there
         if log_h>0. && let Some(picker)=self.repo.as_ref().map(|r|&r.picker).filter(|p|!p.filter_editing) {
-            let (name,about)=self.log_title(picker);
+            let (name,about)=picker.log_title(self.pr_status());
             let tools=self.slot_row(slots,At::History,true,cx);
             out.push(row(picker_w,0.,vw-picker_w).child(title(name,focused==Some(Pane::Log))).child(detail(about)).when(vw-picker_w>=560.,|d|d.children(tools)).into_any_element());
         }

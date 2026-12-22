@@ -1,6 +1,6 @@
 //! Only visible rows and columns become terminal cells. Source text is never ANSI.
 use std::ops::Range;
-use ratatui::{buffer::Buffer, layout::Rect, style::{Modifier, Style}, widgets::{Clear, Paragraph}};
+use ratatui::{buffer::Buffer, layout::Rect, style::{Modifier, Style}};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use lenz::{document::Placeholder, view::{Content, Side}};
@@ -222,7 +222,9 @@ pub(crate) fn status_text(app:&App)->String {
             let tail = app.session.find().map_or(String::new(), |f| f.counter());
             format!("Find{} {}  {tail}", option_marks(app.session.find_options()), app.input)
         } else { format!("Line: {}", app.input) }
-    } else if let Some(notice) = app.session.notice().or_else(||app.visual.notice()) { notice.into() }
+    // why a pull request or a checkout failed, which "No differences" must not cover; the next key clears it
+    } else if let Some(notice) = app.repository.as_ref().and_then(|r| r.core.notice.as_deref()) { crate::repository::safe_label(notice) }
+    else if let Some(notice) = app.session.notice().or_else(||app.visual.notice()) { notice.into() }
     else if let Some(notice) = app.repository.as_ref().and_then(|r|r.status()) { notice }
     else if let Some(find) = app.session.find() { format!("Find: {}  {}", find.query(), find.counter()) }
     else if !app.session.applied().is_empty(){format!("{} applied records · A history / Undo · Ctrl-Z undo · Alt-Shift-←/→ apply",app.session.applied().len())}
@@ -254,28 +256,33 @@ fn popup(app: &mut App, frame: &mut ratatui::Frame, prompt: Prompt) {
     let owned_palette=app.palette.clone();let palette=&*owned_palette;
     let area = app.popup_area;
     let w = area.width.saturating_sub(4).min(110);
-    let h = area.height.saturating_sub(4).min(20);
+    // as tall as its whole list, whatever is typed
+    let list = if prompt == Prompt::Files { app.session.comparisons().len() + 1 } else { popup_rows(app, prompt).len() };
+    let h = area.height.saturating_sub(4).min(20).min(list.max(3) as u16 + 2);
     app.popup_hits.clear();app.popup_rect=Rect::default();
     if w < 4 || h < 3 { return; }
     let rect = Rect::new(area.x+(area.width - w) / 2, area.y+(area.height - h) / 2, w, h);
     app.popup_rect=rect;
-    frame.render_widget(Clear, rect);
-    frame.render_widget(crate::chrome::pane("",palette,true).style(base(palette)), rect);
+    use lenz_terminal_ui::frame as parts;
+    let base = parts::dialog(frame.buffer_mut(), rect, if prompt == Prompt::Files { "Files" } else { "Applied history" }, palette);
     let rows=popup_rows(app,prompt);
-    let heading = format!(" {}{}", if prompt == Prompt::Files { "Files: " } else { "Applied history: " }, app.input);
-    label(palette,frame, Rect::new(rect.x + 1, rect.y, rect.width - 2, 1), &heading, base(palette).fg(color(palette.accent)));
-    if prompt==Prompt::Files {
-        lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:&app.input,cursor:app.field_inputs.cursor(prompt as u64,0).unwrap_or_default(),area:Rect::new(rect.x+8.min(rect.width),rect.y,rect.width.saturating_sub(9),1),active:true},base(palette),base(palette).bg(color(palette.selected_bg)));
+    // the file list has its field above the rows
+    let top = u16::from(prompt == Prompt::Files && h > 3);
+    if prompt == Prompt::Files {
+        let row = Rect::new(rect.x + 1, rect.y + top, rect.width - 2, 1);
+        parts::field(frame, row, &app.icons.label(crate::icons::Icon::Search, ""), "Type a file name", (&app.input, app.field_inputs.cursor(prompt as u64, 0).unwrap_or_default()), palette);
     }
-    let count = h.saturating_sub(2) as usize;
+    let count = h.saturating_sub(2 + top) as usize;
     let start = app.selected.saturating_sub(count.saturating_sub(1));
-    lenz_terminal_ui::scroll_thumb(frame.buffer_mut(), rect.right() - 1, rect.y + 1, count as u16, (rows.len(), start, count), base(palette));
+    lenz_terminal_ui::scroll_thumb(frame.buffer_mut(), rect.right() - 1, rect.y + 1 + top, count as u16, (rows.len(), start, count), base);
     for (i, row) in rows.iter().enumerate().skip(start).take(count) {
-        let line = Rect::new(rect.x + 1, rect.y + 1 + (i - start) as u16, rect.width - 2, 1);
+        let line = Rect::new(rect.x + 1, rect.y + 1 + top + (i - start) as u16, rect.width - 2, 1);
         app.popup_hits.push((i,line));
-        let style = if i == app.selected && prompt != Prompt::Help { base(palette).bg(color(palette.menu_selected(palette.bg))) } else { base(palette) };
-        frame.render_widget(Paragraph::new(" ").style(style), line);
-        label(palette,frame, line, row, style);
+        let on = i == app.selected && prompt != Prompt::Help;
+        let style = if on { parts::current(base.bg(color(palette.menu_selected(palette.status_bg)))) } else { base };
+        frame.buffer_mut().set_style(line, style);
+        label(palette,frame, Rect { x: line.x + 1, width: line.width - 1, ..line }, row, style);
+        if on { parts::mark(frame.buffer_mut(), line.x, line.y, palette); }
     }
 }
 

@@ -1,5 +1,5 @@
 //! Context-specific shortcut tables, wrapped and scrolled in terminal cells.
-use ratatui::{Frame,layout::Rect,style::Modifier,widgets::Clear};
+use ratatui::{Frame,layout::Rect,style::Modifier};
 use unicode_width::UnicodeWidthStr;
 use crate::chrome::{color,style_with};
 pub type Row=(&'static str,&'static str);
@@ -88,11 +88,9 @@ impl Message {
     }
     pub(crate) fn draw(&mut self,frame:&mut Frame,area:Rect,palette:&lenz::theme::Palette) {
         self.prepare(area);let popup=Self::popup(area);if popup.width<3||popup.height<4{return;}
-        let style=style_with(palette).bg(color(palette.status_bg));
-        frame.render_widget(Clear,popup);
-        frame.render_widget(crate::chrome::pane(" Details ",palette,true).style(style),popup);
+        let style=lenz_terminal_ui::frame::dialog(frame.buffer_mut(),popup,"Details",palette);
         for (i,row) in self.rows.iter().skip(self.scroll).take(usize::from(popup.height.saturating_sub(3))).enumerate(){crate::visual::safe_text(frame.buffer_mut(),Rect::new(popup.x+1,popup.y+1+i as u16,popup.width-2,1),row,style);}
-        crate::visual::safe_text(frame.buffer_mut(),Rect::new(popup.x+1,popup.bottom()-2,popup.width-2,1),"↑/↓ PgUp/PgDn Home/End · Esc close",style.fg(color(palette.accent)));
+        lenz_terminal_ui::frame::hints(frame.buffer_mut(),Rect::new(popup.x+1,popup.bottom()-2,popup.width-2,1),&[("Esc","close"),("↑↓","scroll"),("PgUp/PgDn","page")],palette);
     }
 }
 /// The shortcut table's box in `area`.
@@ -105,14 +103,13 @@ pub fn draw(frame:&mut Frame,area:Rect,rows:&[Row],scroll:&mut usize,palette:&le
     let rect=rect(area);let (w,h)=(rect.width,rect.height);
     let entries=lines(rows,w.saturating_sub(4)as usize);let visible=h.saturating_sub(4)as usize;
     *scroll=(*scroll).min(entries.len().saturating_sub(visible));
-    frame.render_widget(Clear,rect);
-    frame.render_widget(crate::chrome::pane(" Keyboard shortcuts ",palette,true).style(style_with(palette).bg(color(palette.status_bg))),rect);
+    lenz_terminal_ui::frame::dialog(frame.buffer_mut(),rect,"Keyboard shortcuts",palette);
     for (i,(text,heading)) in entries.iter().skip(*scroll).take(visible).enumerate(){
         let row=Rect::new(rect.x+2,rect.y+1+i as u16,w.saturating_sub(4),1);
         let s=style_with(palette).bg(color(palette.status_bg)).fg(color(if *heading{palette.accent}else{palette.fg})).add_modifier(if *heading{Modifier::BOLD}else{Modifier::empty()});
         crate::visual::safe_text(frame.buffer_mut(),row,text,s);
     }
     lenz_terminal_ui::scroll_thumb(frame.buffer_mut(),rect.right()-1,rect.y+1,visible as u16,(entries.len(),*scroll,visible),ratatui::style::Style::default().fg(crate::chrome::color(palette.fg)).bg(crate::chrome::color(palette.status_bg)));
-    let footer=Rect::new(rect.x+1,rect.bottom().saturating_sub(2),w.saturating_sub(2),1);
-    crate::visual::safe_text(frame.buffer_mut(),footer,"↑/↓ scroll · PgUp/PgDn · Esc close",style_with(palette).bg(color(palette.status_bg)).fg(color(palette.dim)));
+    let footer=Rect::new(rect.x+2,rect.bottom().saturating_sub(2),w.saturating_sub(4),1);
+    lenz_terminal_ui::frame::hints(frame.buffer_mut(),footer,&[("Esc","close"),("↑↓","scroll"),("PgUp/PgDn","page")],palette);
 }

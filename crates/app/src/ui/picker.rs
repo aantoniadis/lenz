@@ -8,7 +8,7 @@ use crate::history::{self, Branches};
 const LANE_W: f32 = 12.0;
 
 pub(super) use crate::repository_session::{
-    ConflictsEntry, Pane, Picker, SourceAction, SourceRow, Sources,
+    ConflictsEntry, Pane, Picker, SourceAction, SourceIcon, SourceRow, Sources,
 };
 impl Sources {
     pub(super) fn rows(&self, palette: &theme::Palette, walking: &Branches) -> Vec<SourceRow> {
@@ -586,37 +586,6 @@ impl Viewer {
         frame
     }
 
-    /// The History header: what the log lists, and how much of it.
-    pub(super) fn log_title(&self, p: &Picker) -> (String, String) {
-        let commits = |n: u32| format!("{n} commit{}", if n == 1 { "" } else { "s" });
-        if p.pane_search.active() {
-            let mut status = p.pane_search.status();
-            if p.pane_search.searching(p.rows() as usize) || p.loading {
-                status = status.replace("No matches", "0 matches so far") + " · searching…";
-            }
-            return ("History".into(), status);
-        }
-        let (name, mut about) = if p.filter_editing || !p.filter.is_empty() {
-            let shown = p.matches.as_ref().map_or(p.log.len() as usize, Vec::len);
-            ("History".into(), format!("{shown} of {} match “{}”  ·  Esc clears", commits(p.log.len()), p.filter))
-        } else if let Some(pr) = self.pr_status().filter(|_| p.compare.is_none() && p.file_paths.is_none()) {
-            ("Pull request".into(), pr)
-        } else if let Some(c) = &p.compare {
-            let how = if c.since { "Ctrl/Cmd+T compares the tips" } else { "Ctrl/Cmd+T counts from the split" };
-            (c.title(), format!("{}  ·  {how}  ·  Esc leaves", commits(p.rows() - 1)))
-        } else if let Some(path) = p.history_path_label() {
-            (format!("History of {path}"), commits(p.rows() - 1) + if p.file_paths.is_some() { "  ·  Esc leaves" } else { "" })
-        } else {
-            ("History".into(), match (&p.error, p.loading) {
-                (Some(e), _) => e.clone(),
-                (None, true) => format!("{}, loading…", commits(p.log.len())),
-                (None, false) => p.more_label().map_or_else(|| commits(p.log.len()), |more| more.to_string()),
-            })
-        };
-        if p.graph_notice { about += "  ·  slow without a commit-graph file: Ctrl/Cmd+G writes one"; }
-        (name, about)
-    }
-
     /// What the log looks like now, for painting.
     pub(super) fn log_frame(&self) -> Option<LogFrame> {
         let log_rows=self.log_rows();
@@ -866,22 +835,18 @@ impl Viewer {
     }
 }
 
-/// A Branches row for this window: its icon, label and the count at its end. The shared text carries the terminal's
-/// one-cell marks, which are left out here.
-fn source_look(row: &SourceRow) -> (Option<char>, String, String) {
-    let text = row.text.trim_start_matches(['▾', '▸', '●', '⎇', '◆', '⧉', '±', '⚠', ' ']).trim_end_matches([' ', '⧉']);
-    let counted = |text: &str| text.rsplit_once("  ").map_or((text.to_string(), String::new()), |(a, b)| (a.trim_end().to_string(), b.to_string()));
-    let marked = row.text.starts_with('●');
-    match &row.action {
-        Some(SourceAction::Toggle(title)) => (Some(if row.text.starts_with('▾') { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }), title.to_string(), counted(text).1),
-        Some(SourceAction::Local) => { let (label, n) = counted(text); (Some(icons::DIFF), label, n) }
-        Some(SourceAction::Branch(..)) if marked => (Some(icons::CHECK), text.to_string(), String::new()),
-        Some(SourceAction::AllBranches | SourceAction::Branch(..)) => (Some(icons::GIT_BRANCH), text.to_string(), String::new()),
-        Some(SourceAction::Tag(_)) => (Some(icons::TAG), text.to_string(), String::new()),
-        Some(SourceAction::Worktree(_)) => (Some(if marked { icons::CHECK } else { icons::FOLDER }), text.to_string(), String::new()),
-        Some(SourceAction::Pr(_)) => (Some(icons::GIT_PULL_REQUEST), text.to_string(), String::new()),
-        Some(SourceAction::Conflicts) if row.text.starts_with('⚠') => (Some(icons::WARNING), text.to_string(), String::new()),
-        _ => (None, text.to_string(), String::new()),
+/// A Branches row's icon in the window's icon font.
+fn source_glyph(icon: SourceIcon) -> char {
+    match icon {
+        SourceIcon::Open => icons::CHEVRON_DOWN,
+        SourceIcon::Closed => icons::CHEVRON_RIGHT,
+        SourceIcon::Changes => icons::DIFF,
+        SourceIcon::Current => icons::CHECK,
+        SourceIcon::Branch => icons::GIT_BRANCH,
+        SourceIcon::Tag => icons::TAG,
+        SourceIcon::Folder => icons::FOLDER,
+        SourceIcon::PullRequest => icons::GIT_PULL_REQUEST,
+        SourceIcon::Conflicts => icons::WARNING,
     }
 }
 
@@ -902,7 +867,8 @@ pub(super) fn paint_picker_sidebar(palette: &theme::Palette, window: &mut Window
             let ground = if selected { p.selected_bg } else { p.sidebar_bg };
             if selected { fill(window, x0, y, picker_w, list_h(), ground); }
             let ink = p.ink(ground);
-            let (icon, label, count) = source_look(row);
+            let (icon, label, count) = row.look();
+            let icon = icon.map(source_glyph);
             let heading = matches!(row.action, Some(SourceAction::Toggle(_)));
             let mut x = x0 + 12.0 * k;
             if let Some(icon) = icon {
@@ -916,7 +882,7 @@ pub(super) fn paint_picker_sidebar(palette: &theme::Palette, window: &mut Window
                 ui.text(window, cx, right, y, list_h(), &count, 12.0 * k, false, ink.secondary);
                 right -= 8.0 * k;
             }
-            let c = if heading || row.action.is_none() || matches!(row.action, Some(SourceAction::ShowAllBranches | SourceAction::MoreRemotes | SourceAction::MorePrs)) { ink.secondary } else { ink.normal };
+            let c = if row.quiet() { ink.secondary } else { ink.normal };
             ui.text(window, cx, x, y, list_h(), &ui.fit(&label, ui_size(), icon == Some(icons::CHECK), right - x), ui_size(), icon == Some(icons::CHECK), c);
         }
     });
@@ -1040,7 +1006,7 @@ mod refresh_gui_tests {
         pump(&mut cx,&viewer,|v|v.repo.as_ref().is_some_and(|r|!r.busy())&&v.doc().is_some());
         viewer.read_with(&cx,|v,_|{
             let p=&v.repo.as_ref().unwrap().picker;assert_eq!(p.log.len(),1);assert_eq!(p.log.subject(0),"Inside directory");
-            assert!(v.log_title(&v.repo.as_ref().unwrap().picker)==("History of dir space".into(),"1 commit".into()));
+            assert!(v.repo.as_ref().unwrap().picker.log_title(None)==("History of dir space".into(),"1 commit".into()));
             assert_eq!(v.set.comparisons.len(),1);assert_eq!(v.set.comparisons[0].path,"dir space/a.txt");
         });
     }

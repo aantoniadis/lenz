@@ -44,6 +44,8 @@ pub struct Merger {
     block_menu_target:Option<(usize,usize,Option<usize>)>,pending_files_action:Option<(usize,String,ListAct)>,
     menu_first:usize,menu_area:Rect,files_area:Rect,text_area:Rect,files_focused:bool,file_scroll:usize,last_file:Option<usize>,
     toolbar:crate::chrome::Bar<ToolbarAction>,
+    /// The keys named in the panes' headings, and "F10 commands" in the status bar.
+    heading_keys:Vec<(Rect,char)>,palette_hint:Rect,
     help:Option<usize>,
     message:Option<crate::help::Message>,
     about:Option<crate::about::About>,
@@ -75,7 +77,7 @@ impl Merger {
             diff_path: None,
             menu: None,menu_query:String::new(),menu_cursor:Default::default(),command_palette:None,files_menu_target:None,block_menu_target:None,pending_files_action:None,
             menu_first:0,menu_area:Rect::default(),files_area:Rect::default(),text_area:Rect::default(),files_focused:false,file_scroll:0,last_file:None,
-            toolbar:Default::default(),help:None,message:None,about:None,report_request:Default::default(),
+            toolbar:Default::default(),heading_keys:Vec::new(),palette_hint:Rect::default(),help:None,message:None,about:None,report_request:Default::default(),
             horizontal:[0;3],columns:[None;3],horizontal_version:None,
             height: 20,
             width: 80,
@@ -98,7 +100,7 @@ impl Merger {
     /// under its header.
     pub(crate) fn merge_strips(&self)->Vec<(usize,Rect)> {
         if !matches!(self.workspace.file,Some(FileView::Merge(_))) {return Vec::new();}
-        let rows=self.text_area.height.saturating_sub(2);
+        let rows=self.text_area.height.saturating_sub(1);
         self.merge_panes().into_iter().enumerate().filter(|(_,p)|p.width>0&&rows>0&&crate::scrollbar::strip_w(p.width.saturating_sub(7))>0)
             .map(|(i,p)|(i,Rect::new(p.right()-2,p.y+1,1,rows.min(p.height.saturating_sub(1))))).collect()
     }
@@ -325,7 +327,7 @@ impl Merger {
             m.scroll_by(amount);
         }
     }
-    /// The GUI's merge toolbar: ☰, change and conflict arrows, Undo/Redo/Save, Done/Cancel, ⋯ (the palette); the
+    /// The GUI's merge toolbar: ☰, change and conflict arrows, Undo/Redo, the command field, Cancel/Save/Done; the
     /// Version Picker's version buttons and the Conflict List's file actions stay as terminal mouse paths.
     fn toolbar_items(&self,width:u16)->Vec<crate::chrome::Item<ToolbarAction>> {
         use crate::chrome::Item;use ToolbarAction::*;use lenz::catalog::Action;
@@ -334,19 +336,24 @@ impl Merger {
         app_menu.push(Item::new("Nerd Font icons (Mono)",Icons).active(self.icons.nerd()));
         let mut items=vec![Item::new("☰",Palette).choices(app_menu)];
         let wide=width>=80;
+        let command=Item::new(self.icons.label(crate::icons::Icon::Search,if width<100{"Run a command"}else{"Search or run a command"}).into_owned(),Palette).field();
         match &self.workspace.file {
             Some(FileView::Merge(_))=>{
                 if wide {for (label,act) in [("↑",Act::PrevChange),("↓",Act::NextChange),("⇡",Act::PrevConflict),("⇣",Act::NextConflict)] {items.push(item(label.into(),Action::Merge(act)));}}
-                for (label,act) in [("↶",Act::Undo),("↷",Act::Redo),("⤓",Act::Save)] {items.push(item(label.into(),Action::Merge(act)));}
-                if wide {for act in [Act::Done,Act::Cancel] {items.push(item(if act==Act::Done{"Done"}else{"Cancel"}.into(),Action::Merge(act)));}}
+                for (label,act) in [("↶",Act::Undo),("↷",Act::Redo)] {items.push(item(label.into(),Action::Merge(act)));}
+                items.push(command);
+                if wide {items.push(item("Cancel".into(),Action::Merge(Act::Cancel)).button(false));}
+                items.push(item("Save".into(),Action::Merge(Act::Save)).button(false));
+                if wide {items.push(item("Done".into(),Action::Merge(Act::Done)).button(true));}
             }
             Some(FileView::Picker(p))=>{
-                for (label,act) in [("↶",PickAct::Undo),("↷",PickAct::Redo),("⤓",PickAct::Save)] {items.push(item(label.into(),Action::Pick(act)));}
-                items.extend([item("Done".into(),Action::Pick(PickAct::Done)),item("Cancel".into(),Action::Pick(PickAct::Cancel))]);
+                for (label,act) in [("↶",PickAct::Undo),("↷",PickAct::Redo)] {items.push(item(label.into(),Action::Pick(act)));}
                 if !p.mergetool && wide {items.push(item("Mark resolved".into(),Action::Pick(PickAct::MarkResolved)));}
                 for (i,version) in p.o.versions.iter().enumerate(){items.push(Item::new(format!("Take {}",version.label),Version(i)).active(p.chosen==Some(i)).disabled_message(version.error.clone()));}
+                items.push(command);
+                for (label,act) in [("Cancel",PickAct::Cancel),("Save",PickAct::Save),("Done",PickAct::Done)] {items.push(item(label.into(),Action::Pick(act)).button(act==PickAct::Done));}
             }
-            Some(FileView::Marked{..})|None=>{}
+            Some(FileView::Marked{..})|None=>items.push(command),
         }
         if self.workspace.root.is_some(){items.push(Item::new("File actions ▾",Palette).choices(ListAct::ALL.map(|action|Item::new(action.label(),List(action)).disabled(self.workspace.list_disabled(action))).into()));}
         let copyable=self.workspace.copyable_commands();
@@ -365,7 +372,7 @@ impl Merger {
         }
         self.quit=self.workspace.quit;
     }
-    fn files_content_area(&self)->Rect {let area=self.files_area;if self.files_search.active(){Rect::new(area.x,area.y+u16::from(area.height>0),area.width,area.height.saturating_sub(1))}else{area}}
+    fn files_content_area(&self)->Rect {let area=self.files_area;Rect::new(area.x,area.y+u16::from(area.height>0),area.width,area.height.saturating_sub(1))}
     fn begin_files_search(&mut self) {if !self.files_search.active(){self.files_search_origin=Some(self.file_scroll);self.files_search.start(self.workspace.current);}}
     fn reveal_files_search(&mut self) {let height=usize::from(self.files_content_area().height).max(1);if let Some(index)=self.files_search.current(){if index<self.file_scroll{self.file_scroll=index;}else if index>=self.file_scroll+height{self.file_scroll=index.saturating_add(1).saturating_sub(height);}}}
     fn poll_files_search(&mut self)->bool {let before=self.files_search.current();let rows=&self.workspace.rows;let changed=self.files_search.poll(rows.len(),|i,q|lenz::pane_search::contains(&rows[i].0,q));if before!=self.files_search.current(){self.reveal_files_search();}changed}
@@ -525,6 +532,11 @@ impl Merger {
         }
         let open=!quit&&!asking&&self.menu.is_none()&&!self.toolbar.menu_open();
         if self.scrollbar_input(&event,open){return true;}
+        if open&&!editing&&let Event::Mouse(mouse)=event&&mouse.kind==MouseEventKind::Down(MouseButton::Left) {
+            let at=(mouse.column,mouse.row).into();
+            if self.palette_hint.contains(at) {self.open_palette();return true;}
+            if let Some(&(_,key))=self.heading_keys.iter().find(|(cell,_)|cell.contains(at)) {self.files_focused=false;return self.handle(Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char(key),KeyModifiers::NONE)));}
+        }
         if !quit&&!editing&&!asking&&self.menu.is_none(){
             if let Event::Mouse(mouse)=event{
                 if self.files_area.width>0&&self.files_area.contains((mouse.column,mouse.row).into()){
@@ -893,7 +905,9 @@ impl Merger {
         self.resizer.grips.clear();
         frame.buffer_mut().set_style(full,crate::chrome::style_with(palette));
         let nested=(self.preview_dirty()||!matches!(self.workspace.file,Some(FileView::Picker(_))))&&self.diff.is_some();
+        self.heading_keys.clear();self.palette_hint=Rect::default();
         let items=self.toolbar_items(full.width);
+        self.toolbar.title=self.place();self.toolbar.badge=self.badge(palette);
         let area=if nested{full}else{self.toolbar.draw_with_theme(frame,full,items,palette,self.theme_revision)};
         self.width = area.width;
         self.height = area.height;
@@ -914,55 +928,23 @@ impl Merger {
                     .join(" · ")
                 })
                 .unwrap_or_default();
-            frame.render_widget(
-                Paragraph::new(clean(&head)).style(crate::chrome::style_with(palette).fg(crate::chrome::color(palette.accent))),
-                Rect::new(area.x, area.y, area.width, 1),
-            );
-            let foot = format!(
-                "{} · [/] files · o opens merge · M stage · R reopens · F4 comparison commands · Ctrl-r repository · q quits",
-                self.workspace
-                    .notice
-                    .as_deref()
-                    .unwrap_or("Saved file against HEAD")
-            );
-            frame.render_widget(
-                Paragraph::new(clean(&foot)),
-                Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
-            );
+            lenz_terminal_ui::frame::heading(frame.buffer_mut(), Rect::new(area.x, area.y, area.width, area.height.min(1)), "Conflicts", &head, false, palette);
+            let foot = self.workspace.notice.clone().unwrap_or_else(|| "Saved file against HEAD".into());
+            let hints = vec![("[ ]", "file"), ("o", "open merge"), ("M", "stage"), ("R", "reopen"), ("F4", "comparison"), ("Ctrl-R", "repository"), ("q", "quit"), ("F10", "commands"), ("?", "help")];
+            self.status(frame, area, &foot, self.workspace.notice.is_none(), hints, palette);
             self.render_menu(palette,frame, full);
-            if let Some(p)=&mut self.command_palette{let rect=crate::palette::rect(full,p);crate::palette::paint(p,frame,rect,palette);}
+            if let Some(p)=&mut self.command_palette{let rect=crate::palette::rect(full,p);crate::palette::paint(p,frame,rect,self.icons,palette);}
             if let Some(scroll)=&mut self.help{crate::help::draw(frame,full,crate::help::MERGE,scroll,palette);}
         if let Some(about)=&mut self.about{about.draw(frame,full,palette);}
         if let Some(message)=&mut self.message{message.draw(frame,full,palette);}
             return;
         }
 
-        let bands = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Min(1),
-                Constraint::Length(3),
-            ])
-            .split(area);
-        let header = if let Some(snap) = &self.workspace.snapshot {
-            lenz::conflict_session::entry_text(
-                &snap.op,
-                snap.files.len(),
-                snap.files.len() + snap.marked.len(),
-            )
-            .join(" · ")
-        } else {
-            "Merge — 1 Ours · 2 Theirs · 3 Both · 4 Base · 5 Reopen".into()
-        };
-        frame.render_widget(
-            Paragraph::new(clean(&header)).style(crate::chrome::style_with(palette).fg(crate::chrome::color(palette.accent))),
-            bands[0],
-        );
+        let mut body = Rect { height: area.height.saturating_sub(1), ..area };
         let file_changed=self.last_file!=Some(self.workspace.current);
         if file_changed{self.horizontal=[0;3];self.columns=[None;3];self.horizontal_version=None;}
         self.last_file=Some(self.workspace.current);
-        let mut body = bands[1];self.files_area=Rect::default();
+        self.files_area=Rect::default();
         if !self.workspace.rows.is_empty() && area.width >= 95 {
             let split = Layout::default()
                 .direction(Direction::Horizontal)
@@ -972,54 +954,29 @@ impl Merger {
             self.files_area=split[0];let files_content=self.files_content_area();let visible=usize::from(files_content.height);
             if file_changed&&!self.files_search.active(){self.file_scroll=self.workspace.current.saturating_sub(visible/2);}
             self.file_scroll=self.file_scroll.min(self.workspace.rows.len().saturating_sub(visible));let start=self.file_scroll;
-            let lines: Vec<_> = self
-                .workspace
-                .rows
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(files_content.height as usize)
-                .map(|(i, (p, s))| {
-                    let tag = match self.workspace.row_state(p, *s) {
-                        State::Unresolved(Some(n)) => format!("●{n}"),
-                        State::Unresolved(None) => "●".into(),
-                        State::Clean => "○".into(),
-                        State::Marked => "✓".into(),
-                    };
-                    crate::pane_search::line(
-                        clean(&format!(
-                            "{} {tag} {}",
-                            if i == self.files_search.current().unwrap_or(self.workspace.current) {
-                                ">"
-                            } else {
-                                " "
-                            },lenz::file_icons::file(p).label(self.icons.nerd(),p)
-                        )),
-                        &self.files_search,
-                        crate::chrome::style_with(palette).fg(if i == self.files_search.current().unwrap_or(self.workspace.current) {
-                            crate::chrome::color(palette.accent)
-                        } else {
-                            crate::chrome::color(palette.fg)
-                        }),palette,
-                    )
-                })
-                .collect();
-            frame.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::RIGHT)),
-                files_content,
-            );
-            if self.icons.nerd() {
-                for (row,(path,state)) in self.workspace.rows.iter().skip(start).take(files_content.height as usize).enumerate() {
-                    let tag_width=match self.workspace.row_state(path,*state){State::Unresolved(Some(n))=>1+n.to_string().len() as u16,_=>1};
-                    let x=files_content.x+3+tag_width;
-                    if x<files_content.right().saturating_sub(1) {
-                        let icon=lenz::file_icons::file(path);
-                        frame.buffer_mut()[(x,files_content.y+row as u16)].set_fg(crate::chrome::color(icon.color_on(palette,palette.bg)));
-                    }
-                }
+            let chosen=self.files_search.current().unwrap_or(self.workspace.current);
+            let sidebar=crate::chrome::style_with(palette).bg(crate::chrome::color(palette.sidebar_bg));
+            let area=self.files_area;let buf=frame.buffer_mut();
+            buf.set_style(area,sidebar);
+            for ((i,(path,state)),y) in self.workspace.rows.iter().enumerate().skip(start).zip(files_content.y..files_content.bottom()) {
+                let on=i==chosen;let fill=if on {palette.selected_bg}else{palette.sidebar_bg};
+                let style=sidebar.bg(crate::chrome::color(fill));let style=if on {lenz_terminal_ui::frame::current(style)}else{style};
+                buf.set_style(Rect::new(area.x,y,area.width-1,1),style);
+                let (tag,ink)=match self.workspace.row_state(path,*state) {
+                    State::Unresolved(Some(n))=>(n.to_string(),palette.status[4]),State::Unresolved(None)=>("●".into(),palette.status[4]),
+                    State::Clean=>("○".into(),palette.dim),State::Marked=>("✓".into(),palette.status[0]),
+                };
+                let end=area.right().saturating_sub(tag.chars().count() as u16+3);
+                let icon=lenz::file_icons::file(path);
+                buf.set_line(area.x+1,y,&crate::pane_search::line(clean(&icon.label(self.icons.nerd(),path)),&self.files_search,style,palette),end.saturating_sub(area.x+1));
+                if self.icons.nerd()&&let Some(cell)=buf.cell_mut((area.x+1,y)) {cell.set_fg(crate::chrome::color(icon.color_on(palette,fill)));}
+                lenz_terminal_ui::frame::text(buf,end+1,y,area.right()-1,&tag,style.fg(crate::chrome::color(palette.readable_on(ink,fill))));
+                if on&&self.files_focused {lenz_terminal_ui::frame::mark(buf,area.x,y,palette);}
             }
+            let (left,done)=self.workspace.snapshot.as_ref().map_or((0,0),|s|(s.files.len(),s.marked.len()));
+            let about=if self.files_search.active() {crate::pane_search::status(&self.files_search,self.workspace.rows.len())}else if left==0 {"all resolved".into()}else{format!("{left} of {} left",left+done)};
+            lenz_terminal_ui::frame::heading(buf,Rect::new(area.x,area.y,area.width-1,area.height.min(1)),"Conflicts",&about,self.files_focused,palette);
         }
-        if self.files_search.active()&&self.files_area.height>0 {frame.render_widget(Paragraph::new(crate::pane_search::status(&self.files_search,self.workspace.rows.len())).style(crate::chrome::style_with(palette).fg(crate::chrome::color(palette.accent))),Rect::new(self.files_area.x,self.files_area.y,self.files_area.width.saturating_sub(1),1));}
         self.text_area=body;
         if self.files_area.width>0 {self.resizer.grips.push(crate::panes::Grip::vertical(Rect::new(self.files_area.right()-1,self.files_area.y,1,self.files_area.height),0,self.files_area.x));}
         let merge_panes=self.merge_panes();
@@ -1031,7 +988,7 @@ impl Merger {
         let strips=self.merge_strips();
         match &mut self.workspace.file {
             Some(FileView::Merge(m)) => {
-                m.set_viewport_rows(body.height.saturating_sub(2) as f32);
+                m.set_viewport_rows(body.height.saturating_sub(1) as f32);
                 let (rows, _) = m.layout();
                 let heads = m.headers();
                 let panes = merge_panes;
@@ -1043,12 +1000,10 @@ impl Merger {
                         1 => m.m.lines(),
                         _ => m.m.side(Some(Pick::Theirs)),
                     };
-                    let mut lines = vec![Line::styled(
-                        clean(&lenz::file_icons::file(&heads[p]).label(self.icons.nerd(),&heads[p])),
-                        crate::chrome::style_with(palette).bg(crate::chrome::color(palette.header_bg)).fg(crate::chrome::color(palette.accent)).add_modifier(ratatui::style::Modifier::BOLD),
-                    )];
+                    // the heading is drawn over the first row
+                    let mut lines = vec![Line::default()];
                     for r in &rows[p] {
-                        if r.y < 0.0 || r.y >= body.height.saturating_sub(2) as f32 {
+                        if r.y < 0.0 || r.y >= body.height.saturating_sub(1) as f32 {
                             continue;
                         }
                         match r.content {
@@ -1067,7 +1022,7 @@ impl Merger {
                                 let bg=tint.map_or(palette.bg,|(kind,ignored)|lenz::theme::change_color(palette,kind,ignored,&palette.block));
                                 let style=crate::chrome::style_with(palette).bg(crate::chrome::color(bg));
                                 let prefix = if block == m.current && block.is_some() {
-                                    ">"
+                                    "▌"
                                 } else {
                                     " "
                                 };
@@ -1077,10 +1032,9 @@ impl Merger {
                                         parsed.spans(n as usize..n as usize + 1).pop()
                                     })
                                     .unwrap_or_default();
-                                let mut spans = vec![Span::styled(
-                                    format!("{prefix}{:>4} ", n + 1),
-                                    crate::chrome::style_with(palette).fg(crate::chrome::color(palette.dim)),
-                                )];
+                                let edge=tint.map_or(palette.accent,|(kind,_)|lenz::theme::change_color(palette,kind,false,&palette.edge));
+                                let gutter=crate::chrome::style_with(palette);
+                                let mut spans = vec![Span::styled(prefix,gutter.fg(crate::chrome::color(edge))),Span::styled(format!("{:>4} ", n + 1),gutter.fg(crate::chrome::color(palette.dim)))];
                                 spans.extend(styled_source(
                                     palette,
                                     text.get(n as usize).map(String::as_str).unwrap_or(""),
@@ -1100,50 +1054,46 @@ impl Merger {
                         }
                     }
                     frame.render_widget(
-                        Paragraph::new(lines).block(Block::default().borders(Borders::RIGHT)),
+                        Paragraph::new(lines).block(Block::default().borders(Borders::RIGHT).border_style(crate::chrome::style_with(palette).fg(crate::chrome::color(palette.border)))),
                         panes[p],
                     );
                     if let Some(&(_,strip))=strips.iter().find(|s|s.0==p) {crate::scrollbar::draw(frame.buffer_mut(),strip,Some(&(m.scrollbar(p),m.scrollbar_marks(p))),palette);}
-                    if self.icons.nerd() && panes[p].width>1 {
-                        let icon=lenz::file_icons::file(&heads[p]);
-                        frame.buffer_mut()[(panes[p].x,panes[p].y)].set_fg(crate::chrome::color(icon.color_on(palette,palette.header_bg)));
-                    }
+                    let row=Rect::new(panes[p].x,panes[p].y,panes[p].width-1,1);
+                    let (name,about)=heads[p].split_once(" · ").unwrap_or((&heads[p],""));
+                    let hints:&[(&str,&str)]=match p {0=>&[("1","take")],1=>&[("3","both"),("4","base")],_=>&[("2","take")]};
+                    // what a digit takes comes before the version's whole name
+                    let room=usize::from(row.width).saturating_sub(name.len()+4+hints.iter().map(|(key,does)|key.len()+does.len()+4).sum::<usize>());
+                    let about=if room>=4 {lenz_terminal_ui::frame::fit(about,room as u16)}else{String::new()};
+                    let x=lenz_terminal_ui::frame::heading(frame.buffer_mut(),row,name,&about,!self.files_focused&&m.find_pane()==p,palette);
+                    let cells=lenz_terminal_ui::frame::keys(frame.buffer_mut(),Rect::new(x+1,row.y,row.right().saturating_sub(x+1),1),hints,palette);
+                    self.heading_keys.extend(cells.into_iter().zip(hints).filter(|(cell,_)|cell.width>0).filter_map(|(cell,(key,_))|Some((cell,key.chars().next()?))));
                 }
                 question = m
                     .question()
                     .map(str::to_owned)
                     .or_else(|| m.error.clone())
                     .or_else(|| m.find_notice());
-                frame.render_widget(
-                    Paragraph::new(m.counters()),
-                    Rect::new(bands[0].x, bands[0].y + 1, bands[0].width, 1),
-                );
             }
             Some(FileView::Picker(p)) => {
-                let mut lines = vec![Line::styled(
-                    clean(&format!(
-                        "{} is {}: take one version whole",
-                        p.o.path, p.o.why
-                    )),
-                    crate::chrome::style_with(palette).fg(crate::chrome::color(palette.status[2])),
-                )];
+                // the heading is drawn over the first row
+                let mut lines = vec![Line::default()];
+                let plain=crate::chrome::style_with(palette);let dim=crate::chrome::color(palette.dim);
                 for (i, v) in p.o.versions.iter().enumerate() {
-                    lines.push(Line::from(clean(&format!(
-                        "{} {} {} — {}",
-                        if p.chosen == Some(i) { "✓" } else { " " },
-                        i + 1,
-                        v.label,
-                        v.error.as_deref().unwrap_or(&v.note)
-                    ))));
+                    let on=p.chosen==Some(i);
+                    let row=if on {lenz_terminal_ui::frame::current(plain.bg(crate::chrome::color(palette.selected_bg)))}else{plain};
+                    lines.push(Line::from(vec![
+                        Span::styled(format!(" {} {} ",if on {"✓"}else{" "},i+1),row.fg(dim)),Span::styled(clean(&v.label),row),
+                        Span::styled(format!("  {}",clean(v.error.as_deref().unwrap_or(&v.note))),row.fg(dim)),
+                    ]));
                 }
                 lines.extend(
                     p.o.info
                         .iter()
                         .take(body.height as usize)
-                        .map(|s| Line::from(clean(s))),
+                        .map(|s| Line::styled(format!("     {}",clean(s)),plain.fg(dim))),
                 );
                 if p.o.large_text {
-                    lines.push(Line::from("m: Merge anyway"));
+                    lines.push(Line::from("   m Merge anyway"));
                 }
                 let height = crate::panes::size(body.height,self.version_height.unwrap_or(lines.len()as f32+1.0),2.0,4.0);
                 let band = Rect::new(body.x,body.bottom().saturating_sub(height),body.width,height);
@@ -1155,6 +1105,7 @@ impl Merger {
                 }
                 frame.render_widget(Clear, band);
                 frame.render_widget(Paragraph::new(lines), Rect::new(band.x,band.y+u16::from(band.height>0),band.width,band.height.saturating_sub(1)));
+                if band.height>1 {lenz_terminal_ui::frame::heading(frame.buffer_mut(),Rect::new(band.x,band.y+1,band.width,1),"Take one version whole",&format!("{} is {}",clean(&p.o.path),p.o.why),false,palette);}
                 if band.height>0 {self.resizer.grips.push(crate::panes::Grip::horizontal(Rect::new(band.x,band.y,band.width,1),3,body.y));}
                 question = p.question().map(str::to_owned);
             }
@@ -1181,28 +1132,56 @@ impl Merger {
                 );
             }
         }
-        let footer = [question.map(|text|format!("F2 details · {text}")).unwrap_or_default(),format!("F2 details · {}",self.workspace.notice.clone().unwrap_or_else(||match &self.workspace.file {Some(FileView::Merge(m))=>m.notices().join(" · "),_=>String::new()})),format!("{}1–5 choose · n/p changes · N/P conflicts · [/] files · Ctrl-s Save · Ctrl-Enter Done · M stage · R reopen · c/C copy commands · : merge commands · F4 comparison commands · q quit",self.views.as_ref().map_or(String::new(),|v|format!("{v} · F8/Shift-F8 switch · Ctrl-Q close view · ")))];
-        frame.render_widget(
-            Paragraph::new(
-                footer
-                    .iter()
-                    .map(|s| Line::from(clean(s)))
-                    .collect::<Vec<_>>(),
-            ),
-            bands[2],
-        );
-        if let Some(FileView::Merge(m))=&self.workspace.file && m.ask.is_none()&&m.error.is_none()&&m.find_editing() {
-            let row=Rect::new(bands[2].x,bands[2].y+u16::from(bands[2].height>0),bands[2].width,bands[2].height.saturating_sub(1).min(1));
-            lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:m.find_query().unwrap_or_default(),cursor:m.find_cursor(),area:row,active:true},crate::chrome::style_with(palette),crate::chrome::style_with(palette).bg(crate::chrome::color(palette.selected_bg)));
-        }
+        let listed=self.workspace.root.is_some();
+        let hints=match &self.workspace.file {
+            Some(FileView::Merge(_))=>{let mut h=vec![("1–4","choose"),("n/p","change"),("N/P","conflict")];if listed {h.extend([("[ ]","file"),("M","stage")]);}h.extend([("Ctrl-S","save"),("Ctrl-Enter","done")]);h}
+            Some(FileView::Picker(_))=>vec![("1–9","choose"),("Ctrl-S","save"),("Ctrl-Enter","done"),("F4","comparison")],
+            Some(FileView::Marked{..})=>vec![("[ ]","file"),("R","reopen")],None=>Vec::new(),
+        };
+        let hints=hints.into_iter().chain([if self.views.is_some(){("Ctrl-Q","close view")}else{("q","quit")},("F10","commands"),("?","help")]).collect::<Vec<_>>();
+        let said=question.or_else(||self.workspace.notice.clone()).or_else(||match &self.workspace.file {Some(FileView::Merge(m))=>Some(m.notices().join(" · ")).filter(|n|!n.is_empty()),_=>None});
+        let quiet=said.is_none();
+        let said=said.unwrap_or_else(||match (&self.workspace.snapshot,&self.workspace.file) {
+            (Some(s),_)=>lenz::conflict_session::entry_text(&s.op,s.files.len(),s.files.len()+s.marked.len()).join(" · "),
+            (None,Some(FileView::Merge(m)))=>m.current.map_or_else(String::new,|i|format!("Change {} of {}",i+1,m.m.blocks().len())),_=>String::new(),
+        });
+        let find=match &self.workspace.file {Some(FileView::Merge(m)) if m.ask.is_none()&&m.error.is_none()&&m.find_editing()=>Some((m.find_query().unwrap_or_default().to_string(),m.find_cursor(),m.find_notice().unwrap_or_default())),_=>None};
+        if let Some((text,cursor,notice))=find {
+            // "Find Ours [Aa]: query · 2 of 5 · its four keys"
+            let (label,_)=notice.split_once(": ").unwrap_or(("Find",""));let found=notice.rsplit(" · ").nth(4).unwrap_or_default();
+            let row=Rect::new(area.x,area.bottom().saturating_sub(1),area.width,area.height.min(1));
+            if row.height>0 {crate::bars::typed(frame,row,row.x,label,(&text,cursor),found,&[("F3","next"),("Esc","clear")],palette);}
+        }else{self.status(frame,area,&said,quiet,hints,palette);}
         self.resizer.draw(frame.buffer_mut(),palette);
         if let Some(app)=&mut self.diff{app.popup_area=full;crate::render::draw_popup(app,frame);crate::palette::draw(app,frame);app.draw_context(frame);}
         self.toolbar.draw_menu_with_theme(frame,palette);
         self.render_menu(palette,frame, full);
-        if let Some(p)=&mut self.command_palette{let rect=crate::palette::rect(full,p);crate::palette::paint(p,frame,rect,palette);}
+        if let Some(p)=&mut self.command_palette{let rect=crate::palette::rect(full,p);crate::palette::paint(p,frame,rect,self.icons,palette);}
         if let Some(scroll)=&mut self.help{crate::help::draw(frame,full,crate::help::MERGE,scroll,palette);}
         if let Some(about)=&mut self.about{about.draw(frame,full,palette);}
         if let Some(message)=&mut self.message{message.draw(frame,full,palette);}
+    }
+    /// The bottom row: the current message, else (`quiet`) where the merge stands, and the keys.
+    fn status(&mut self,frame:&mut Frame<'_>,area:Rect,said:&str,quiet:bool,hints:Vec<(&'static str,&'static str)>,palette:&lenz::theme::Palette) {
+        let bar=Rect::new(area.x,area.bottom().saturating_sub(1),area.width,area.height.min(1));
+        if bar.width==0||bar.height==0 {return;}
+        let views=self.views.clone();let mut hints:Vec<(&str,&str)>=hints;if let Some(view)=&views {hints.insert(0,("F8",view.as_str()));}
+        frame.render_widget(Clear,bar);
+        frame.buffer_mut().set_style(bar,crate::chrome::style_with(palette).bg(crate::chrome::color(palette.header_bg)));
+        self.palette_hint=crate::bars::message(frame.buffer_mut(),bar,bar.x+1,&clean(said),quiet,hints,palette);
+    }
+    /// The file, and how many changes it has.
+    fn place(&self)->(String,String) {
+        let name=|path:&str|path.rsplit(['/','\\']).next().unwrap_or(path).to_string();
+        match &self.workspace.file {
+            Some(FileView::Merge(m))=>{let n=m.m.blocks().len();(name(&m.path),format!("{n} change{}",if n==1 {""}else{"s"}))}
+            Some(FileView::Picker(p))=>(name(&p.o.path),p.o.why.to_string()),
+            Some(FileView::Marked{path,..})=>(name(path),"resolved".into()),None=>("Merge".into(),String::new()),
+        }
+    }
+    fn badge(&self,palette:&lenz::theme::Palette)->Option<(String,u32)> {
+        let Some(FileView::Merge(m))=&self.workspace.file else{return None;};
+        Some(match m.m.unresolved() {0=>("All conflicts resolved".into(),palette.block[0]),1=>("1 conflict left".into(),palette.block[3]),n=>(format!("{n} conflicts left"),palette.block[3])})
     }
     fn render_menu(&mut self,palette:&lenz::theme::Palette,frame:&mut Frame<'_>,area:Rect){
         let Some(at)=self.menu else{return;};
@@ -1214,10 +1193,12 @@ impl Merger {
         // the chosen row is highlighted like every other menu's; a row that cannot run is dim with its reason
         let base=crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg));
         let row_style=|index:usize|{let s=if index==at{base.bg(crate::chrome::color(palette.menu_selected(palette.status_bg)))}else{base};if labels[index].1.is_some(){s.fg(crate::chrome::color(palette.dim))}else{s}};
-        let mut lines:Vec<_>=matches.iter().skip(self.menu_first).take(visible).map(|&index|{let(label,reason)=&labels[index];Line::styled(format!("{}{}{}",if index==at{"› "}else{"  "},label,reason.as_ref().map(|r|format!(" — {r}")).unwrap_or_default()),row_style(index))}).collect();
+        let mut lines:Vec<_>=matches.iter().skip(self.menu_first).take(visible).map(|&index|{let(label,reason)=&labels[index];Line::styled(format!("  {}{}",label,reason.as_ref().map(|r|format!(" — {r}")).unwrap_or_default()),row_style(index))}).collect();
         if lines.is_empty(){lines.push(Line::styled("No matching commands",base.fg(crate::chrome::color(palette.dim))));}
         let title=if rect.width<12{"› "}else if rect.width<32{"Filter: "}else if self.block_menu_target.is_some(){"Change filter: "}else if self.files_menu_target.is_some(){"File actions: "}else{"Merge commands: "};
-        frame.render_widget(Clear,rect);frame.render_widget(Paragraph::new(lines).style(base).block(crate::chrome::pane(title,palette,true)),rect);
+        lenz_terminal_ui::frame::popup(frame.buffer_mut(),rect,"",palette);lenz_terminal_ui::frame::text(frame.buffer_mut(),rect.x+1,rect.y,rect.right()-1,title,base.add_modifier(ratatui::style::Modifier::BOLD));
+        frame.render_widget(Paragraph::new(lines).style(base),Rect::new(rect.x+1,rect.y+1,rect.width-2,rect.height-2));
+        lenz_terminal_ui::frame::mark(frame.buffer_mut(),rect.x+1,rect.y+1+(selected-self.menu_first) as u16,palette);
         lenz_terminal_ui::scroll_thumb(frame.buffer_mut(),rect.right()-1,rect.y+1,visible as u16,(matches.len(),self.menu_first,visible),base);
         let offset=(title.len() as u16+1).min(rect.width);
         let field=Rect::new(rect.x+offset,rect.y,rect.width.saturating_sub(offset+1),1);
@@ -1658,7 +1639,7 @@ mod tests {
         key(&mut app,KeyCode::Enter,KeyModifiers::NONE);settle(&mut app);assert_eq!(app.workspace.current,1);assert_eq!(app.files_search.query(),"B.TXT");
         key(&mut app,KeyCode::Char('a'),KeyModifiers::CONTROL);assert_eq!(app.files_search.query(),"");key(&mut app,KeyCode::Esc,KeyModifiers::NONE);assert_eq!(app.workspace.current,1);
         app.workspace.open_index(0);settle(&mut app);screen(&mut app);
-        app.handle(mouse(MouseEventKind::Down(MouseButton::Left),area.x+1,area.y+1));settle(&mut app);assert!(app.files_focused);assert_eq!(app.workspace.current,1);
+        app.handle(mouse(MouseEventKind::Down(MouseButton::Left),area.x+1,area.y+2));settle(&mut app);assert!(app.files_focused);assert_eq!(app.workspace.current,1);
         key(&mut app,KeyCode::Up,KeyModifiers::NONE);settle(&mut app);assert_eq!(app.workspace.current,0);screen(&mut app);assert_eq!(app.files_area.width,35);
         let before=match &app.workspace.file{Some(FileView::Merge(m))=>format!("{:?}",m.layout()),_=>panic!()};app.handle(mouse(MouseEventKind::ScrollDown,area.x+1,area.y));assert!(matches!(&app.workspace.file,Some(FileView::Merge(m))if format!("{:?}",m.layout())==before));
         key(&mut app,KeyCode::BackTab,KeyModifiers::SHIFT);assert!(!app.files_focused);assert!(matches!(&app.workspace.file,Some(FileView::Merge(m))if m.find_pane()==2));key(&mut app,KeyCode::Tab,KeyModifiers::NONE);assert!(app.files_focused);
@@ -1671,7 +1652,7 @@ mod tests {
         for path in ["a.txt","b.txt"]{std::fs::write(d.join(path),"ours\n").unwrap();}git(d,&["commit","-qam","ours"],true);git(d,&["merge","-q","topic"],false);
         let mut app=Merger::from_repository(d.into(),Vec::new());settle(&mut app);screen(&mut app);assert!(matches!(app.workspace.file,Some(FileView::Picker(_))));assert!(app.diff.is_some());
         let mouse=|kind,column,row|Event::Mouse(crossterm::event::MouseEvent{kind,column,row,modifiers:KeyModifiers::NONE});let files=app.files_area;
-        app.handle(mouse(MouseEventKind::Down(MouseButton::Left),files.x+1,files.y+1));settle(&mut app);assert!(app.files_focused);assert_eq!(app.workspace.current,1);
+        app.handle(mouse(MouseEventKind::Down(MouseButton::Left),files.x+1,files.y+2));settle(&mut app);assert!(app.files_focused);assert_eq!(app.workspace.current,1);
         key(&mut app,KeyCode::Up,KeyModifiers::NONE);settle(&mut app);screen(&mut app);assert_eq!(app.workspace.current,0);
         let before=app.diff.as_ref().unwrap().session.view().frame();app.handle(mouse(MouseEventKind::ScrollDown,files.x+1,files.y));assert_eq!(app.diff.as_ref().unwrap().session.view().frame(),before);
         key(&mut app,KeyCode::BackTab,KeyModifiers::SHIFT);assert!(!app.files_focused);assert_eq!(app.diff.as_ref().unwrap().focus,Side::Right);key(&mut app,KeyCode::Tab,KeyModifiers::NONE);assert!(app.files_focused);
@@ -1680,7 +1661,7 @@ mod tests {
         let text=app.diff.as_ref().unwrap().diff_area;app.handle(mouse(MouseEventKind::Down(MouseButton::Right),text.x+2,text.y+2));assert!(screen(&mut app).contains("All commands…"));assert!(!app.files_focused);
         key(&mut app,KeyCode::Char('q'),KeyModifiers::NONE);assert!(!app.quit);assert_eq!(app.workspace.current,0);
         app.handle(mouse(MouseEventKind::Down(MouseButton::Left),files.x+1,files.y+1));assert_eq!(app.workspace.current,0,"a preview modal must own even an outer file-list click");
-        app.handle(mouse(MouseEventKind::Down(MouseButton::Left),files.x+1,files.y+1));settle(&mut app);assert_eq!(app.workspace.current,1);
+        app.handle(mouse(MouseEventKind::Down(MouseButton::Left),files.x+1,files.y+2));settle(&mut app);assert_eq!(app.workspace.current,1);
         for path in ["a.txt","b.txt"]{assert_eq!(std::fs::read(d.join(path)).unwrap(),b"ours\n");}
     }
     #[test]
@@ -1737,8 +1718,8 @@ mod tests {
     fn merge_toolbar_is_lean_like_the_gui() {
         let (_dir, mut app) = open_fixture([b"a\nb\nc\n", b"a\nX\nc\n", b"a\nY\nc\n"]);
         let bar = toolbar_row(&mut app, 160);
-        for label in ["☰", "↑", "↓", "⇡", "⇣", "↶", "↷", "⤓", "Done", "Cancel"] { assert!(bar.contains(label), "{label}: {bar}"); }
-        for gone in ["Undo", "Redo", "Save", "Find", "Ours", "Theirs", "Both", "Edit ▾", "View ▾", "More ▾"] { assert!(!bar.contains(gone), "{gone}: {bar}"); }
+        for label in ["☰", "↑", "↓", "⇡", "⇣", "↶", "↷", "1 conflict left", "Cancel   Save   Done"] { assert!(bar.contains(label), "{label}: {bar}"); }
+        for gone in ["Undo", "Redo", "Find", "Ours", "Theirs", "Both", "Edit ▾", "View ▾", "More ▾"] { assert!(!bar.contains(gone), "{gone}: {bar}"); }
         // ☰ holds the app menu
         let bar_buffer = { let mut t = Terminal::new(TestBackend::new(160, 24)).unwrap(); t.draw(|f| app.render(f)).unwrap(); t.backend().buffer().clone() };
         let x = (0..160).find(|&x| bar_buffer[(x, 0)].symbol() == "☰").unwrap();
@@ -1753,14 +1734,14 @@ mod tests {
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         // narrow (as the GUI below 640 px): the arrows and Done/Cancel leave the bar for the palette; Save stays
         let narrow = toolbar_row(&mut app, 40);
-        assert!(narrow.contains("☰") && narrow.contains("⤓") && !narrow.contains("⋯") && !narrow.contains("⇡"), "{narrow}");
+        assert!(narrow.contains("☰") && narrow.contains("Save") && !narrow.contains("⋯") && !narrow.contains("⇡"), "{narrow}");
     }
     #[test]
     fn version_picker_toolbar_is_lean_like_the_gui() {
         let (_dir, mut app) = open_fixture([b"\0base", b"\0ours", b"\0theirs"]);
         let bar = toolbar_row(&mut app, 200);
-        for label in ["☰", "↶", "↷", "⤓", "Done", "Cancel", "Take"] { assert!(bar.contains(label), "{label}: {bar}"); }
-        for gone in ["Undo", "Redo", "Save", "Find", "Edit ▾", "View ▾", "More ▾"] { assert!(!bar.contains(gone), "{gone}: {bar}"); }
+        for label in ["☰", "↶", "↷", "Cancel   Save   Done", "Take"] { assert!(bar.contains(label), "{label}: {bar}"); }
+        for gone in ["Undo", "Redo", "Find", "Edit ▾", "View ▾", "More ▾"] { assert!(!bar.contains(gone), "{gone}: {bar}"); }
     }
     #[test]
     fn merge_change_menu_closed_without_a_choice_restores_the_current_change() {
@@ -1858,6 +1839,12 @@ mod tests {
         assert!(!app.busy());
         (dir, app)
     }
+    /// What the conflict list says at the end of a file's row.
+    fn listed(app: &mut Merger, name: &str) -> String {
+        let shown: Vec<char> = screen(app).chars().collect();
+        let width = usize::from(app.files_area.width) - 1;
+        shown.chunks(120).skip(2).map(|row| row[..width].iter().collect::<String>()).find(|row| row.contains(name)).unwrap().split_whitespace().last().unwrap().into()
+    }
     fn screen(app: &mut Merger) -> String {
         let mut terminal = Terminal::new(TestBackend::new(120, 18)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
@@ -1920,18 +1907,39 @@ mod tests {
         let mut terminal=Terminal::new(TestBackend::new(160,30)).unwrap();
         terminal.draw(|f|app.render(f)).unwrap();
         let buffer=terminal.backend().buffer();
-        assert!(buffer.content.iter().map(|c|c.symbol()).collect::<String>().contains("⤓"));
+        assert!(buffer.content.iter().map(|c|c.symbol()).collect::<String>().contains(" Save "));
         key(&mut app,KeyCode::Char('?'),KeyModifiers::NONE);
         assert!(screen(&mut app).contains("Keyboard shortcuts"));
         key(&mut app,KeyCode::Esc,KeyModifiers::NONE);
         assert!(!app.quit);
         key(&mut app,KeyCode::Char('2'),KeyModifiers::NONE);
-        // Alt+F10 walks the toolbar: ☰ ↑ ↓ ⇡ ⇣ Undo Redo Save
+        // Alt+F10 walks the toolbar: ☰ ↑ ↓ ⇡ ⇣ Undo Redo, the command field, Cancel, Save
         key(&mut app,KeyCode::F(10),KeyModifiers::ALT);
-        for _ in 0..7 {key(&mut app,KeyCode::Right,KeyModifiers::NONE);}
+        for _ in 0..9 {key(&mut app,KeyCode::Right,KeyModifiers::NONE);}
         key(&mut app,KeyCode::Enter,KeyModifiers::NONE);
         assert_eq!(std::fs::read(dir.path().join("result")).unwrap(),b"theirs\n");
         assert!(!app.quit,"Save must not finish the merge");
+    }
+    #[test]
+    fn headings_and_the_status_bar_say_and_do_what_their_keys_do() {
+        let (_dir, mut app) = open_fixture([b"a\nb\nc\n", b"a\nX\nc\n", b"a\nY\nc\n"]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 18)).unwrap();
+        let mut press = |app: &mut Merger, what: &str| {
+            terminal.draw(|f| app.render(f)).unwrap();
+            let b = terminal.backend().buffer();
+            let (x, y) = (0..18).find_map(|y| { let row: String = (0..120).map(|x| b[(x, y)].symbol()).collect(); row.find(what).map(|at| (row[..at].chars().count() as u16, y)) }).unwrap_or_else(|| panic!("{what}"));
+            app.handle(Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE }));
+        };
+        let result = |app: &Merger| match &app.workspace.file { Some(FileView::Merge(m)) => m.m.lines().join(" ").trim().to_string(), _ => String::new() };
+        press(&mut app, "2 take");
+        assert_eq!(result(&app), "a Y c");
+        assert!(screen(&mut app).contains("All conflicts resolved"));
+        press(&mut app, "4 base");
+        assert_eq!(result(&app), "a b c");
+        press(&mut app, "F10 commands");
+        assert!(app.command_palette.is_some());
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        for (w, h) in [(0, 0), (1, 1), (8, 3), (30, 6), (44, 10)] { let mut t = Terminal::new(TestBackend::new(w, h)).unwrap(); t.draw(|f| app.render(f)).unwrap(); }
     }
     #[test]
     fn merge_edit_icons_use_actual_mouse_targets_in_each_theme() {
@@ -1940,7 +1948,7 @@ mod tests {
             app.palette=theme.palette;
             key(&mut app,KeyCode::Char('2'),KeyModifiers::NONE);
             let mut terminal=Terminal::new(TestBackend::new(48,24)).unwrap();
-            for label in ["⤓","↶","↷"] {
+            for label in ["S","↶","↷"] {
                 terminal.draw(|f|app.render(f)).unwrap();
                 let x=(0..48).find(|&x|terminal.backend().buffer()[(x,0)].symbol()==label).unwrap();
                 app.handle(Event::Mouse(crossterm::event::MouseEvent{kind:MouseEventKind::Down(MouseButton::Left),column:x,row:0,modifiers:KeyModifiers::NONE}));
@@ -2010,7 +2018,7 @@ mod tests {
     #[test]
     fn binary_picker_keys_write_selected_bytes_without_decoding() {
         let (dir, mut app) = open_fixture([b"\0base", b"\0ours\xff", b"\0theirs\xfe"]);
-        assert!(screen(&mut app).contains("take one version whole"));
+        assert!(screen(&mut app).contains("Take one version whole"));
         key(&mut app, KeyCode::Char('2'), KeyModifiers::NONE);
         key(&mut app, KeyCode::Enter, KeyModifiers::CONTROL);
         assert!(app.quit);
@@ -2475,14 +2483,14 @@ mod tests {
         settle(&mut app);
         key(&mut app, KeyCode::Char('2'), KeyModifiers::NONE);
         assert!(
-            screen(&mut app).contains("●0 a.txt"),
+            listed(&mut app, "a.txt") == "0",
             "active unsaved choices must update the sidebar count"
         );
         key(&mut app, KeyCode::Char(']'), KeyModifiers::NONE);
         settle(&mut app);
         key(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
         assert!(
-            screen(&mut app).contains("●0 a.txt"),
+            listed(&mut app, "a.txt") == "0",
             "stashed choices must keep their live sidebar count"
         );
         key(&mut app, KeyCode::Char('['), KeyModifiers::NONE);
@@ -2507,13 +2515,13 @@ mod tests {
         key(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert!(
-            screen(&mut app).contains("○ a.txt"),
+            listed(&mut app, "a.txt") == "○",
             "saving a resolved Result makes the sidebar row clean before refresh"
         );
         key(&mut app, KeyCode::Char(']'), KeyModifiers::NONE);
         settle(&mut app);
         assert!(
-            screen(&mut app).contains("○ a.txt"),
+            listed(&mut app, "a.txt") == "○",
             "retained saved Result rows remain clean"
         );
     }
@@ -2658,16 +2666,16 @@ mod tests {
         for c in "needle".chars() {
             key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
         }
-        assert!(screen(&mut app).contains("Find Result: needle"));
+        assert!(screen(&mut app).contains("Find Result needle"));
         key(&mut app, KeyCode::Char('w'), KeyModifiers::ALT);
-        assert!(screen(&mut app).contains("Find Result [W]: needle"), "Alt+W in merge find");
+        assert!(screen(&mut app).contains("Find Result [W] needle"), "Alt+W in merge find");
         key(&mut app, KeyCode::Char('w'), KeyModifiers::ALT);
         // The command menu's toggles act on merge find too.
         let case = lenz::catalog::Action::Interaction(lenz::commands::Interaction::FindCase);
         assert_eq!(lenz::catalog::Availability::disabled(&app, case), None);
         assert!(app.scope().find.is_some(), "the menu shows the toggles' state");
         app.run_action(case);
-        assert!(screen(&mut app).contains("Find Result [Aa]: needle"), "Find: Match Case from the menu");
+        assert!(screen(&mut app).contains("Find Result [Aa] needle"), "Find: Match Case from the menu");
         app.run_action(case);
         let mut terminal = Terminal::new(TestBackend::new(120, 18)).unwrap();
         terminal.draw(|f| app.render(f)).unwrap();
@@ -2684,7 +2692,7 @@ mod tests {
         key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert!(!app.quit);
-        assert!(!screen(&mut app).contains("Find Result: needle"));
+        assert!(!screen(&mut app).contains("Find Result needle"));
     }
 }
 

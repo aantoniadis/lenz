@@ -8,7 +8,7 @@ use lenz::{
 };
 use ratatui::{
     layout::Rect,
-    widgets::{Clear, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 use std::sync::Arc;
 enum Action {
@@ -38,6 +38,8 @@ pub(crate) struct Menu {
     selected: usize,
     first: usize,
     area: Rect,
+    /// The question's Cancel and Discard.
+    buttons: Vec<Rect>,
     question_scroll: u16,
     commit: Option<String>,
     /// The cell a right click opened the menu at; `None` (Shift-F10) centres it.
@@ -160,20 +162,17 @@ impl App {
                         self.context.question_scroll =
                             self.context.question_scroll.saturating_sub(3)
                     }
-                    MouseEventKind::Down(MouseButton::Left)
-                        if self.context.area.contains((m.column, m.row).into())
-                            && m.row == self.context.area.bottom().saturating_sub(2) =>
-                    {
-                        if m.column < self.context.area.x + self.context.area.width / 2 {
-                            self.session.cancel_discard();
-                        } else if let Err(error) = self.session.confirm_discard() {
-                            self.session.set_notice(error);
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        match self.context.buttons.iter().position(|b| b.contains((m.column, m.row).into())) {
+                            Some(0) => self.session.cancel_discard(),
+                            Some(_) => if let Err(error) = self.session.confirm_discard() { self.session.set_notice(error); },
+                            None => {}
                         }
                     }
                     _ => {}
                 }
             }
-            let width = usize::from(self.context.area.width.saturating_sub(2));
+            let width = usize::from(self.context.area.width.saturating_sub(4));
             let visible = usize::from(self.context.area.height.saturating_sub(3));
             let max = self
                 .session
@@ -445,7 +444,7 @@ impl App {
         // A menu is as wide as its rows, their reasons and its key hint, and opens at the pointer; a question and a
         // menu opened from the keyboard sit in the middle.
         let content = self.context.items.iter().flat_map(|i| [i.label.width(), i.reason.as_deref().map_or(0, str::width)]).max().unwrap_or(0).max(MENU_HINT.width());
-        let width = if question.is_some() { bounds.width.min(70) } else { bounds.width.min(content.min(68) as u16 + 2) };
+        let width = if question.is_some() { bounds.width.min(70) } else { bounds.width.min(content.min(68) as u16 + 5) };
         let height = if question.is_some() {
             bounds.height.min(14)
         } else {
@@ -457,30 +456,24 @@ impl App {
         };
         let area = Rect::new(x, y, width, height);
         self.context.area = area;
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            // the footer names F2 details; the title names the box
-            crate::chrome::pane(if question.is_some() { " Discard " } else { " Actions " }, palette, true)
-                .style(
-                    crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg)),
-                ),
-            area,
-        );
+        self.context.buttons.clear();
+        use lenz_terminal_ui::frame as parts;
+        let base = if question.is_some() { parts::dialog(frame.buffer_mut(), area, "Discard", palette) } else { parts::popup(frame.buffer_mut(), area, "Actions", palette) };
         let inner = Rect::new(area.x + 1, area.y + 1, width - 2, height.saturating_sub(3));
+        // text keeps a cell from the border; the rows' fill does not
+        let words = Rect::new(area.x + 2, inner.y, width.saturating_sub(4), inner.height);
         if let Some(question) = question {
-            let lines = wrapped_lines(&question, usize::from(inner.width));
-            let paragraph = Paragraph::new(question).wrap(Wrap { trim: false });
+            let lines = wrapped_lines(&question, usize::from(words.width));
+            let paragraph = Paragraph::new(question).style(base).wrap(Wrap { trim: false });
             self.context.question_scroll = self
                 .context
                 .question_scroll
                 .min(lines.saturating_sub(usize::from(inner.height)) as u16);
-            frame.render_widget(paragraph.scroll((self.context.question_scroll, 0)), inner);
-            crate::visual::safe_text(
-                frame.buffer_mut(),
-                Rect::new(area.x + 1, area.bottom() - 2, width - 2, 1),
-                "Cancel (Esc)          Discard (Enter) · F2 details",
-                crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg)),
-            );
+            frame.render_widget(paragraph.scroll((self.context.question_scroll, 0)), words);
+            let row = Rect::new(words.x, area.bottom() - 2, words.width, 1);
+            self.context.buttons = parts::buttons(frame.buffer_mut(), row, &[("Cancel", "Esc", parts::Button::Plain), ("Discard", "Enter", parts::Button::Danger)], palette);
+            let free = self.context.buttons.first().map_or(0, |b| b.x.saturating_sub(row.x));
+            parts::hints(frame.buffer_mut(), Rect { width: free, ..row }, &[("F2", "details")], palette);
         } else {
             let visible = usize::from(inner.height);
             self.context.first = if self.context.selected < self.context.first {
@@ -519,7 +512,8 @@ impl App {
                         palette.status_bg
                     }));
                 frame.buffer_mut().set_style(rect, style);
-                crate::visual::safe_text(frame.buffer_mut(), rect, &item.label, style);
+                crate::visual::safe_text(frame.buffer_mut(), rect, &format!("  {}", item.label), style);
+                if i == self.context.selected { parts::mark(frame.buffer_mut(), rect.x, rect.y, palette); }
             }
             lenz_terminal_ui::scroll_thumb(frame.buffer_mut(), area.right() - 1, inner.y, inner.height, (self.context.items.len(), self.context.first, visible), ratatui::style::Style::default().fg(crate::chrome::color(palette.fg)).bg(crate::chrome::color(palette.status_bg)));
             let reason = self
@@ -530,7 +524,7 @@ impl App {
                 .unwrap_or(MENU_HINT);
             crate::visual::safe_text(
                 frame.buffer_mut(),
-                Rect::new(area.x + 1, area.bottom() - 2, width - 2, 1),
+                Rect::new((area.x + 3).min(area.right() - 1), area.bottom() - 2, width.saturating_sub(4), 1),
                 reason,
                 crate::chrome::style_with(palette)
                     .bg(crate::chrome::color(palette.status_bg))

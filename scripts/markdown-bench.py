@@ -143,7 +143,7 @@ class MarkdownTerminal(workflow.Workflow):
             self.probe.sample()
 
     def rendered(self):
-        self.key(b':', 'Commands:')
+        self.key(b':', 'Type a command')
         # Source | Inline | Side by side: the Preview is entered in a layout
         label = getattr(self, 'preview_label', 'Inline').encode()
         self.key(label, label.decode())

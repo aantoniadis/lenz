@@ -367,11 +367,8 @@ impl Visual {
             width,
             height,
         );
-        let style = crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg));
-        for y in rect.y..rect.bottom() {
-            buf.set_stringn(rect.x, y, " ".repeat(width as usize), width as usize, style);
-        }
-        let mut lines = vec![format!("Commit {}", self.inspection.sha().unwrap_or(""))];
+        let style = lenz_terminal_ui::frame::dialog(buf, rect, &format!("Commit {}", self.inspection.sha().unwrap_or("")), palette);
+        let mut lines = Vec::new();
         if let Some(details) = self.inspection.details() {
             lines.push(format!(
                 "{} <{}> · {}",
@@ -400,22 +397,17 @@ impl Visual {
         }
         for (i, line) in lines
             .iter()
-            .take(height.saturating_sub(2) as usize)
+            .take(height.saturating_sub(3) as usize)
             .enumerate()
         {
             safe_text(
                 buf,
-                Rect::new(rect.x + 1, rect.y + i as u16, width - 2, 1),
+                Rect::new(rect.x + 2, rect.y + 1 + i as u16, width.saturating_sub(4), 1),
                 line,
                 style,
             );
         }
-        safe_text(
-            buf,
-            Rect::new(rect.x + 1, rect.bottom() - 1, width - 2, 1),
-            "c copy SHA · o link · d changes · p annotate parent · Esc close",
-            style.fg(crate::chrome::color(palette.accent)),
-        );
+        lenz_terminal_ui::frame::hints(buf, Rect::new(rect.x + 2, rect.bottom() - 2, width.saturating_sub(4), 1), &[("Esc", "close"), ("c", "copy SHA"), ("o", "link"), ("d", "changes"), ("p", "annotate parent")], palette);
     }
 }
 

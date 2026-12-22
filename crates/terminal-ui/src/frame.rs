@@ -1,6 +1,6 @@
 //! Frame parts the terminal apps share: a panel's heading, the keyboard's row, the status bar's switches and keys.
-use lenz_content::{display::field_text, theme::Palette};
-use ratatui::{buffer::Buffer, layout::Rect, style::{Color, Modifier, Style}};
+use lenz_content::{display::field_text, theme::{Palette, blend}};
+use ratatui::{buffer::Buffer, layout::Rect, style::{Color, Modifier, Style}, widgets::{Block, BorderType, Clear, Widget}};
 use std::sync::OnceLock;
 use unicode_width::UnicodeWidthStr;
 
@@ -97,6 +97,85 @@ pub fn keys(buf: &mut Buffer, row: Rect, keys: &[(&str, &str)], p: &Palette) -> 
     }).collect()
 }
 
+/// The page behind a dialog, darker; a light page less so, which already contrasts with it.
+fn dim(buf: &mut Buffer, p: &Palette) {
+    let keep = if p.bg >> 8 & 255 > 127 { 78 } else { 55 };
+    let down = |c| match c { Color::Rgb(r, g, b) => { let d = |v: u8| (u16::from(v) * keep / 100) as u8; Color::Rgb(d(r), d(g), d(b)) } other => other };
+    for cell in &mut buf.content { cell.fg = down(cell.fg); cell.bg = down(cell.bg); }
+}
+
+/// An empty box over the page, for a menu or a dialog: a thin round border with `title` bold in it. The style of its text.
+pub fn popup(buf: &mut Buffer, rect: Rect, title: &str, p: &Palette) -> Style {
+    let base = ink(p.fg, p.status_bg);
+    let rect = rect.intersection(buf.area);
+    Clear.render(rect, buf);
+    Block::bordered().border_type(BorderType::Rounded).border_style(base.fg(color(blend(p.dim, p.status_bg, 60)))).style(base).render(rect, buf);
+    if !title.is_empty() && rect.width > 6 {
+        text(buf, rect.x + 2, rect.y, rect.right() - 1, &format!(" {} ", fit(title, rect.width - 6)), base.add_modifier(Modifier::BOLD));
+    }
+    base
+}
+
+/// [`popup`] over a dimmed page: a question or a form, which takes all input.
+pub fn dialog(buf: &mut Buffer, rect: Rect, title: &str, p: &Palette) -> Style { dim(buf, p); popup(buf, rect, title, p) }
+
+/// What a dialog's button does: something harmless, what the dialog is for, or something that cannot be undone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Button { Plain, Main, Danger }
+
+/// A dialog's buttons at the right end of `row`, each with its key after it; without the keys where they do not fit, and
+/// where the buttons do not either, the keys and what they do from the last, cut at the end.
+/// The cells of each, empty where the row is too short.
+pub fn buttons(buf: &mut Buffer, row: Rect, buttons: &[(&str, &str, Button)], p: &Palette) -> Vec<Rect> {
+    let width = |keys: bool| buttons.iter().map(|(label, key, _)| (label.width() + 3 + if keys { key.width() + 3 } else { 0 }) as u16).sum::<u16>().saturating_sub(1);
+    let keys = width(true) <= row.width;
+    if width(false) > row.width {
+        let mut x = row.x;
+        let mut cells: Vec<_> = buttons.iter().rev().map(|(label, key, _)| {
+            let from = x;
+            x = text(buf, x, row.y, row.right(), &format!("{key} {label}"), ink(p.fg, p.status_bg));
+            let cell = Rect::new(from, row.y, x - from, u16::from(x > from));
+            x = (x + 2).min(row.right());
+            cell
+        }).collect();
+        cells.reverse();
+        return cells;
+    }
+    let mut x = row.right().saturating_sub(width(keys)).max(row.x);
+    buttons.iter().map(|(label, key, kind)| {
+        let from = x;
+        let fill = match kind { Button::Plain => blend(p.fg, p.status_bg, 16), Button::Main => p.accent, Button::Danger => p.error };
+        let style = ink(p.readable_on(if *kind == Button::Plain { p.fg } else { p.bg }, fill), fill);
+        x = text(buf, x, row.y, row.right(), &format!(" {label} "), if *kind == Button::Plain { style } else { style.add_modifier(Modifier::BOLD) });
+        if keys { x = text(buf, x + 1, row.y, row.right(), key, ink(p.dim, p.status_bg)) + 1; }
+        x = x.min(row.right());
+        let cell = Rect::new(from, row.y, x.saturating_sub(from), u16::from(x > from));
+        x = (x + 1).min(row.right());
+        cell
+    }).collect()
+}
+
+/// A popup's key hints, from the left of `row`; what does not fit is left out from the end.
+pub fn hints(buf: &mut Buffer, row: Rect, hints: &[(&str, &str)], p: &Palette) {
+    let mut x = row.x;
+    for (key, does) in hints {
+        if x + (key.width() + 1 + does.width()) as u16 > row.right() { return; }
+        x = text(buf, x, row.y, row.right(), key, ink(p.fg, p.status_bg));
+        x = text(buf, x + 1, row.y, row.right(), does, ink(p.dim, p.status_bg)) + 3;
+    }
+}
+
+/// A popup's text field filling `row`: `icon` (or nothing) before it, `hint` in it while it is empty.
+pub fn field(frame: &mut ratatui::Frame, row: Rect, icon: &str, hint: &str, (input, cursor): (&str, crate::Cursor), p: &Palette) {
+    if row.width == 0 || row.height == 0 { return; }
+    let base = ink(p.fg, p.bg);
+    frame.buffer_mut().set_style(row, base);
+    let start = text(frame.buffer_mut(), row.x + 1, row.y, row.right(), icon, base.fg(color(p.dim))) + u16::from(!icon.is_empty());
+    let area = Rect { x: start, width: row.right().saturating_sub(start + 1), ..row };
+    crate::paint(frame, crate::Field { text: input, cursor, area, active: true }, base, base.bg(color(p.sel_bg)));
+    if input.is_empty() { text(frame.buffer_mut(), area.x + 1, area.y, area.right(), hint, base.fg(color(p.dim))); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +191,22 @@ mod tests {
         assert_eq!(shown(14).0.trim(), "F10 commands");
         assert_eq!(shown(14).1[2], Rect::new(1, 0, 12, 1));
         for w in 0..6 { assert_eq!(shown(w).0.trim(), ""); }
+    }
+
+    #[test]
+    fn popups_and_their_buttons_fit_any_size() {
+        for (w, h) in [(0, 0), (1, 1), (3, 2), (7, 3), (20, 5), (60, 9)] {
+            let mut b = Buffer::empty(Rect::new(0, 0, 60, 9));
+            let r = Rect::new(0, 0, w, h);
+            dialog(&mut b, r, "Delete 漢字 entries", &P);
+            let cells = buttons(&mut b, Rect::new(0, 0, w, h.min(1)), &[("Cancel", "Esc", Button::Plain), ("Delete", "Enter", Button::Danger)], &P);
+            assert!(cells.iter().all(|c| c.right() <= w), "{w}: {cells:?}");
+            hints(&mut b, r, &[("Enter", "run")], &P);
+        }
+        let mut b = Buffer::empty(Rect::new(0, 0, 40, 1));
+        let cells = buttons(&mut b, Rect::new(0, 0, 40, 1), &[("Cancel", "Esc", Button::Plain), ("Delete", "Enter", Button::Danger)], &P);
+        assert_eq!(row(&b).trim(), "Cancel  Esc   Delete  Enter");
+        assert_eq!(cells.iter().map(|c| c.width).collect::<Vec<_>>(), [13, 15]);
     }
 
     #[test]

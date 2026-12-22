@@ -150,7 +150,13 @@ pub(crate) fn status(app: &mut App, frame: &mut ratatui::Frame) {
     let said = crate::render::status_text(app);
     let quiet = said.is_empty();
     let said = if quiet && !app.pr_details_shown() && app.session.folders.summary().is_none() { app.session.view().change_kinds().join("  ") } else { said };
-    let room = bar.right().saturating_sub(from + 2);
+    app.palette_hint = message(frame.buffer_mut(), bar, from + 2, &said, quiet, hints, &p);
+}
+
+/// The status bar's text at `from` (`quiet`: dimmed, and the first thing to go) and the keys at its end. Where
+/// "F10 commands" is.
+pub(crate) fn message(buf: &mut Buffer, bar: Rect, from: u16, said: &str, quiet: bool, mut hints: Vec<(&str, &str)>, p: &Palette) -> Rect {
+    let room = bar.right().saturating_sub(from);
     // a message comes before the keys; one that is cut says where the rest is
     let menu = 14;
     let cut = !quiet && said.width() as u16 + menu > room;
@@ -158,27 +164,32 @@ pub(crate) fn status(app: &mut App, frame: &mut ratatui::Frame) {
     let limit = if cut { room.saturating_sub(if room >= 60 { 28 } else { 13 }) } else { room };
     let mut x = from;
     if !said.is_empty() && (!quiet || said.width() as u16 + menu <= room) {
-        x = text(frame.buffer_mut(), from + 2, bar.y, bar.right(), &fit(&said, limit), header(&p).fg(color(if quiet { p.dim } else { p.readable_on(p.accent, p.header_bg) })));
+        x = text(buf, from, bar.y, bar.right(), &fit(said, limit), header(p).fg(color(if quiet { p.dim } else { p.readable_on(p.accent, p.header_bg) })));
     }
-    let drawn = keys(frame.buffer_mut(), Rect::new(x + 1, bar.y, bar.right().saturating_sub(x + 1), 1), &hints, &p);
-    app.palette_hint = hints.iter().zip(drawn).find(|(k, _)| k.0 == "F10").map(|(_, cell)| cell).unwrap_or_default();
+    let drawn = keys(buf, Rect::new(x + 1, bar.y, bar.right().saturating_sub(x + 1), 1), &hints, p);
+    hints.iter().zip(drawn).find(|(k, _)| k.0 == "F10").map(|(_, cell)| cell).unwrap_or_default()
 }
 
 fn prompt(app: &App, frame: &mut ratatui::Frame, bar: Rect, from: u16, kind: Prompt) {
-    let p = &app.palette;
+    let label = match kind { Prompt::Search => format!("Find{}", crate::render::option_marks(app.session.find_options())), _ => "Go to line".into() };
+    let found = if kind == Prompt::Search { app.session.find().map_or_else(String::new, |f| f.counter()) } else { String::new() };
+    let hints: &[(&str, &str)] = if kind == Prompt::Search { &[("Enter", "done"), ("Esc", "clear")] } else { &[("Enter", "go"), ("Esc", "close")] };
+    typed(frame, bar, from, &label, (&app.input, app.field_inputs.cursor(kind as u64, 0).unwrap_or_default()), &found, hints, &app.palette);
+}
+
+/// A field typed in the status bar after `from`: its name, the text with its cursor, the two keys that end it, a count.
+#[allow(clippy::too_many_arguments)] // where, what, then the colours
+pub(crate) fn typed(frame: &mut ratatui::Frame, bar: Rect, from: u16, label: &str, (input, cursor): (&str, lenz::field_edit::Cursor), found: &str, hints: &[(&str, &str)], p: &Palette) {
     // a narrow bar is the field's alone
     let row = if bar.right().saturating_sub(from) >= 40 { Rect::new(from, bar.y, bar.right() - from, 1) } else { bar };
     let base = header(p);
     frame.render_widget(Clear, row);
     frame.buffer_mut().set_style(row, base);
-    let label = match kind { Prompt::Search => format!("Find{}", crate::render::option_marks(app.session.find_options())), _ => "Go to line".into() };
-    let x = text(frame.buffer_mut(), row.x + 1, row.y, row.right(), &label, base.fg(color(p.readable_on(p.accent, p.header_bg))).add_modifier(Modifier::BOLD)) + 1;
-    let found = if kind == Prompt::Search { app.session.find().map_or_else(String::new, |f| f.counter()) } else { String::new() };
+    let x = text(frame.buffer_mut(), row.x + 1, row.y, row.right(), label, base.fg(color(p.readable_on(p.accent, p.header_bg))).add_modifier(Modifier::BOLD)) + 1;
     let after = found.width() as u16 + 2;
-    let end = if row.right().saturating_sub(x) >= after + 12 { text(frame.buffer_mut(), row.right() - after + 1, row.y, row.right(), &found, base); row.right() - after } else { row.right() };
+    let end = if row.right().saturating_sub(x) >= after + 12 { text(frame.buffer_mut(), row.right() - after + 1, row.y, row.right(), found, base); row.right() - after } else { row.right() };
     // the keys take part of a wide row only
-    let hints: &[(&str, &str)] = if kind == Prompt::Search { &[("Enter", "done"), ("Esc", "clear")] } else { &[("Enter", "go"), ("Esc", "close")] };
     let end = if end.saturating_sub(x) >= 60 { keys(frame.buffer_mut(), Rect::new(end - 24, row.y, 24, 1), hints, p); end - 24 } else { end };
     let field = Rect::new(x, row.y, end.saturating_sub(x), 1);
-    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &app.input, cursor: app.field_inputs.cursor(kind as u64, 0).unwrap_or_default(), area: field, active: true }, style_with(p), base.bg(color(p.sel_bg)));
+    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: input, cursor, area: field, active: true }, style_with(p), base.bg(color(p.sel_bg)));
 }

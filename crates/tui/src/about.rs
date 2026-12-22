@@ -1,7 +1,6 @@
 //! A small cell fallback; Screens replaces it with pixel artwork in graphics terminals.
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
-use ratatui::{Frame, layout::Rect, style::{Color, Style}, widgets::Clear};
-use crate::chrome::{color, style_with};
+use ratatui::{Frame, layout::Rect, style::{Color, Style}};
 
 const LOGO: &[u8] = lenz::about::LOGO_TERMINAL;
 #[derive(Default)]
@@ -34,9 +33,7 @@ impl About {
         let w=area.width.saturating_sub(2).min(80);let h=area.height.saturating_sub(2).min(18);
         let rect=Rect::new(area.x+(area.width-w)/2,area.y+(area.height-h)/2,w,h);
         self.rect=rect;
-        let base=style_with(palette).bg(color(palette.status_bg));
-        frame.render_widget(Clear,rect);
-        frame.render_widget(crate::chrome::pane(format!(" {} ",lenz::about::TITLE),palette,true).style(base),rect);
+        let base=lenz_terminal_ui::frame::dialog(frame.buffer_mut(),rect,lenz::about::TITLE,palette);
         let logo=w>=78&&h>=16;
         let x=rect.x+2+if logo{26}else{0};let width=usize::from(rect.right().saturating_sub(x+2)).max(1);
         let mut lines=Vec::new();
@@ -53,8 +50,8 @@ impl About {
                 frame.buffer_mut()[(rect.x+2+x as u16,rect.y+1+y as u16)].set_symbol("▀").set_style(Style::default().fg(fg).bg(bg));
             }}
         }
-        self.close=Rect::new(rect.x+1,rect.bottom().saturating_sub(2),w.saturating_sub(2),1);
-        crate::visual::safe_text(frame.buffer_mut(),self.close," Close · Esc / Enter",base.fg(color(palette.accent)));
+        let row=Rect::new(rect.x+1,rect.bottom().saturating_sub(2),w.saturating_sub(2),1);
+        self.close=lenz_terminal_ui::frame::buttons(frame.buffer_mut(),row,&[("Close","Esc",lenz_terminal_ui::frame::Button::Main)],palette).first().copied().unwrap_or_default();
     }
 }
 fn blend(pixel:&[u8],background:u32)->Color {

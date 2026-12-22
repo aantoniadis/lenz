@@ -228,14 +228,14 @@ impl Search {
             );
             let text = self.prompt_text();
             let title = text.lines().next().unwrap_or("Find in Change Set").split(": ").next().unwrap_or("Find in Change Set");
-            frame.render_widget(Clear, popup);
-            frame.render_widget(
-                Paragraph::new(format!("\n{}{}",text.lines().nth(1).unwrap_or_default(),self.model.query_error().map_or(String::new(),|e|format!(" · {e}")))).style(crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg))).block(crate::chrome::pane(title,palette,true)),
-                popup,
-            );
-            let inner=Rect::new(popup.x+1,popup.y+1,popup.width.saturating_sub(2),popup.height.saturating_sub(2).min(1));
-            let base=crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg));
-            lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:self.model.query(),cursor:self.input_cursor,area:inner,active:true},base,base.bg(crate::chrome::color(palette.selected_bg)));
+            use lenz_terminal_ui::frame as parts;
+            let base = parts::dialog(frame.buffer_mut(), popup, title, palette);
+            let row = |at: u16| Rect::new(popup.x + 2, popup.y + at, popup.width.saturating_sub(4), u16::from(at + 1 < popup.height));
+            parts::field(frame, row(1), "", "", (self.model.query(), self.input_cursor), palette);
+            if row(2).height > 0 {
+                let keys = format!("{}{}", self.model.query_error().map_or(String::new(), |e| format!("{e} · ")), text.lines().nth(1).unwrap_or_default());
+                parts::text(frame.buffer_mut(), row(2).x + 1, row(2).y, row(2).right(), &keys, base.fg(crate::chrome::color(palette.dim)));
+            }
             return;
         }
         let panel = self.panel(area);
@@ -244,8 +244,8 @@ impl Search {
             Some(Ended::Done) => String::new(),
             Some(Ended::Capped) => format!(" · stopped at {} matches", lenz::find::MAX_HITS),
         };
-        let title = format!(
-            "Find in Change Set · {} matches{}{} · {}",
+        let about = format!(
+            "{} matches{}{} · {}",
             self.model.hits().len(),
             if self.model.changed_only() {
                 " · changed lines only"
@@ -264,7 +264,7 @@ impl Search {
             .map(|row| match row {
                 PanelRow::File(index, count) => Line::styled(
                     format!("▾ {} ({count})", safe(&self.set.comparisons[*index].path)),
-                    crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg)).fg(crate::chrome::color(palette.accent)),
+                    crate::chrome::style_with(palette).bg(crate::chrome::color(palette.sidebar_bg)).add_modifier(Modifier::BOLD),
                 ),
                 PanelRow::Hit(index) => {
                     let hit = &self.model.hits()[*index];
@@ -282,23 +282,25 @@ impl Search {
                         ),
                         if selected {
                             crate::chrome::style_with(palette)
-                                .bg(crate::chrome::color(palette.menu_selected(palette.status_bg)))
+                                .bg(crate::chrome::color(palette.selected_bg))
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg))
+                            crate::chrome::style_with(palette).bg(crate::chrome::color(palette.sidebar_bg))
                         },
                     )
                 }
             })
             .collect();
+        use lenz_terminal_ui::frame as parts;
+        let base = crate::chrome::style_with(palette).bg(crate::chrome::color(palette.sidebar_bg));
         frame.render_widget(Clear, panel);
-        frame.render_widget(
-            Paragraph::new(lines).style(crate::chrome::style_with(palette).bg(crate::chrome::color(palette.status_bg))).block(
-                crate::chrome::pane(title, palette, true)
-                    .title_bottom("F3/Shift-F3 results · Tab comparison · / edit · Esc closes"),
-            ),
-            panel,
-        );
+        frame.render_widget(Paragraph::new(lines).style(base), Rect::new(panel.x, panel.y + 1.min(panel.height), panel.width, panel.height.saturating_sub(1)));
+        parts::heading(frame.buffer_mut(), Rect { height: panel.height.min(1), ..panel }, "Find in Change Set", &about, self.focused, palette);
+        if panel.height > 1 {
+            let row = Rect::new(panel.x, panel.bottom() - 1, panel.width, 1);
+            frame.buffer_mut().set_style(row, base.bg(crate::chrome::color(palette.header_bg)));
+            parts::keys(frame.buffer_mut(), row, &[("Tab", "comparison"), ("/", "edit"), ("F3", "next"), ("Esc", "close")], palette);
+        }
         if let Some(notice) = self.model.notice() {
             frame.render_widget(
                 Paragraph::new(notice).style(crate::chrome::style_with(palette).fg(crate::chrome::color(palette.accent))),

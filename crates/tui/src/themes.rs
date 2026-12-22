@@ -1,11 +1,10 @@
 //! Terminal layout/input only. The shared service validates, selects and saves.
-use crate::chrome::{color, style_with};
+use crate::chrome::color;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use lenz::theme::{Palette, ThemeEntry, ThemeSelection, ThemeService};
 use ratatui::{
     Frame,
     layout::Rect,
-    widgets::Clear,
 };
 use unicode_width::UnicodeWidthStr;
 pub struct Chooser {
@@ -112,13 +111,9 @@ impl Chooser {
             h,
         );
         self.rect = rect;
-        frame.render_widget(Clear, rect);
-        let base = style_with(palette).bg(color(palette.status_bg));
-        frame.render_widget(
-            crate::chrome::pane(" Theme ",palette,true).style(base),
-            rect,
-        );
-        let cols = usize::from(w - 2);
+        // the page keeps its colours: it is the preview
+        let base = lenz_terminal_ui::frame::popup(frame.buffer_mut(), rect, "Theme", palette);
+        let cols = usize::from(w - 2).saturating_sub(2).max(1);
         let mut rows = Vec::new();
         for (label, index) in
             std::iter::once(("↑/↓ choose · Enter select · Esc close".to_owned(), None))
@@ -159,12 +154,13 @@ impl Chooser {
             let style = if *index == Some(self.selected) {
                 base.bg(color(palette.menu_selected(palette.status_bg)))
             } else if index.is_none() {
-                base.fg(color(palette.accent))
+                base.fg(color(palette.dim))
             } else {
                 base
             };
             frame.buffer_mut().set_style(r, style);
-            crate::visual::safe_text(frame.buffer_mut(), r, label, style);
+            crate::visual::safe_text(frame.buffer_mut(), Rect { x: r.x + 1, width: r.width - 1, ..r }, label, style);
+            if *index == Some(self.selected) { lenz_terminal_ui::frame::mark(frame.buffer_mut(), r.x, r.y, palette); }
             if let Some(i) = index {
                 self.hits.push((*i, r));
             }
