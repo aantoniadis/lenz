@@ -61,6 +61,7 @@ impl Session {
             }
             Transition::Root(root) => {
                 self.state.tree_marks.clear();
+                self.state.tree_range = None;
                 self.open_root(root);
                 for (buffer, _) in sources {
                     if !self.state.tabs.iter().any(|t| t.buffer == Some(buffer)) {

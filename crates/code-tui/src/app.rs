@@ -62,10 +62,10 @@ pub(crate) enum Prompt {
     /// New File / New Folder: the name to create in the explorer's folder (`dir`, project-relative).
     Create { kind: code_core::create::Kind, dir: String },
     /// Rename / Move: the new name or folder for explorer entry `from` (project-relative).
-    Relocate { kind: code_core::relocate::Kind, from: String },
+    Relocate { kind: code_core::relocate::Kind, from: code_core::relocate::Entries },
     PasteEntry(code_core::session::PasteEntry),
     /// Delete: confirm removing explorer entry `from` (project-relative), into the trash or permanently.
-    ConfirmDelete { removal: code_core::trash::Removal, from: String },
+    ConfirmDelete { removal: code_core::trash::Removal, from: code_core::relocate::Entries },
     /// Compare With: the other file or folder for this one.
     Compare(PathBuf),
     WorkspaceRoot,
@@ -984,6 +984,7 @@ impl App {
                 None => return self.dispatch(Command::Notice("No folder is open".into())),
             },
             InterfaceAction::PasteExplorerEntry => match self.session.paste_entry_request() {
+                Ok(request) if request.several() => return self.dispatch(Command::PasteExplorerEntry { request, name: String::new() }),
                 Ok(request) => Prompt::PasteEntry(request),
                 Err(why) => return self.dispatch(Command::Notice(why.into())),
             },
@@ -994,11 +995,11 @@ impl App {
                 }
                 return;
             }
-            InterfaceAction::Relocate(kind) => match self.session.relocate_target() {
+            InterfaceAction::Relocate(kind) => match Some(self.session.explorer_targets()).filter(|from| !from.is_empty()) {
                 Some(from) => Prompt::Relocate { kind, from },
                 None => return self.dispatch(Command::Notice("Highlight a file or folder in the explorer".into())),
             },
-            InterfaceAction::ConfirmDelete(removal) => match self.session.relocate_target() {
+            InterfaceAction::ConfirmDelete(removal) => match Some(self.session.explorer_targets()).filter(|from| !from.is_empty()) {
                 Some(from) => Prompt::ConfirmDelete { removal, from },
                 None => return self.dispatch(Command::Notice("Highlight a file or folder in the explorer".into())),
             },
@@ -2450,7 +2451,7 @@ impl App {
                 }
                 None => {
                     self.close_modal();
-                    self.dispatch(Command::DeleteEntry { removal, from: from.into() });
+                    self.dispatch(Command::DeleteEntry { removal, from });
                 }
             },
             Prompt::PasteEntry(request) => match self.session.paste_entry_refusal(&request, input.trim()) {
@@ -2463,7 +2464,7 @@ impl App {
                 }
                 None => {
                     self.close_modal();
-                    self.dispatch(Command::RelocateEntry { kind, from: from.into(), input });
+                    self.dispatch(Command::RelocateEntry { kind, from, input });
                 }
             },
             Prompt::Create { kind, dir } => {
@@ -3148,7 +3149,7 @@ impl App {
         }
         match self.focus {
             Focus::Tree => {
-                // Space marks the entry for Compare Selected (Ctrl+D); Esc forgets the marks.
+                // Space selects the entry with the others, or takes it out; Shift+arrows select a range; Esc ends it.
                 if key.code == KeyCode::Char(' ') {
                     let path = self.session.state().tree_rows().nth(self.tree_at).map(|r| r.path.clone());
                     if let Some(path) = path {
@@ -3156,7 +3157,7 @@ impl App {
                     }
                 // j/k step too (plain letters go to speed search; held with Alt they reach here)
                 } else if let Some(key) = lenz_terminal_ui::tree::key(match key.code { KeyCode::Char('j') => KeyCode::Down, KeyCode::Char('k') => KeyCode::Up, code => code }) {
-                    self.tree_key(key);
+                    self.tree_key(key, shift);
                 }
             }
             Focus::Results => {
@@ -3275,7 +3276,7 @@ impl App {
     }
     /// A tree key: moves, folds and opens as the shared tree has them, an archive's virtual rows climbing to their
     /// listing.
-    fn tree_key(&mut self, key: lenz_content::tree::Key) {
+    fn tree_key(&mut self, key: lenz_content::tree::Key, extend: bool) {
         use lenz_content::tree::{Action, Key};
         let state = self.session.state();
         let row = state.tree_rows().nth(self.tree_at).cloned();
@@ -3287,6 +3288,7 @@ impl App {
         let page = self.layout.tree.height.max(1) as usize;
         let path = |state: &code_core::session::State, i: usize| state.tree_rows().nth(i).map(|r| r.path.clone());
         match lenz_content::tree::action(state.tree_rows(), self.tree_at, key, page) {
+            Action::Select(i) if extend => self.tree_extend(i),
             Action::Select(i) => self.tree_at = i,
             Action::Toggle(i) => if let Some(path) = path(state, i) { self.dispatch(Command::ToggleDir(path.to_string())) },
             // a file or a closed folder: its enclosing folder closes and takes the selection
@@ -3299,6 +3301,13 @@ impl App {
             Action::Nothing if key == Key::Right && row.as_ref().is_some_and(|row| row.dir.is_none()) => self.tree_open(row, virtual_row),
             Action::Nothing => {}
         }
+    }
+    /// Selects the rows from the highlighted one (or where the last range began) to row `to`, which takes the highlight.
+    fn tree_extend(&mut self, to: usize) {
+        let path = |i: usize| self.session.state().tree_rows().nth(i).map(|r| r.path.clone());
+        let (selected, Some(end)) = (path(self.tree_at), path(to)) else { return };
+        self.dispatch(Command::MarkTreeRange { selected, to: end });
+        self.tree_at = to;
     }
     fn tree_open(&mut self, row: Option<code_core::project::TreeRow>, virtual_row: bool) {
         let Some(row) = row else { return };
@@ -4035,7 +4044,9 @@ impl App {
                 {
                     let path = self.session.state().tree_rows().nth(row).map(|r| r.path.clone());
                     self.focus = Focus::Tree;
-                    // Ctrl+click marks it for Compare Selected (with the highlighted entry); a plain click forgets.
+                    // Shift+click (where the terminal passes it on) selects the rows up to it, Ctrl+click this one with
+                    // the others; a plain click ends the selection.
+                    if event.modifiers.contains(KeyModifiers::SHIFT) { return self.tree_extend(row); }
                     if event.modifiers.contains(KeyModifiers::CONTROL) && let Some(path) = path {
                         let selected = self.session.state().tree_rows().nth(self.tree_at).map(|r| r.path.clone());
                         self.dispatch(Command::MarkTreeRow { path, selected });
@@ -4052,7 +4063,7 @@ impl App {
                     let now = Instant::now();
                     let double = tree_click.is_some_and(|(when, prior)| path.as_ref() == Some(&prior) && now.duration_since(when) < Duration::from_millis(400));
                     if entry.dir.is_none() || x == arrow || double {
-                        self.tree_key(lenz_content::tree::Key::Enter);
+                        self.tree_key(lenz_content::tree::Key::Enter, false);
                         // As in the desktop, a clicked file opens and the explorer keeps the keys (Enter moves them).
                         self.focus = Focus::Tree;
                     } else if let Some(path) = path { self.tree_click = Some((now, path)); }
@@ -4408,7 +4419,10 @@ impl App {
         if self.session.state().shows_explorer() && self.layout.tree.contains((x, y).into()) {
             let row = self.tree_top + y.saturating_sub(self.layout.tree.y) as usize;
             self.focus = Focus::Tree;
-            if row < self.session.state().tree_rows().count() {
+            let path = self.session.state().tree_rows().nth(row).map(|r| r.path.clone());
+            if let Some(path) = path {
+                // The menu is for the selection when it opens on one of its rows, else for this row alone.
+                if !self.session.state().tree_marks().contains(&path) { self.dispatch(Command::ClearTreeMarks); }
                 self.tree_at = row;
             }
             self.remember_explorer();

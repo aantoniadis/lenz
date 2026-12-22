@@ -7,13 +7,23 @@ pub enum PathKind { Name, Full, Relative }
 
 /// Captures the project and destination while its name prompt is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PasteEntry { source: PathBuf, root: PathBuf, dir: String }
+pub struct PasteEntry { sources: Vec<PathBuf>, root: PathBuf, dir: String }
 impl PasteEntry {
-    pub fn source(&self) -> &Path { &self.source }
+    /// The copied entry; the first of several.
+    pub fn source(&self) -> &Path { self.sources.first().map_or(Path::new(""), PathBuf::as_path) }
+    /// Several entries keep their names: there is none to ask for.
+    pub fn several(&self) -> bool { self.sources.len() > 1 }
+    /// Each source and its name in the destination: `name` for one entry, its own name for each of several.
+    fn copies(&self, name: &str) -> Vec<(PathBuf, String)> {
+        if !self.several() { return self.sources.iter().map(|source| (source.clone(), name.to_string())).collect(); }
+        self.sources.iter().map(|source| (source.clone(), leaf(source))).collect()
+    }
     pub fn folder(&self) -> &str { &self.dir }
 }
 
-pub(super) struct CopyWork { id: u64, request: PasteEntry, name: String, cancel: Arc<AtomicBool> }
+fn leaf(path: &Path) -> String { path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+
+pub(super) struct CopyWork { id: u64, request: PasteEntry, names: Vec<String>, cancel: Arc<AtomicBool> }
 /// Identifies the latest clipboard request across this process's windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardTicket(u64);
@@ -86,21 +96,34 @@ impl Session {
         Some(if selected.is_empty() { project.root().to_owned() } else { project.root().join(selected) })
     }
 
+    /// What the explorer's path commands name: its selected entries, else the highlighted row or the root.
+    pub(super) fn explorer_paths(&self) -> Vec<PathBuf> {
+        match self.state.project.as_ref().filter(|_| !self.state.tree_marks.is_empty()) {
+            Some(project) => self.explorer_targets().iter().map(|path| project.root().join(path)).collect(),
+            None => self.explorer_path().into_iter().collect(),
+        }
+    }
+
     pub(super) fn copy_explorer_path(&mut self, kind: PathKind) -> Effect {
-        let Some(path) = self.explorer_path() else { return Effect::default() };
-        let text = match kind {
+        let paths = self.explorer_paths();
+        let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| !paths.is_empty()) else { return Effect::default() };
+        let text: Vec<String> = paths.iter().map(|path| match kind {
             PathKind::Name => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
             PathKind::Full => path.display().to_string(),
-            PathKind::Relative => self.state.explorer.selected.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| ".".into()),
-        };
-        Effect { repaint: true, copy: Some(text), ..Effect::default() }
+            PathKind::Relative => path.strip_prefix(root).ok().map(|p| p.display().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| ".".into()),
+        }).collect();
+        Effect { repaint: true, copy: Some(text.join("\n")), ..Effect::default() }
     }
 
     pub(super) fn copy_explorer_entry(&mut self) -> Effect {
         if self.disabled(CommandId::CopyExplorerEntry).is_some() { return Effect::default(); }
-        let Some(path) = self.explorer_path() else { return Effect::default() };
-        self.explorer_clipboard = Some(path.clone());
-        self.state.messages.push("File copied for tree Paste. Copies use saved disk contents; unsaved drafts stay in their tabs.".into());
+        let paths = self.explorer_paths();
+        if paths.is_empty() { return Effect::default(); }
+        self.explorer_clipboard = paths.clone();
+        self.state.messages.push(match paths.len() {
+            1 => "File copied for tree Paste. Copies use saved disk contents; unsaved drafts stay in their tabs.".into(),
+            n => format!("{n} entries copied for tree Paste. Copies use saved disk contents; unsaved drafts stay in their tabs."),
+        });
         #[cfg(any(test, feature = "test-support"))]
         if self.skip_desktop_file_clipboard { return Effect { repaint: true, ..Effect::default() }; }
         if !self.jobs.has_workers() {
@@ -118,7 +141,7 @@ impl Session {
         let lease = ClipboardLease::new(&self.file_clipboard.jobs);
         self.jobs.submit(Priority::Visible, move || {
             let result = match service.wait(ticket, Some(&cancel)) {
-                Some(_guard) => lenz_content::file_clipboard::copy_file(&path, &cancel),
+                Some(_guard) => lenz_content::file_clipboard::copy_files(&paths, &cancel),
                 None => Err("Obsolete clipboard request".into()),
             };
             drop(lease);
@@ -190,23 +213,30 @@ impl Session {
     pub fn paste_entry_request(&self) -> Result<PasteEntry, &'static str> {
         if let Some(why) = self.disabled(CommandId::PasteExplorerEntry) { return Err(why); }
         let project = self.state.project.as_ref().ok_or("No folder is open")?;
-        Ok(PasteEntry { source: self.explorer_clipboard.clone().ok_or("Copy a file or folder first")?, root: project.root().to_owned(), dir: self.create_target().ok_or("No destination folder is selected")? })
+        if self.explorer_clipboard.is_empty() { return Err("Copy a file or folder first"); }
+        Ok(PasteEntry { sources: self.explorer_clipboard.clone(), root: project.root().to_owned(), dir: self.create_target().ok_or("No destination folder is selected")? })
     }
 
     /// Keep the original leaf name; the prompt allows another name when copying beside the original.
     pub fn paste_entry_start(&self, request: &PasteEntry) -> String {
-        request.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        leaf(request.source())
     }
 
     pub fn paste_entry_refusal(&self, request: &PasteEntry, name: &str) -> Option<String> {
         if self.explorer_copy.is_some() { return Some("A file copy is running; wait or cancel it first".into()); }
         if !self.jobs.has_workers() { return Some("A background worker is unavailable; retry after reopening Lenz".into()); }
         if self.state.project.as_ref().is_none_or(|p| p.root() != request.root) { return Some("The destination project changed; reopen Paste".into()); }
+        let copies = request.copies(name);
+        if let Some(name) = crate::relocate::shared_name(copies.iter().map(|(_, name)| name.as_str())) { return Some(format!("Two of them are named {name}")); }
+        copies.iter().find_map(|(source, name)| self.paste_one_refusal(request, source, name))
+    }
+
+    fn paste_one_refusal(&self, request: &PasteEntry, source: &Path, name: &str) -> Option<String> {
         if let Some(why) = self.create_refusal(&request.dir, name) { return Some(why); }
-        if let Some(why) = self.relocate_blocked(&request.source) { return Some(why); }
+        if let Some(why) = self.relocate_blocked(source) { return Some(why); }
         let target = request.root.join(&request.dir).join(name);
-        if target.starts_with(&request.source) { return Some("A folder cannot be copied into itself".into()); }
-        match std::fs::symlink_metadata(&request.source) {
+        if target.starts_with(source) { return Some("A folder cannot be copied into itself".into()); }
+        match std::fs::symlink_metadata(source) {
             Ok(m) if m.is_file() || m.is_dir() => None,
             Ok(_) => Some("Copy supports regular files and folders; symbolic links and special files are refused".into()),
             Err(e) => Some(format!("Cannot read the copied entry: {e}")),
@@ -221,13 +251,20 @@ impl Session {
         self.save_seq += 1;
         let id = self.save_seq;
         let cancel = Arc::new(AtomicBool::new(false));
-        let target = request.root.join(&request.dir).join(&name);
-        let (source, tx, stopped) = (request.source.clone(), self.tx.clone(), cancel.clone());
-        self.explorer_copy = Some(CopyWork { id, request, name, cancel });
+        let copies = request.copies(&name);
+        let folder = request.root.join(&request.dir);
+        let target = match copies.as_slice() { [(_, name)] => folder.join(name), _ => folder.clone() };
+        let (tx, stopped) = (self.tx.clone(), cancel.clone());
+        self.explorer_copy = Some(CopyWork { id, request, names: copies.iter().map(|(_, name)| name.clone()).collect(), cancel });
         self.state.messages.push(format!("Copying saved contents to {}… Cancel File Copy stops it before publication.", target.display()));
         self.jobs.submit(Priority::Background, move || {
-            let result = crate::explorer_copy::copy(&source, &target, &stopped);
-            let _ = tx.send_blocking(Completion::ExplorerCopied { request: id, result });
+            let mut copied = 0;
+            let result = copies.iter().try_for_each(|(source, name)| {
+                crate::explorer_copy::copy(source, &folder.join(name), &stopped)?;
+                copied += 1;
+                Ok(())
+            });
+            let _ = tx.send_blocking(Completion::ExplorerCopied { request: id, copied, result });
         });
         effect
     }
@@ -237,25 +274,27 @@ impl Session {
         Effect { repaint: self.explorer_copy.is_some(), ..Effect::default() }
     }
 
-    pub(super) fn explorer_copied(&mut self, request: u64, result: Result<(), String>) -> Effect {
+    pub(super) fn explorer_copied(&mut self, request: u64, copied: usize, result: Result<(), String>) -> Effect {
         if self.explorer_copy.as_ref().is_none_or(|w| w.id != request) { return Effect::default(); }
         let Some(work) = self.explorer_copy.take() else { return Effect::default() };
-        let target = work.request.root.join(&work.request.dir).join(&work.name);
-        match result {
-            Ok(()) => {
-                if self.state.project.as_ref().is_some_and(|p| p.root() == work.request.root) {
-                    let rel: Arc<str> = crate::create::relative(&work.request.dir, &work.name).into();
-                    if let Some(project) = &mut self.state.project {
-                        if target.is_dir() { project.add_folder(rel.clone()); } else { project.add_file(rel.clone()); }
-                    }
-                    self.state.tree_revision += 1;
-                    self.show_created(rel);
-                    self.rescan();
+        let folder = work.request.root.join(&work.request.dir);
+        if copied > 0 && self.state.project.as_ref().is_some_and(|p| p.root() == work.request.root) {
+            for name in work.names.iter().take(copied) {
+                let rel: Arc<str> = crate::create::relative(&work.request.dir, name).into();
+                if let Some(project) = &mut self.state.project {
+                    if folder.join(name).is_dir() { project.add_folder(rel.clone()); } else { project.add_file(rel.clone()); }
                 }
-                self.state.messages.push(format!("Copied saved contents to {}", target.display()));
+                self.show_created(rel);
             }
-            Err(why) => self.state.messages.push(format!("Paste: {why}")),
+            self.state.tree_revision += 1;
+            self.rescan();
         }
+        self.state.messages.push(match (result, work.names.as_slice()) {
+            (Ok(()), [name]) => format!("Copied saved contents to {}", folder.join(name).display()),
+            (Ok(()), names) => format!("Copied {} entries to {}", names.len(), folder.display()),
+            (Err(why), [_]) => format!("Paste: {why}"),
+            (Err(why), names) => format!("Paste: {why}. {copied} of {} entries were copied.", names.len()),
+        });
         Effect { repaint: true, ..Effect::default() }
     }
 }

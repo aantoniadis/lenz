@@ -4270,6 +4270,19 @@ fn space_or_ctrl_click_marks_two_entries_and_ctrl_d_compares_them() {
     assert_eq!(a.session.state().tree_marks(), ["a.txt".into(), "b.txt".into()] as [std::sync::Arc<str>; 2]);
     click(&mut a, ra, KeyModifiers::NONE);
     assert!(a.session.state().tree_marks().is_empty(), "a plain click forgets them");
+    // A range by Shift+click or Shift+arrows; Delete asks about all of it, and Esc keeps the files.
+    let marks = |a: &App| a.session.state().tree_marks().iter().map(ToString::to_string).collect::<Vec<_>>();
+    click(&mut a, rb, KeyModifiers::SHIFT);
+    assert_eq!(marks(&a), ["a.txt", "b.txt"]);
+    key(&mut a, KeyCode::Up, KeyModifiers::SHIFT);
+    assert_eq!(marks(&a), ["a.txt"]);
+    key(&mut a, KeyCode::Down, KeyModifiers::SHIFT);
+    assert_eq!(marks(&a), ["a.txt", "b.txt"]);
+    key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::ConfirmDelete { from, .. }) if **from == ["a.txt".to_string(), "b.txt".into()]));
+    assert!(draw_screen(&mut a, 100, 20).contains("2 entries: a.txt, b.txt"));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(dir.path().join("a.txt").exists() && dir.path().join("b.txt").exists());
     draw(&mut a, 20, 6);
 }
 

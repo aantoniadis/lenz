@@ -503,7 +503,11 @@ fn a_huge_selection_sends_its_lines_only() {
 
 #[test]
 fn ask_claude_points_at_the_lines() {
-    let mut f = shop();
+    let mut f = fixture();
+    let root = f.root("shop");
+    std::fs::write(root.join("basket.py"), "x = 1\n").unwrap();
+    f.s.dispatch(Command::OpenRoot(root));
+    settle(&mut f.s, scanned);
     let file = f.opens("cart.py", "def total(cart):\n    a = 1\n    b = 2\n    return a + b\n\nend = 0\n");
     assert_eq!(f.s.disabled(CommandId::AskClaudeAboutThis), Some("No agent is connected: choose Start Claude Code or Start pi"));
     let mut claude = f.claude(7);
@@ -526,6 +530,10 @@ fn ask_claude_points_at_the_lines() {
         f.s.dispatch(Command::AskClaude { entry: true });
         assert_eq!(mentioned(claude.told(SOON)), (path, None));
     }
+    // Every selected entry, one after the other.
+    for path in ["cart.py", "basket.py"] { f.s.dispatch(Command::MarkTreeRow { path: path.into(), selected: None }); }
+    f.s.dispatch(Command::AskClaude { entry: true });
+    for path in ["cart.py", "basket.py"] { assert_eq!(mentioned(claude.told(SOON)), (f.root("shop").join(path), None)); }
 }
 
 #[test]

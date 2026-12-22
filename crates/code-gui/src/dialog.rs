@@ -53,7 +53,7 @@ impl ReaderView {
         let pad = (if compact { 4.0_f32 } else { 16.0 }).min(w / 4.0);
         let cols = self.pop_columns(w - 2.0 * pad).max(1);
         let lines: Vec<_> = error.into_iter().map(|s| (s, true)).chain([(text.description.as_str(), false)])
-            .flat_map(|(s, error)| s.split('\n').flat_map(move |s| wrap(s, cols).into_iter().map(move |s| (s, error))))
+            .flat_map(|(s, error)| s.split('\n').flat_map(move |s| wrap(s, cols).into_iter().map(move |s| (s.trim_start().to_string(), error))))
             .collect();
         let lh = pop_h();
         let field_h = if text.field.is_some() { if compact { lh + 4.0 } else { 2.0 * lh + 16.0 } } else { 0.0 };

@@ -105,7 +105,7 @@ fn explorer_rename_and_move_use_the_row_menu_and_survive_tiny_terminals() {
     let at = app.choices().iter().position(|c| c.label == "Rename in Explorer…").unwrap();
     for _ in 0..at { key(&mut app, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(matches!(app.modal.as_ref().map(|m| &m.kind), Some(Prompt::Relocate { kind: code_core::relocate::Kind::Rename, from }) if from == "src/a.txt"));
+    assert!(matches!(app.modal.as_ref().map(|m| &m.kind), Some(Prompt::Relocate { kind: code_core::relocate::Kind::Rename, from }) if **from == ["src/a.txt".to_string()]));
     assert_eq!(app.modal.as_ref().unwrap().input, "a.txt");
     for (w, h) in [(1, 1), (12, 4), (100, 20)] {
         draw(&mut app, w, h);
@@ -208,7 +208,7 @@ fn explorer_delete_key_confirms_selected_entry_and_cancel_preserves_bytes() {
         a.focus = Focus::Tree;
         key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
         assert!(matches!(&a.modal.as_ref().unwrap().kind,
-            Prompt::ConfirmDelete { removal: code_core::trash::Removal::Trash, from } if from == path));
+            Prompt::ConfirmDelete { removal: code_core::trash::Removal::Trash, from } if **from == [path.to_string()]));
         key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
         key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
         assert!(a.modal.is_none());

@@ -31,7 +31,7 @@ With AI Features on, an agent that is connected to Lenz hears, without another q
 
 - the lines you select;
 - the places you send it with **Ask Agent About This** (the selection or the caret's line) and **Ask Agent About This File
-  or Folder** (the explorer);
+  or Folder** (the explorer; every selected entry, when several are);
 - the errors Lenz finds in a file;
 - the names of files with unsaved edits.
 

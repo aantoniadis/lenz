@@ -170,3 +170,55 @@ fn deleting_a_real_entry_checks_saves_and_undecided_recovery_through_aliases() {
     s.state.undecided_recovery = vec![alias];
     assert!(s.delete_refusal(Removal::Permanent, "real.txt").unwrap().contains("recovered draft"));
 }
+
+/// Several selected entries: one command acts on all of them, and one restore brings a group back.
+#[test]
+fn selected_entries_are_moved_deleted_and_restored_together() {
+    use crate::relocate::Kind;
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, root) = project(d.path(), &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n"), ("dir/in.txt", "i\n"), ("dir/b.txt", "other b\n"), ("to/keep.txt", "k\n")], "a.txt");
+    let row = |s: &Session, name: &str| s.state().tree_rows().find(|r| &*r.path == name).unwrap().path.clone();
+    let range = |s: &mut Session, from: &str, to: &str| { let (from, to) = (row(s, from), row(s, to)); s.dispatch(Command::MarkTreeRange { selected: Some(from), to }); };
+    let marks = |s: &Session| s.state().tree_marks().iter().map(ToString::to_string).collect::<Vec<_>>();
+    // A range keeps its start while its end moves, past the start too.
+    range(&mut s, "b.txt", "c.txt");
+    assert_eq!(marks(&s), ["b.txt", "c.txt"]);
+    range(&mut s, "c.txt", "a.txt");
+    assert_eq!(marks(&s), ["a.txt", "b.txt"]);
+    assert_eq!(s.disabled(CommandId::RenameExplorerEntry), Some("Rename one file or folder at a time"));
+    assert_eq!(s.disabled(CommandId::MoveExplorerEntry), None);
+    let text = |s: &mut Session, id: CommandId| { let crate::actions::CatalogAction::Command(c) = s.action(id) else { panic!("{id:?}") }; s.dispatch(c).copy.unwrap() };
+    assert_eq!(text(&mut s, CommandId::CopyExplorerRelativePath), "a.txt\nb.txt");
+
+    // All are checked first: what one refuses moves none.
+    let targets = s.explorer_targets();
+    std::fs::write(root.join("to/b.txt"), "taken\n").unwrap();
+    assert_eq!(s.relocate_refusal(Kind::Move, &targets, "to").as_deref(), Some("to/b.txt already exists"));
+    s.dispatch(Command::RelocateEntry { kind: Kind::Move, from: targets.clone(), input: "to".into() });
+    assert!(root.join("a.txt").exists() && marks(&s).len() == 2, "nothing moved, still selected");
+    std::fs::remove_file(root.join("to/b.txt")).unwrap();
+    let same = crate::relocate::Entries::from(vec!["b.txt".to_string(), "dir/b.txt".into()]);
+    assert_eq!(s.relocate_refusal(Kind::Move, &same, "to").as_deref(), Some("Two of them are named b.txt"));
+    s.dispatch(Command::RelocateEntry { kind: Kind::Move, from: targets, input: "to".into() });
+    assert_eq!((std::fs::read(root.join("to/a.txt")).unwrap(), std::fs::read(root.join("to/b.txt")).unwrap()), (b"a\n".to_vec(), b"b\n".to_vec()));
+    assert!(s.state().tree_marks().is_empty() && s.state().active().unwrap().source() == root.join("to/a.txt"), "the open file follows");
+    assert!(s.state().notices().iter().any(|m| m == "Moved 2 of 2 entries to to. References in other files were not changed."), "{:?}", s.state().notices());
+
+    // What is inside a selected folder goes with it; one with a draft keeps all of them.
+    for path in ["dir", "dir/in.txt", "c.txt", "to/a.txt"] { s.dispatch(Command::MarkTreeRow { path: path.into(), selected: None }); }
+    let targets = s.explorer_targets();
+    assert_eq!(targets.to_string(), "3 entries: dir, c.txt, to/a.txt");
+    let prompt = s.delete_prompt(Removal::Trash, &targets);
+    assert!(prompt.starts_with("Delete 3 entries: dir, c.txt, to/a.txt, with everything in the folders? They move to the trash") && prompt.ends_with("One open tab closes."), "{prompt}");
+    let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: 0..0, text: "x".into() }], kind: crate::text::EditKind::Paste });
+    s.dispatch(Command::DeleteEntry { removal: Removal::Trash, from: targets.clone() });
+    assert!(root.join("dir").exists() && root.join("c.txt").exists(), "nothing was deleted");
+    s.dispatch(Command::Undo { tab });
+    s.dispatch(Command::DeleteEntry { removal: Removal::Trash, from: targets });
+    assert!(!root.join("dir").exists() && !root.join("c.txt").exists() && !root.join("to/a.txt").exists() && root.join("to/b.txt").exists());
+    assert!(s.state().tree_marks().is_empty());
+    s.dispatch(Command::RestoreDeleted);
+    assert_eq!((std::fs::read(root.join("dir/in.txt")).unwrap(), std::fs::read(root.join("c.txt")).unwrap(), std::fs::read(root.join("to/a.txt")).unwrap()), (b"i\n".to_vec(), b"c\n".to_vec(), b"a\n".to_vec()));
+    assert_eq!(s.disabled(CommandId::RestoreDeleted), Some("Nothing was moved to the trash in this session"));
+}

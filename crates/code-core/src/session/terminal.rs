@@ -187,6 +187,10 @@ impl Session {
     }
 
     pub fn terminal_path_command(&self, path: Option<&str>) -> Result<Command, String> {
+        // One of the explorer's selected rows stands for all of them.
+        if path.is_some_and(|path| self.state.tree_marks.len() > 1 && self.state.tree_marks.iter().any(|m| **m == *path)) {
+            return Ok(Command::Terminal(T::Paths(self.explorer_paths())));
+        }
         let path = match path {
             Some(path) => self
                 .state

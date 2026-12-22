@@ -76,8 +76,9 @@ in the focused explorer and Ctrl-Shift-Up/Down in the focused results resize the
 Explorer, Make Results Taller / Shorter, Make Terminal Taller / Shorter and Enlarge Left / Top Pane / Right / Bottom Pane (where the terminal reports
 Ctrl-Shift with arrows). Collapse
 and expand to refresh a listing. Type to search visible file/folder names: Up/Down cycle highlighted matches,
-Backspace edits, Enter activates and clears the query, Escape restores the earlier selection. Space still marks
-a file when no query is active. Server-retrieved sources list visited files only. See the
+Backspace edits, Enter activates and clears the query, Escape restores the earlier selection. Space still selects
+a file with the others when no query is active, and Shift with the arrows, Home or End selects a range. Shift+click does
+too, unless the terminal keeps it for its own text selection. Server-retrieved sources list visited files only. See the
 [Lenz Code guide](README.md) for listing limits and server-session behavior.
 
 Explorer rows and tabs show the file's Git status against HEAD as a letter: **M** modified (staged or not),

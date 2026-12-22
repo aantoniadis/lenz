@@ -29,6 +29,33 @@ impl Kind {
     }
 }
 
+/// The entries of the project (project-relative) one explorer command acts on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entries(Vec<String>);
+impl std::ops::Deref for Entries {
+    type Target = [String];
+    fn deref(&self) -> &[String] { &self.0 }
+}
+impl From<Vec<String>> for Entries { fn from(all: Vec<String>) -> Self { Self(all) } }
+impl From<&str> for Entries { fn from(one: &str) -> Self { Self(vec![one.into()]) } }
+impl From<&Entries> for Entries { fn from(all: &Entries) -> Self { all.clone() } }
+impl std::fmt::Display for Entries {
+    /// One entry's path; of several their count and the first names.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const SHOWN: usize = 5;
+        if let [one] = self.0.as_slice() { return f.write_str(one); }
+        write!(f, "{} entries: {}", self.len(), self.iter().take(SHOWN).map(String::as_str).collect::<Vec<_>>().join(", "))?;
+        if self.len() > SHOWN { write!(f, " and {} more", self.len() - SHOWN)?; }
+        Ok(())
+    }
+}
+
+/// A name two of `paths` share: they cannot be in one folder.
+pub fn shared_name<'a>(paths: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut names = std::collections::HashSet::new();
+    paths.map(|path| split(path).1).find(|name| !names.insert(*name))
+}
+
 /// The entry's folder (`""` at the root) and its name.
 pub fn split(rel: &str) -> (&str, &str) { rel.rsplit_once('/').unwrap_or(("", rel)) }
 
@@ -95,6 +122,14 @@ mod tests {
         assert!(destination(Kind::Rename, "", "b").is_err());
         // A sibling whose name only starts like the folder is not inside it.
         assert_eq!(destination(Kind::Move, "src", "src2"), Ok("src2/src".into()));
+    }
+
+    #[test]
+    fn several_entries_are_counted_and_named() {
+        let all = |n: usize| Entries::from((0..n).map(|i| format!("{i}.rs")).collect::<Vec<_>>());
+        assert_eq!((Entries::from("src/a.rs").to_string(), all(2).to_string()), ("src/a.rs".into(), "2 entries: 0.rs, 1.rs".into()));
+        assert_eq!(all(7).to_string(), "7 entries: 0.rs, 1.rs, 2.rs, 3.rs, 4.rs and 2 more");
+        assert_eq!((shared_name(["a/x", "b/y"].into_iter()), shared_name(["a/x", "b/x"].into_iter())), (None, Some("x")));
     }
 
     #[test]

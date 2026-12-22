@@ -124,7 +124,7 @@ fn explorer_copy_cancellation_prevents_publication_and_obsolete_completions_cann
     assert!(s.disabled(CommandId::PasteExplorerEntry).is_some());
     assert_eq!(s.disabled(CommandId::CancelExplorerCopy), None);
     let reveal = s.state().tree_reveal().map(|(p, ticket)| (p.to_string(), ticket));
-    s.dispatch(Completion::ExplorerCopied { request: id + 1, result: Ok(()) });
+    s.dispatch(Completion::ExplorerCopied { request: id + 1, copied: 1, result: Ok(()) });
     assert!(s.explorer_copy.is_some(), "an unrelated completion cannot finish this copy");
     assert_eq!(s.state().tree_reveal().map(|(p, ticket)| (p.to_string(), ticket)), reveal);
     copied(&mut s, CommandId::CancelExplorerCopy);
@@ -132,7 +132,7 @@ fn explorer_copy_cancellation_prevents_publication_and_obsolete_completions_cann
     settle(&mut s, |s| s.explorer_copy.is_none());
     assert!(!root.join("src/cancelled.rs").exists());
     assert!(s.state().notices().iter().any(|n| n.contains("cancelled")));
-    s.dispatch(Completion::ExplorerCopied { request: id, result: Ok(()) });
+    s.dispatch(Completion::ExplorerCopied { request: id, copied: 1, result: Ok(()) });
     assert!(!s.state().project().unwrap().has_file("src/cancelled.rs"));
     assert!(s.disabled(CommandId::CancelExplorerCopy).is_some());
     assert_eq!(std::fs::read(root.join("src/a.rs")).unwrap(), b"fn a() {}\n");
@@ -300,7 +300,7 @@ fn missing_workers_keep_internal_tree_copy_ready_and_refuse_desktop_publication_
     let prior = service.begin(None);
     assert!(copied(&mut s, CommandId::CopyExplorerEntry).copy.is_none());
     assert!(service.current(prior), "the refused desktop operation does not reserve a publication ticket");
-    assert_eq!(s.explorer_clipboard.as_deref(), Some(root.join("src/a.rs").as_path()));
+    assert_eq!(s.explorer_clipboard, [root.join("src/a.rs")]);
     assert!(s.state().notices().iter().any(|n| n.contains("Desktop file clipboard needs a background worker")));
     let request = s.paste_entry_request().unwrap();
     assert_eq!(request.source(), root.join("src/a.rs"));
@@ -435,4 +435,26 @@ fn explorer_search_cached_inventory_costs() {
     let after = memory_mib().unwrap();
     eprintln!("EXPLORER_PERF {}", serde_json::json!({"seconds":started.elapsed().as_secs_f64(),"cycles":cycles,"timings_ms":samples,"rss_before_mib":before,"rss_after_mib":after,"memory_kind":memory_kind(),"correctness":"100 visible matches; stable candidate; original restored; no document opened; inventory unchanged"}));
     assert!(after - before < 16.0, "bounded query and unchanged inventory should not retain growing search data");
+}
+
+#[test]
+fn several_copied_entries_keep_their_names_and_a_collision_copies_none() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("project");
+    let mut s = project_with(&root, &[("a.rs", "a\n"), ("src/b.rs", "b\n"), ("dest/keep.rs", "k\n")], "a.rs");
+    s.disable_desktop_file_clipboard_for_test();
+    for path in ["a.rs", "src"] { s.dispatch(Command::MarkTreeRow { path: path.into(), selected: None }); }
+    copied(&mut s, CommandId::CopyExplorerEntry);
+    s.dispatch(Command::ClearTreeMarks);
+    highlight(&mut s, Some("dest"));
+    let request = s.paste_entry_request().unwrap();
+    assert!(request.several());
+    std::fs::create_dir(root.join("dest/src")).unwrap();
+    s.dispatch(Command::PasteExplorerEntry { request: request.clone(), name: String::new() });
+    assert!(s.explorer_copy.is_none() && !root.join("dest/a.rs").exists());
+    std::fs::remove_dir(root.join("dest/src")).unwrap();
+    s.dispatch(Command::PasteExplorerEntry { request, name: String::new() });
+    settle(&mut s, |s| s.explorer_copy.is_none());
+    assert_eq!((std::fs::read(root.join("dest/a.rs")).unwrap(), std::fs::read(root.join("dest/src/b.rs")).unwrap()), (b"a\n".to_vec(), b"b\n".to_vec()));
+    assert!(root.join("a.rs").exists() && s.state().notices().iter().any(|m| m.starts_with("Copied 2 entries to ")), "{:?}", s.state().notices());
 }

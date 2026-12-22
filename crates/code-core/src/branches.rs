@@ -277,7 +277,7 @@ impl State {
     pub fn repo_checked(&self) -> bool {
         self.repo_anchor.as_ref().is_none_or(|a| self.repo_answered.as_ref() == Some(a))
     }
-    /// The explorer entries marked for Compare Selected, oldest first.
+    /// The explorer's selected entries, in the order they were selected.
     pub fn tree_marks(&self) -> &[std::sync::Arc<str>] {
         &self.tree_marks
     }

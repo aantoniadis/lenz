@@ -731,6 +731,15 @@ as that file with its own draft, history and `●` unsaved mark, so Save, Undo a
 the explorer reveals and selects it. A new folder shows open in the explorer and is the next create's folder without a
 refresh. Escape cancels either dialog.
 
+Several entries can be selected at once: Shift+click, or Shift with the arrows, Home or End, selects a range;
+Ctrl+click (Cmd+click on macOS) or Space adds an entry or takes it out. Selected entries show a ✓. Escape, a plain
+click, or a right-click on another entry ends the selection. **Move…**, **Delete**, **Copy File / Folder** and Paste,
+the **Copy … Path** commands (one path per line), **Ask Agent About This File or Folder** and **Paste File Path
+to Terminal…** then act on all of them; Rename takes one. An entry inside a selected folder goes with the folder. Move,
+Delete and Paste check every entry first and change nothing when one is refused (a name that is taken, two entries
+with the same name, unsaved changes). **Restore Last Deleted Entry** brings back everything deleted together. Paste
+of several entries keeps their names and does not ask for one.
+
 The explorer’s right-click menu also offers **Copy File Name**, **Copy Full Path** and
 **Copy Project-Relative Path**, all for the highlighted entry rather than the active editor. **Copy File / Folder**
 and **Paste File / Folder…** (Ctrl+C / Ctrl+V while the explorer has focus) copy saved disk contents. Paste asks
@@ -772,8 +781,7 @@ a typed path in the terminal), in Lenz Diff: its window from the GUI; from the t
 takes over the terminal until you quit it. Lenz Diff must sit beside Lenz Code, as release packages install it; run from a Cargo target folder, Lenz Code takes
 its build names there (`target/release/lenz`, `lenz-tui`) and otherwise names the package to build.
 **Compare Selected** (Ctrl+D, Cmd+D on macOS) compares two explorer entries, as in IntelliJ: Ctrl+click (Cmd+click)
-the second one, or press Space on each; marked entries show a ✓. Escape in the explorer, or a plain click, forgets
-them.
+the second one, or press Space on each.
 
 **Git Branches…** (Git menu, Ctrl+\`, or a click on the branch in the top bar) lists **New Branch…**,
 **Checkout Tag or Revision…**, then separate **Recent branches**, **Local branches**, **Remote branches**, **Tags**

@@ -192,9 +192,9 @@ pub enum Modal {
     Create { kind: code_core::create::Kind, dir: String, name: String, error: Option<String> },
     PasteEntry { request: code_core::session::PasteEntry, name: String, selected: bool, error: Option<String> },
     /// Rename or Move: the new name or folder for explorer entry `from` (project-relative).
-    Relocate { kind: code_core::relocate::Kind, from: String, input: String, error: Option<String> },
+    Relocate { kind: code_core::relocate::Kind, from: code_core::relocate::Entries, input: String, error: Option<String> },
     /// Delete: confirm removing explorer entry `from` (project-relative), into the trash or permanently.
-    ConfirmDelete { removal: code_core::trash::Removal, from: String, error: Option<String> },
+    ConfirmDelete { removal: code_core::trash::Removal, from: code_core::relocate::Entries, error: Option<String> },
     /// The keymap: its rows' highlight, and whether the next key becomes a shortcut for the highlighted command.
     Keymap { at: usize, capture: bool },
 }
@@ -1112,6 +1112,14 @@ impl ReaderView {
         self.remember_explorer();
     }
 
+    /// Selects the rows from the highlighted one (or where the last range began) to row `to`, which takes the highlight.
+    fn tree_extend(&mut self, to: usize, cx: &mut Context<Self>) {
+        let path = |i: usize| self.session.state().tree_rows().nth(i).map(|r| r.path.clone());
+        let (selected, Some(end)) = (path(self.tree_at()), path(to)) else { return };
+        self.dispatch(Command::MarkTreeRange { selected, to: end }, cx);
+        self.tree_move(to);
+    }
+
     fn theme_ids(&self) -> Vec<(String, String)> {
         std::iter::once(("system".to_string(), "Follow system".to_string()))
             .chain(self.session.theme_entries().iter().map(|e| (e.id.clone(), e.label.clone())))
@@ -1705,6 +1713,7 @@ impl ReaderView {
                     None => self.dispatch(Command::Notice("No folder is open".into()), cx),
                 },
                 InterfaceAction::PasteExplorerEntry => match self.session.paste_entry_request() {
+                    Ok(request) if request.several() => self.dispatch(Command::PasteExplorerEntry { request, name: String::new() }, cx),
                     Ok(request) => self.modal = Some(Modal::PasteEntry { name: self.session.paste_entry_start(&request), request, selected: true, error: None }),
                     Err(why) => self.dispatch(Command::Notice(why.into()), cx),
                 },
@@ -1712,11 +1721,11 @@ impl ReaderView {
                     let launch = self.session.explorer_history_launch(&self.exe(), false);
                     self.start(launch, None, cx);
                 },
-                InterfaceAction::Relocate(kind) => match self.session.relocate_target() {
+                InterfaceAction::Relocate(kind) => match Some(self.session.explorer_targets()).filter(|from| !from.is_empty()) {
                     Some(from) => self.modal = Some(Modal::Relocate { kind, input: self.session.relocate_start(kind, &from), from, error: None }),
                     None => self.dispatch(Command::Notice("Highlight a file or folder in the explorer".into()), cx),
                 },
-                InterfaceAction::ConfirmDelete(removal) => match self.session.relocate_target() {
+                InterfaceAction::ConfirmDelete(removal) => match Some(self.session.explorer_targets()).filter(|from| !from.is_empty()) {
                     Some(from) => self.modal = Some(Modal::ConfirmDelete { error: self.session.delete_refusal(removal, &from), removal, from }),
                     None => self.dispatch(Command::Notice("Highlight a file or folder in the explorer".into()), cx),
                 },
@@ -2329,7 +2338,7 @@ impl ReaderView {
             return;
         }
         // Alt/Cmd chords (Back/Forward) pass the tree by
-        if self.tree_focus && !k.modifiers.alt && !k.modifiers.platform && self.tree_key(key, ctrl, cx) {
+        if self.tree_focus && !k.modifiers.alt && !k.modifiers.platform && self.tree_key(key, ctrl, shift, cx) {
             return;
         }
         // macOS Word Motion: Option+Left/Right move by word, Shift selecting, as there natively and in IntelliJ's macOS
@@ -2993,12 +3002,12 @@ impl ReaderView {
         if let Some(Modal::ConfirmDelete { removal, from, error }) = &mut self.modal {
             match key {
                 "escape" => self.modal = None,
-                "enter" => match self.session.delete_refusal(*removal, from) {
+                "enter" => match self.session.delete_refusal(*removal, &*from) {
                     Some(why) => *error = Some(why),
                     None => {
                         let (removal, from) = (*removal, from.clone());
                         self.modal = None;
-                        self.dispatch(Command::DeleteEntry { removal, from: from.into() }, cx);
+                        self.dispatch(Command::DeleteEntry { removal, from }, cx);
                     }
                 },
                 _ => {}
@@ -3033,12 +3042,12 @@ impl ReaderView {
                     input.pop();
                     *error = None;
                 }
-                "enter" => match self.session.relocate_refusal(*kind, from, input) {
+                "enter" => match self.session.relocate_refusal(*kind, &*from, input) {
                     Some(why) => *error = Some(why),
                     None => {
                         let (kind, from, input) = (*kind, from.clone(), input.clone());
                         self.modal = None;
-                        self.dispatch(Command::RelocateEntry { kind, from: from.into(), input }, cx);
+                        self.dispatch(Command::RelocateEntry { kind, from, input }, cx);
                     }
                 },
                 _ => {
@@ -3702,7 +3711,7 @@ impl ReaderView {
     }
 
     /// Keys while the project tree has focus; `false` lets the key fall through to the text.
-    fn tree_key(&mut self, key: &str, ctrl: bool, cx: &mut Context<Self>) -> bool {
+    fn tree_key(&mut self, key: &str, ctrl: bool, shift: bool, cx: &mut Context<Self>) -> bool {
         use lenz_content::tree::{Action, Key};
         if ctrl { return false; }
         let at = self.tree_at();
@@ -3710,6 +3719,7 @@ impl ReaderView {
             // The page keys reach the text (the terminal's explorer pages its rows).
             Some(Key::PageUp | Key::PageDown) => return false,
             Some(key) => match lenz_content::tree::action(self.session.state().tree_rows(), at, key, self.tree_rows) {
+                Action::Select(i) if shift => self.tree_extend(i, cx),
                 Action::Select(i) => self.tree_move(i),
                 Action::Toggle(_) | Action::Open(_) if key == Key::Enter => {
                     let row = self.session.state().tree_rows().nth(at).map(|row| (row.path.clone(), row.dir.is_none()));
@@ -3731,7 +3741,7 @@ impl ReaderView {
             },
             None => match key {
                 "escape" if !self.session.state().tree_marks().is_empty() => self.dispatch(Command::ClearTreeMarks, cx),
-                // Space marks the highlighted entry for Compare Selected (Ctrl+D), as in the terminal.
+                // Space selects the highlighted entry with the others, or takes it out, as in the terminal.
                 "space" => {
                     let path = self.session.state().tree_rows().nth(at).map(|r| r.path.clone());
                     if let Some(path) = path {
@@ -4741,8 +4751,11 @@ impl ReaderView {
                 if ev.button == MouseButton::Left && !ev.modifiers.control && !ev.modifiers.platform {
                     self.terminal_ui.explorer_drag = self.session.state().tree_rows().nth(i).map(|r| (r.path.clone(), x, y, false));
                 }
-                // Ctrl+click (Cmd+click on macOS) marks it for Compare Selected; a plain click forgets the marks.
-                if ev.modifiers.control || ev.modifiers.platform {
+                // Shift+click selects the rows up to it, Ctrl+click (Cmd+click on macOS) this one with the others; a
+                // plain click ends the selection.
+                if ev.modifiers.shift && ev.button == MouseButton::Left {
+                    self.tree_extend(i, cx);
+                } else if ev.modifiers.control || ev.modifiers.platform {
                     // The row drawn highlighted, which is the first one when nothing was picked yet.
                     let selected = self.session.state().tree_rows().nth(self.tree_at()).map(|r| r.path.clone());
                     let path = self.session.state().tree_rows().nth(i).map(|r| r.path.clone());
@@ -4928,7 +4941,10 @@ impl ReaderView {
         if self.session.state().shows_explorer() && x < self.sidebar_w && y >= self.body_y() {
             let row = ((y - self.body_y()) / tree_h()) as usize;
             let i = self.tree_scroll + row;
-            if let Some(path) = self.session.state().tree_rows().nth(i).map(|r| r.path.clone()) {
+            let path = self.session.state().tree_rows().nth(i).map(|r| r.path.clone());
+            if let Some(path) = path {
+                // The menu is for the selection when it opens on one of its rows, else for this row alone.
+                if !self.session.state().tree_marks().contains(&path) { self.dispatch(Command::ClearTreeMarks, cx); }
                 self.tree_sel = Some(path);
             }
             self.tree_focus = true;
@@ -8665,7 +8681,7 @@ pub struct TreeLine {
     pub highlight: Vec<std::ops::Range<usize>>,
     pub error: bool,
     pub selected: bool,
-    /// Marked for Compare Selected (Ctrl+click).
+    /// Selected with others (Ctrl+click, Shift+click).
     pub marked: bool,
     /// A dotfile, or inside a dot-folder.
     pub hidden: bool,
@@ -8680,7 +8696,7 @@ pub struct TreeLine {
     pub steps: usize,
 }
 
-/// A line of the project tree as the shared tree paints it. At the row's end, right to left: the Compare Selected check, the
+/// A line of the project tree as the shared tree paints it. At the row's end, right to left: the selection's check, the
 /// Git status letter (its color is extra), the unsaved-draft mark and the problems mark.
 fn tree_row<'a>(line: &'a TreeLine, palette: &lenz_content::theme::Palette) -> lenz_content::tree::Row<'a, icons::Icon> {
     lenz_content::tree::Row {

@@ -7405,10 +7405,28 @@ fn gui_ctrl_click_marks_two_entries_and_ctrl_d_compares_them(cx: &mut TestAppCon
     v.simulate_keystrokes("space down space");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().tree_marks().len()), 2);
     v.simulate_keystrokes("escape");
+    // Shift+click and Shift+arrows select a range; a right-click on it keeps it, on another row it does not; Delete
+    // asks about all of it.
+    let marks = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.session().state().tree_marks().iter().map(ToString::to_string).collect::<Vec<_>>());
+    v.simulate_click(a, Modifiers::default());
+    v.simulate_click(b, Modifiers { shift: true, ..Default::default() });
+    assert_eq!(marks(&v), ["a.txt", "b.txt"]);
+    v.simulate_keystrokes("shift-up");
+    assert_eq!(marks(&v), ["a.txt"]);
+    v.simulate_keystrokes("shift-down");
+    assert_eq!(marks(&v), ["a.txt", "b.txt"]);
+    create::right_click(&mut v, a);
+    v.simulate_keystrokes("escape delete");
+    assert!(f.view.read_with(&v, |r, _| matches!(&r.modal, Some(Modal::ConfirmDelete { from, .. }) if **from == ["a.txt".to_string(), "b.txt".into()])));
+    v.simulate_keystrokes("escape escape");
+    v.simulate_click(a, Modifiers { control: true, ..Default::default() });
+    create::right_click(&mut v, b);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
+    v.simulate_keystrokes("escape");
     // Ctrl+D with nothing marked starts nothing (its menu entry says why).
     v.simulate_keystrokes("ctrl-d");
     assert_eq!(f.view.read_with(&v, |r, _| r.launched.len()), 1);
-    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::CompareSelected)), Some("Mark two files or folders in the explorer (Ctrl+click, or Space)"));
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::CompareSelected)), Some("Select two files or folders in the explorer (Ctrl+click, or Space)"));
 }
 
 

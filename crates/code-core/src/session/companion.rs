@@ -416,7 +416,7 @@ impl Session {
     /// What Ask Agent is about: the explorer's entry, from the terminal the Walkthrough's step, the step the canvas in front
     /// is on, the selected lines, or the caret's line.
     fn claude_place(&self, entry: bool) -> Result<Note, &'static str> {
-        if entry { return Ok(Note::Mentioned { file: self.explorer_path().ok_or("Highlight a file or folder in the explorer")?, lines: None }); }
+        if entry { return Ok(Note::Mentioned { file: self.explorer_paths().into_iter().next().ok_or("Highlight a file or folder in the explorer")?, lines: None }); }
         if let Some(view) = self.state.walk_view().filter(|_| self.state.terminal.focused()) { return self.step_place(view); }
         let (project, tab) = self.state.project.as_ref().zip(self.state.active()).ok_or(NO_PROJECT_FILE)?;
         if tab.is_canvas() { return self.step_place(self.state.canvas_of(tab.id()).ok_or("Nothing is drawn here yet")?); }
@@ -441,21 +441,25 @@ impl Session {
 
     pub(super) fn ask_claude(&mut self, entry: bool) -> Effect {
         if let Some(why) = self.disabled(if entry { CommandId::AskClaudeAboutEntry } else { CommandId::AskClaudeAboutThis }) { return self.notice(why); }
+        if entry {
+            let places = self.explorer_paths().into_iter().map(|file| Note::Mentioned { file, lines: None }).collect();
+            return self.point_claude(places);
+        }
         let place = self.claude_place(entry);
         self.ask_about(place)
     }
 
     fn ask_about(&mut self, place: Result<Note, &'static str>) -> Effect {
         match place {
-            Ok(place) => self.point_claude(place),
+            Ok(place) => self.point_claude(vec![place]),
             Err(why) => self.notice(why),
         }
     }
 
-    /// Puts a place into the prompt of the agent used last, and the user where that prompt is.
-    fn point_claude(&mut self, place: Note) -> Effect {
+    /// Puts places into the prompt of the agent used last, and the user where that prompt is.
+    fn point_claude(&mut self, places: Vec<Note>) -> Effect {
         let Some((id, agent, tab)) = self.companion.connected.last().map(|c| (c.id, c.agent, c.tab)) else { return self.notice(NOT_CONNECTED) };
-        self.tell_claude(Some(id), place);
+        for place in places { self.tell_claude(Some(id), place); }
         match tab {
             Some(tab) => self.terminal_command(crate::terminal::Command::Activate(tab)),
             None => self.notice(format!("{} has it in its prompt", agent.title())),

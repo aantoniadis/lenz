@@ -435,7 +435,7 @@ permissions; Lenz changes none of them. The same in both adapters:
   where they are, with your next prompt, and its footer says so (`Lenz: src/cart.ts, lines 4-9`). Both get, with each prompt, the
   names of files with unsaved edits, and the errors Lenz finds in a file: Claude when it asks for them, pi those that are new
   after one of its edits. **Ask Agent About This** (the selection, else the caret's line) and **Ask Agent About This File or
-  Folder** (the explorer) put a reference into the prompt of the agent you used last and go there; you write the question and
+  Folder** (the explorer, one reference for each selected entry) put a reference into the prompt of the agent you used last and go there; you write the question and
   send it.
 - **Which model pi uses.** pi can use a model in the cloud or one on this machine. Lenz names it when pi connects and when you
   change it: `pi uses <model> on this machine`, else `from <provider>`. It is on this machine when its address is: a program

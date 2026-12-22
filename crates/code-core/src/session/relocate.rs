@@ -2,7 +2,7 @@
 //! the move never replaces another entry, and once it is confirmed each open tab, draft, history entry, place and
 //! watch follows the entry to its new path. Nothing else is rewritten: references in other files stay as they were.
 use super::*;
-use crate::relocate::{self, Kind};
+use crate::relocate::{self, Entries, Kind};
 
 /// The entry being removed or moved, captured before its path disappears. A symlink entry only
 /// affects its own spelling; a real entry also affects tabs opened through canonical aliases.
@@ -38,8 +38,14 @@ impl EntryScope {
     }
 }
 
+/// The entries a move to the folder `input` changes: those that are not in it yet.
+fn elsewhere<'a>(from: &'a Entries, input: &str) -> Vec<&'a String> {
+    let folder = input.trim().trim_matches('/');
+    from.iter().filter(|f| relocate::split(f).0 != folder).collect()
+}
+
 impl Session {
-    /// The explorer's highlighted entry, project-relative: what Rename and Move act on. `None` when no folder is
+    /// The explorer's highlighted entry, project-relative. `None` when no folder is
     /// open or nothing but the root is highlighted.
     pub fn relocate_target(&self) -> Option<String> {
         let project = self.state.project.as_ref()?;
@@ -47,13 +53,39 @@ impl Session {
         (project.has_file(selected) || project.has_dir(selected)).then(|| selected.to_string())
     }
 
-    /// What the prompt starts with for `kind` of `from`.
-    pub fn relocate_start(&self, kind: Kind, from: &str) -> String { relocate::start(kind, from) }
+    /// What the explorer's commands act on: its selected entries that are still in the project, else the highlighted
+    /// one. An entry inside a selected folder goes with that folder.
+    pub fn explorer_targets(&self) -> Entries {
+        let Some(project) = self.state.project.as_ref() else { return Entries::default() };
+        let marked: std::collections::HashSet<&str> = self.state.tree_marks.iter().map(|m| &**m)
+            .filter(|m| !m.is_empty() && crate::create::is_relative(m) && (project.has_file(m) || project.has_dir(m))).collect();
+        if marked.is_empty() { return self.relocate_target().into_iter().collect::<Vec<_>>().into(); }
+        let inside = |path: &str| std::iter::successors(path.rsplit_once('/'), |(up, _)| up.rsplit_once('/')).any(|(up, _)| marked.contains(up));
+        self.state.tree_marks.iter().filter(|m| marked.contains(&***m) && !inside(m)).map(ToString::to_string).collect::<Vec<_>>().into()
+    }
+
+    /// What the prompt starts with for `kind` of `from`: for several entries the folder they share.
+    pub fn relocate_start(&self, kind: Kind, from: impl Into<Entries>) -> String {
+        let from = from.into();
+        let Some(first) = from.first() else { return String::new() };
+        if from.iter().any(|f| relocate::split(f).0 != relocate::split(first).0) { return String::new(); }
+        relocate::start(kind, first)
+    }
 
     /// Why `from` cannot be renamed or moved for the typed `input`: what both adapters' prompts show, and what the
     /// session itself checks again before anything moves. A taken destination is refused here, and the move itself
     /// never replaces an entry that appears after this check.
-    pub fn relocate_refusal(&self, kind: Kind, from: &str, input: &str) -> Option<String> {
+    pub fn relocate_refusal(&self, kind: Kind, from: impl Into<Entries>, input: &str) -> Option<String> {
+        let from = from.into();
+        if let [one] = &*from { return self.relocate_one_refusal(kind, one, input); }
+        if kind == Kind::Rename { return Some("Rename one file or folder at a time".into()); }
+        let moving = elsewhere(&from, input);
+        if moving.is_empty() { return Some("That is where they already are".into()); }
+        if let Some(name) = relocate::shared_name(moving.iter().map(|f| f.as_str())) { return Some(format!("Two of them are named {name}")); }
+        moving.into_iter().find_map(|one| self.relocate_one_refusal(kind, one, input))
+    }
+
+    fn relocate_one_refusal(&self, kind: Kind, from: &str, input: &str) -> Option<String> {
         let Some(project) = self.state.project.as_ref() else { return Some("No folder is open".into()) };
         let to = match relocate::destination(kind, from, input) { Ok(to) => to, Err(why) => return Some(why) };
         let (source, target) = (project.root().join(from), project.root().join(&to));
@@ -91,26 +123,49 @@ impl Session {
         None
     }
 
-    /// Move `from` (project-relative) for the typed `input`, then let every affected view follow it.
-    pub(super) fn relocate_entry(&mut self, kind: Kind, from: String, input: String) -> Effect {
+    /// Move `from` (project-relative) for the typed `input`, then let every affected view follow. Several entries are
+    /// all checked before the first one moves; one that fails after that stays, and the others still move.
+    pub(super) fn relocate_entry(&mut self, kind: Kind, from: Entries, input: String) -> Effect {
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         if let Some(why) = self.relocate_refusal(kind, &from, &input) {
             self.state.messages.push(format!("{}: {why}. Nothing was moved.", kind.label()));
             return repaint;
         }
-        let (Some(root), Ok(to)) = (self.state.project.as_ref().map(|p| p.root().to_path_buf()), relocate::destination(kind, &from, &input)) else {
-            return Effect::default();
+        let message = if let [one] = &*from {
+            match self.relocate_one(kind, one, &input) {
+                Ok(to) => {
+                    let (verb, what) = match kind { Kind::Rename => ("Renamed", relocate::split(&to).1), Kind::Move => ("Moved", &*to) };
+                    format!("{verb} {one} to {what}. References in other files were not changed.")
+                }
+                Err(why) => format!("{}: {why}. Nothing was moved.", kind.label()),
+            }
+        } else {
+            let folder = input.trim().trim_matches('/');
+            let results: Vec<_> = elsewhere(&from, &input).into_iter().map(|one| (one, self.relocate_one(kind, one, &input))).collect();
+            let moved = results.iter().filter(|(_, r)| r.is_ok()).count();
+            let failed = results.iter().find_map(|(one, r)| r.as_ref().err().map(|why| format!(" {one} stayed: {why}."))).unwrap_or_default();
+            format!("Moved {moved} of {} entries to {}.{failed} References in other files were not changed.", results.len(), if folder.is_empty() { "the project root" } else { folder })
         };
-        let (source, target) = (root.join(&from), root.join(&to));
+        self.state.tree_marks.clear();
+        self.state.tree_range = None;
+        self.synced = 0;
+        self.rewatch();
+        self.state.messages.push(message);
+        repaint
+    }
+
+    /// Where the entry went, or why it did not.
+    fn relocate_one(&mut self, kind: Kind, from: &str, input: &str) -> Result<String, String> {
+        let root = self.state.project.as_ref().map(|p| p.root().to_path_buf()).ok_or("No folder is open")?;
+        let to = relocate::destination(kind, from, input)?;
+        let (source, target) = (root.join(from), root.join(&to));
         let scope = EntryScope::new(&source);
         // Each open document's confirmed file, as it was before the move: only that same file is followed as it.
         let affected: Vec<(TabId, PathBuf)> = self.state.tabs.iter().filter(|t| t.retrieved.is_none() && !t.untitled())
             .filter_map(|t| Some((t.id, scope.moved_path(t, &target)?)))
             .collect();
         if let Err(e) = lenz_content::write::rename_noclobber(&source, &target) {
-            let why = if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{to} already exists") } else { e.to_string() };
-            self.state.messages.push(format!("{}: {why}. Nothing was moved.", kind.label()));
-            return repaint;
+            return Err(if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{to} already exists") } else { e.to_string() });
         }
         for (tab, path) in affected {
             let path = normalized(&path);
@@ -134,14 +189,10 @@ impl Session {
         self.archive_container_moved(&source, &target);
         if let Some(canonical) = scope.canonical.as_deref().filter(|canonical| *canonical != source)
             && let Ok(destination) = std::fs::canonicalize(&target) { self.archive_container_moved(canonical, &destination); }
-        if let Some(p) = &mut self.state.project { p.rename(&from, &to); }
+        if let Some(p) = &mut self.state.project { p.rename(from, &to); }
         self.state.tree_revision += 1;
         self.show_created(to.clone().into());
-        self.synced = 0;
-        self.rewatch();
-        let (verb, what) = match kind { Kind::Rename => ("Renamed", relocate::split(&to).1.to_string()), Kind::Move => ("Moved", to.clone()) };
-        self.state.messages.push(format!("{verb} {from} to {what}. References in other files were not changed."));
-        repaint
+        Ok(to)
     }
 
     /// A new name can mean another language (`a.rs` to `a.txt`): the document, its tabs and its analysis follow the

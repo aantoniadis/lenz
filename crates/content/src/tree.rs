@@ -31,7 +31,7 @@ pub struct Row<'a, I = Icon> {
     /// Byte ranges of `label` that speed search matched.
     pub highlight: &'a [Range<usize>],
     pub selected: bool,
-    /// Picked besides the selection (Compare Selected's marks): its own background.
+    /// Selected with others, besides the highlighted row: its own background.
     pub marked: bool,
     /// Decorations at the row's end, drawn right to left over a long label, each in its colour.
     pub ends: [Option<(&'a str, u32)>; 4],

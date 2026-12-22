@@ -317,9 +317,9 @@ pub enum Command {
     /// Create `kind` named `name` in folder `dir` (project-relative, `""` the root) and open or select it.
     CreateEntry { kind: crate::create::Kind, dir: Arc<str>, name: String },
     /// Rename or move project entry `from` (project-relative) for the typed `input`: a name, or a folder.
-    RelocateEntry { kind: crate::relocate::Kind, from: Arc<str>, input: String },
+    RelocateEntry { kind: crate::relocate::Kind, from: crate::relocate::Entries, input: String },
     /// Delete project entry `from` (project-relative), into the trash or permanently; the adapter has confirmed.
-    DeleteEntry { removal: crate::trash::Removal, from: Arc<str> },
+    DeleteEntry { removal: crate::trash::Removal, from: crate::relocate::Entries },
     /// Restore the entry this session last moved to the trash.
     RestoreDeleted,
     CopyExplorerPath { kind: PathKind },
@@ -530,9 +530,11 @@ pub enum Command {
     /// The popup as a pick list for a branch row's Compare with Branch…: Enter compares this branch's tip (fully
     /// named) with the picked one.
     CompareBranchWith(String),
-    /// Ctrl+click on explorer entry `path`: mark or unmark it for Compare Selected (`selected`, the highlighted entry,
-    /// is marked first).
+    /// Ctrl+click on explorer entry `path`: select it with the others or take it out (`selected`, the highlighted
+    /// entry, is selected first).
     MarkTreeRow { path: Arc<str>, selected: Option<Arc<str>> },
+    /// Selects the explorer rows from where the last range began (else from `selected`, the highlighted row) to `to`.
+    MarkTreeRange { selected: Option<Arc<str>>, to: Arc<str> },
     ClearTreeMarks,
     /// The popup with only the other worktrees, for Compare with Worktree….
     OpenWorktrees,
@@ -2113,7 +2115,8 @@ pub enum Completion {
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
     /// With the name of a remembered base that is gone (forgotten), for a notice.
     ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<(Vec<String>, Option<String>), String> },
-    ExplorerCopied { request: u64, result: Result<(), String> },
+    /// The first `copied` entries of the paste are done; `result` says why it stopped there, if it did.
+    ExplorerCopied { request: u64, copied: usize, result: Result<(), String> },
     FileClipboard { request: u64, result: Result<(), String> },
     ClipboardTextReady { ticket: ClipboardTicket, text: String },
     CsvPrepared(csv_work::Reply),
@@ -2526,8 +2529,10 @@ pub struct State {
     pub(crate) branches: Option<crate::branches::BranchesView>,
     /// The popup's branch folders opened this run, by section and name (`feature`); kept while it is closed.
     pub(crate) branch_folders: Vec<(&'static str, String)>,
-    /// Explorer entries marked for Compare Selected (Ctrl+click), oldest first; at most two.
+    /// The explorer's selected entries, in the order they were selected.
     pub(crate) tree_marks: Vec<Arc<str>>,
+    /// Where the explorer's last range began, and its other end.
+    pub(crate) tree_range: Option<(Arc<str>, Arc<str>)>,
     /// The running checkout's request, the refused one's dialog, and the files a Smart Checkout left in conflict.
     pub(crate) checkout_running: Option<u64>,
     pub(crate) checkout_problem: Option<crate::branches::CheckoutProblem>,
@@ -3869,7 +3874,7 @@ pub struct Session {
     project_query: Option<project_search::ProjectQuery>,
     syntax_scan: Option<project_syntax::Work>,
     explorer_copy: Option<explorer_work::CopyWork>,
-    explorer_clipboard: Option<PathBuf>,
+    explorer_clipboard: Vec<PathBuf>,
     #[cfg(any(test, feature = "test-support"))]
     skip_desktop_file_clipboard: bool,
     file_clipboard: explorer_work::ClipboardWork,
@@ -3953,7 +3958,7 @@ pub struct Session {
     interrupted: bool,
     /// The home trash deletions go to (none: only a mount's own trash), and what this session put there, last last.
     trash_home: Option<PathBuf>,
-    trashed: Vec<crate::trash::Trashed>,
+    trashed: Vec<Vec<crate::trash::Trashed>>,
     /// The open folder with its links resolved, which folder trust is decided on.
     project_real: Option<PathBuf>,
     /// The home folder, for which Trust Parent Folder is never offered.
@@ -4078,7 +4083,7 @@ pub struct Session {
 
 /// Why Compare Selected cannot run yet, in words for both frontends.
 const DOCUMENTATION: &str = "Documentation";
-const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, or Space)";
+const MARK_TWO: &str = "Select two files or folders in the explorer (Ctrl+click, or Space)";
 
 /// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`. Installed, it is
 /// `lenz-diff`; in a Cargo build folder (marked by Cargo's `CACHEDIR.TAG` above the profile folder), where `lenz-code`
@@ -4244,6 +4249,7 @@ impl Session {
                 branches: None,
                 branch_folders: Vec::new(),
                 tree_marks: Vec::new(),
+                tree_range: None,
                 checkout_running: None,
                 checkout_problem: None,
                 trust_prompt: None,
@@ -4262,7 +4268,7 @@ impl Session {
             project_query: None,
             syntax_scan: None,
             explorer_copy: None,
-            explorer_clipboard: None,
+            explorer_clipboard: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             skip_desktop_file_clipboard: false,
             file_clipboard: Default::default(),
@@ -4722,9 +4728,9 @@ impl Session {
             CommandId::Animations => (!self.state.animates).then_some("The terminal has no animations"),
             CommandId::CanvasSheet => None,
             CommandId::InlayTypes | CommandId::InlayParameters | CommandId::SemanticHighlighting => None,
-            CommandId::CopyExplorerName | CommandId::CopyExplorerFullPath | CommandId::CopyExplorerRelativePath => self.explorer_path().is_none().then_some("Highlight a file or folder in the explorer"),
-            CommandId::CopyExplorerEntry => self.relocate_target().is_none().then_some("Highlight a file or folder in the explorer"),
-            CommandId::PasteExplorerEntry => if self.explorer_copy.is_some() { Some("A file copy is running") } else if self.state.project.is_none() { Some("Open a project folder first") } else { self.explorer_clipboard.is_none().then_some("Copy a file or folder in the explorer first") },
+            CommandId::CopyExplorerName | CommandId::CopyExplorerFullPath | CommandId::CopyExplorerRelativePath => self.explorer_paths().is_empty().then_some("Highlight a file or folder in the explorer"),
+            CommandId::CopyExplorerEntry => self.explorer_targets().is_empty().then_some("Highlight a file or folder in the explorer"),
+            CommandId::PasteExplorerEntry => if self.explorer_copy.is_some() { Some("A file copy is running") } else if self.state.project.is_none() { Some("Open a project folder first") } else { self.explorer_clipboard.is_empty().then_some("Copy a file or folder in the explorer first") },
             CommandId::CancelExplorerCopy => self.explorer_copy.is_none().then_some("No file copy is running"),
             CommandId::ExplorerHistory => self.explorer_history_disabled(),
             CommandId::CopyPath => match self.state.active() { None => Some("No file is open"), Some(t) if t.untitled() => Some(UNTITLED_NO_FILE), Some(_) => None },
@@ -4759,7 +4765,7 @@ impl Session {
             CommandId::ResolveExternalChange => self.resolve_external_disabled(),
             CommandId::CloseSavedComparison => self.state.comparison.is_none().then_some("No saved comparison is open"),
             CommandId::CompareWith => (self.state.active().is_none() && self.state.project.is_none()).then_some("No file or folder is open"),
-            CommandId::CompareSelected => (self.state.tree_marks.len() < 2).then_some(MARK_TWO),
+            CommandId::CompareSelected => (self.state.tree_marks.len() != 2).then_some(MARK_TWO),
             CommandId::GoToTest => match self.state.active() {
                 None => Some("No file is open"),
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
@@ -4792,7 +4798,11 @@ impl Session {
             CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently
                 if self.state.project.is_none() => Some("No folder is open"),
             CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently
-                => self.relocate_target().is_none().then_some("Highlight a file or folder in the explorer"),
+                => match self.explorer_targets().len() {
+                    0 => Some("Highlight a file or folder in the explorer"),
+                    1 => None,
+                    _ => (id == CommandId::RenameExplorerEntry).then_some("Rename one file or folder at a time"),
+                },
             CommandId::RestoreDeleted => self.trashed.is_empty().then_some("Nothing was moved to the trash in this session"),
             CommandId::RecoverDrafts if self.recovery.offers().is_empty() => Some("No recovered drafts are offered"),
             CommandId::RecoverDrafts => self.restore_workspace.then_some(recovery_work::RESTORING),
@@ -5717,13 +5727,13 @@ impl Session {
         Ok(lenz_content::open::Launch { program, args: args.to_vec(), cwd })
     }
 
-    /// Compare Selected (Ctrl+D): Lenz Diff on the two explorer entries marked, while both are still listed.
+    /// Compare Selected (Ctrl+D): Lenz Diff on the two explorer entries selected, while both are still listed.
     pub fn compare_selected_launch(&self, exe: &Path, terminal: bool) -> Result<lenz_content::open::Launch, String> {
         // Checked now: a marked entry may have been collapsed away, deleted or renamed since.
         let listed = |m: &Arc<str>| self.state.tree_rows().any(|r| r.path == *m);
         let [a, b] = self.state.tree_marks.as_slice() else { return Err(format!("Compare Selected: {MARK_TWO}")) };
         if !listed(a) || !listed(b) {
-            return Err(format!("Compare Selected: {MARK_TWO}; one marked entry is no longer listed"));
+            return Err(format!("Compare Selected: {MARK_TWO}; one of them is no longer listed"));
         }
         let source = |row: &str| self.compare_source(Some(row)).map_err(|e| format!("Compare Selected: {e}"));
         let (left, right) = (source(a)?, source(b)?);
@@ -6133,8 +6143,8 @@ impl Session {
             Command::PasteExplorerEntry { request, name } => self.paste_explorer_entry(request, name),
             Command::CancelExplorerCopy => self.cancel_explorer_copy(),
             Command::CreateEntry { kind, dir, name } => self.create_entry(kind, dir.to_string(), name),
-            Command::RelocateEntry { kind, from, input } => self.relocate_entry(kind, from.to_string(), input),
-            Command::DeleteEntry { removal, from } => self.delete_entry(removal, from.to_string()),
+            Command::RelocateEntry { kind, from, input } => self.relocate_entry(kind, from, input),
+            Command::DeleteEntry { removal, from } => self.delete_entry(removal, from),
             Command::RestoreDeleted => self.restore_deleted(),
             Command::ShowRecoveredDrafts => self.show_recovered_drafts(),
             Command::ChooseRecoveredDraft { ticket, choice } => self.choose_recovered_draft(ticket, choice),
@@ -6855,10 +6865,11 @@ impl Session {
             }
             Command::MarkTreeRow { path, selected } => {
                 if path.contains("://") {
-                    self.state.messages.push("Compare Selected: this entry has no file on disk".into());
+                    self.state.messages.push("This entry has no file on disk, so it cannot be selected with others".into());
                     return repaint;
                 }
                 let selected = selected.filter(|s| !s.contains("://"));
+                self.state.tree_range = None;
                 let marks = &mut self.state.tree_marks;
                 if let Some(at) = marks.iter().position(|m| *m == path) {
                     marks.remove(at);
@@ -6868,13 +6879,27 @@ impl Session {
                         marks.push(sel);
                     }
                     marks.push(path);
-                    if marks.len() > 2 {
-                        marks.remove(0);
-                    }
                 }
                 repaint
             }
-            Command::ClearTreeMarks => Effect { repaint: !std::mem::take(&mut self.state.tree_marks).is_empty(), copy: None, ..Effect::default() },
+            Command::MarkTreeRange { selected, to } => {
+                let start = match self.state.tree_range.take() {
+                    Some((start, end)) if Some(&end) == selected.as_ref() => start,
+                    _ => selected.unwrap_or_else(|| to.clone()),
+                };
+                let at = |path: &Arc<str>| self.state.tree_rows().position(|r| r.path == *path);
+                let Some(end) = at(&to) else { return Effect::default() };
+                let (first, last) = at(&start).map_or((end, end), |start| (start.min(end), start.max(end)));
+                let marks = self.state.tree_rows().skip(first).take(last - first + 1).map(|r| r.path.clone())
+                    .filter(|path| !path.contains("://") && !self.state.archive_tree.is_virtual(path)).collect();
+                self.state.tree_marks = marks;
+                self.state.tree_range = Some((start, to));
+                repaint
+            }
+            Command::ClearTreeMarks => {
+                self.state.tree_range = None;
+                Effect { repaint: !std::mem::take(&mut self.state.tree_marks).is_empty(), copy: None, ..Effect::default() }
+            }
             Command::Checkout(target) => self.prepare_transition(transition_work::Transition::Checkout(crate::branches::Retry::Checkout(target), lenz_content::branches::Mode::Normal)),
             Command::CheckoutChoice(choice) => {
                 use crate::branches::CheckoutChoice as C;
@@ -8583,7 +8608,7 @@ impl Session {
                 effect.repaint |= self.test_run_wake(id).repaint;
                 effect
             }
-            Completion::ExplorerCopied { request, result } => self.explorer_copied(request, result),
+            Completion::ExplorerCopied { request, copied, result } => self.explorer_copied(request, copied, result),
             Completion::FileClipboard { request, result } => self.file_clipboard_finished(request, result),
             Completion::ClipboardTextReady { ticket, text } => self.clipboard_text_ready(ticket, text),
             Completion::CsvPrepared(reply) => self.csv_prepared(reply),

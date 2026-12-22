@@ -6,15 +6,15 @@ use std::{path::Path, sync::atomic::AtomicBool};
 ///
 /// Run on a worker: Linux clipboard tools may need up to two seconds to acquire
 /// ownership. Cancel and finish an obsolete worker before starting another one.
-pub fn copy_file(path: &Path, cancelled: &AtomicBool) -> Result<(), String> {
+pub fn copy_files(paths: &[std::path::PathBuf], cancelled: &AtomicBool) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         use std::{process::Command, sync::atomic::Ordering, time::Duration};
         if cancelled.load(Ordering::Relaxed) {
             return Err("File clipboard copy cancelled".into());
         }
-        let data = uri_list(path)?;
-        std::fs::symlink_metadata(path).map_err(|error| format!("Cannot copy file: {error}"))?;
+        let data = paths.iter().map(|path| uri_list(path)).collect::<Result<String, _>>()?;
+        for path in paths { std::fs::symlink_metadata(path).map_err(|error| format!("Cannot copy file: {error}"))?; }
         let mut command = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
             let mut command = Command::new("wl-copy");
             command.args(["--type", "text/uri-list"]);
@@ -35,7 +35,7 @@ pub fn copy_file(path: &Path, cancelled: &AtomicBool) -> Result<(), String> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (path, cancelled);
+        let _ = (paths, cancelled);
         Err("Desktop file clipboard is currently supported on Linux only".into())
     }
 }
@@ -140,11 +140,11 @@ mod tests {
     }
 
     #[test]
-    fn copy_file_uses_the_desktop_backend_and_file_mime_type() {
+    fn copy_files_uses_the_desktop_backend_and_file_mime_type() {
         use std::os::unix::fs::PermissionsExt;
         const SOURCE: &str = "LENZ_FILE_CLIPBOARD_TEST_SOURCE";
         if let Some(source) = std::env::var_os(SOURCE) {
-            copy_file(Path::new(&source), &AtomicBool::new(false)).unwrap();
+            copy_files(&[source.into()], &AtomicBool::new(false)).unwrap();
             return;
         }
         let temp = tempfile::tempdir().unwrap();

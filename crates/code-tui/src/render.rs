@@ -1017,7 +1017,7 @@ impl App {
         let state = self.session.state();
         let visible: Vec<_> = rows.enumerate().skip(self.tree_top).take(height)
             .map(|(i, entry)| (i, entry, state.explorer_search().ranges(&entry.name).collect::<Vec<_>>())).collect();
-        // At the row's end, right to left: the Compare Selected check, the Git status letter (its color is extra), the
+        // At the row's end, right to left: the selection's check, the Git status letter (its color is extra), the
         // unsaved-draft mark and the problems mark.
         let painted = visible.iter().map(|(i, entry, highlight)| {
             let marked = state.tree_marks().contains(&entry.path);

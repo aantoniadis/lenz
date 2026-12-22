@@ -26,6 +26,10 @@ font. Release builds against 0.0.33 on one Linux machine, private X display, sof
   labels use only letters the embedded font has (other signs come from the icon font), so no fallback is looked up.
 - **Undo, redo and save in Lenz Code** moved between frames from run to run in both builds (undo 2.2–10.6 ms, save
   4.9–13.6 ms over three runs each), so the runs show no difference. Edits took 14.0–15.9 ms in both.
+- **After the interface font became Inter**, with icons in the menus and a status bar of fixed widths, Lenz Code was measured
+  once more against 0.0.33 (12 launches each, medians): warm launch 186.8 ms before and 139.8 ms now, fresh launch 191.7 and
+  140.0 ms, ten tabs and an inventory 246.3 and 217.7 MiB settled, 277.3 and 249.0 MiB at the peak. Editing latency was not
+  measured again.
 - Not measured: GPU rendering and macOS.
 
 ## Now and After, the map and the way between them — 2026-12-20
