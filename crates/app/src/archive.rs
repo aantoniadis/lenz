@@ -922,7 +922,7 @@ mod tests {
         }
         assert_eq!(normalize("a/b\0"), None);
         let zip = testing::zip(&[("install.sh", b"echo good\n"), ("install.sh\0", b"echo EVIL\n")]);
-        assert!(refused("zip", &testing::zip(&[("install.sh", b"echo good\n")]), &zip).contains("no path inside the archive"));
+        assert!(refused("zip", &testing::zip(&[("install.sh", b"echo good\n")]), &zip).contains("null byte"), "the ZIP crate refuses it");
     }
 
     #[test]
