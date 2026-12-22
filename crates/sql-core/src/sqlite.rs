@@ -102,18 +102,18 @@ impl Sqlite {
             // file is never made, nor one ATTACH names.
             let mode = if writes { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
             let flags = mode | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_EXRESCODE;
-            let conn = match Connection::open_with_flags(&path, flags) {
-                Ok(conn) => conn,
-                Err(e) => { let _ = events.send_blocking(Event::Opened { connection, catalog: Err(e.to_string()) }); return; }
-            };
+            let failed = |e: rusqlite::Error| { let _ = events.send_blocking(Event::Opened { connection, catalog: Err(e.to_string()) }); };
+            let mut conn = match Connection::open_with_flags(&path, flags) { Ok(conn) => conn, Err(e) => return failed(e) };
             // The statement running, or the fetch with FETCH set; 0 between them.
             let current = Arc::new(AtomicU64::new(0));
             let running = current.clone();
-            conn.progress_handler(CHECK_EVERY, Some(move || match running.load(Ordering::Relaxed) {
+            // Without it Stop would do nothing, so such a connection is not offered.
+            let stops = conn.progress_handler(CHECK_EVERY, Some(move || match running.load(Ordering::Relaxed) {
                 0 => false,
                 fetch if fetch & FETCH != 0 => [EVERY_FETCH, fetch & !FETCH].contains(&halted.load(Ordering::Relaxed)),
                 id => window.lock().is_ok_and(|w| w.contains(&id)),
             }));
+            if let Err(e) = stops { return failed(e) }
             let _ = events.send_blocking(Event::Opened { connection, catalog: catalog(&conn).map(Arc::new).map_err(|e| e.to_string()) });
             let link = Link { conn: &conn, rx: &rx, events: &events, connection, current: &current, writes, tx: std::cell::Cell::new(Tx::None) };
             serve(&link, &mut Root, 0);
@@ -321,7 +321,7 @@ fn values(row: &rusqlite::Row<'_>, width: usize) -> rusqlite::Result<Vec<Value>>
 /// Every row of `sql` to `target`; the temporary file goes on any error, a stop included.
 fn export_all(conn: &Connection, sql: &str, format: export::Format, target: &Path) -> Result<usize, String> {
     let mut prepared = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let names: Vec<String> = prepared.column_names().into_iter().map(str::to_owned).collect();
+    let names: Vec<String> = prepared.column_names().map(str::to_owned).collect();
     let (pending, file) = export::Pending::create(target).map_err(|e| e.to_string())?;
     let mut writer = export::Writer::new(file, format, &names, &export::table_for(target)).map_err(|e| e.to_string())?;
     let mut rows = prepared.query([]).map_err(|e| e.to_string())?;
@@ -386,7 +386,7 @@ fn serve(link: &Link<'_>, open: &mut dyn Open, depth: usize) {
                 };
                 if let Err(e) = link.begin() { fail(e, open); continue }
                 let mut prepared = match link.conn.prepare(&sql) { Ok(p) => p, Err(e) => { fail(e, open); continue } };
-                let columns: Vec<Column> = prepared.columns().iter().map(|c| Column { name: c.name().to_owned(), declared: c.decl_type().map(str::to_owned) }).collect();
+                let columns: Vec<Column> = prepared.columns().map(|c| Column { name: c.name().to_owned(), declared: c.decl_type().map(str::to_owned) }).collect();
                 let width = columns.len();
                 let mut rows = match prepared.query([]) { Ok(rows) => rows, Err(e) => { fail(e, open); continue } };
                 let (first, more) = match page(&mut rows, width) { Ok(page) => page, Err(e) => { drop(rows); fail(e, open); continue } };

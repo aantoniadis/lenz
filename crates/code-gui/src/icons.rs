@@ -56,7 +56,7 @@ impl Logo {
     /// Drawn `px` pixels square (straight alpha), black parts tinted; `None` if the SVG doesn't parse.
     pub fn rasterize(self, px: u32) -> Option<lenz_content::image::Pixels> {
         use resvg::{tiny_skia, usvg};
-        let tree = usvg::Tree::from_data(self.svg, &usvg::Options::default()).ok()?;
+        let tree = usvg::Tree::from_data(self.svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
         let mut pixmap = tiny_skia::Pixmap::new(px, px)?;
         let size = tree.size();
         let scale = px as f32 / size.width().max(size.height());

@@ -116,15 +116,12 @@ fn svg(bytes: &[u8]) -> ImageResult<RgbaImage> {
     use resvg::{tiny_skia, usvg};
     let fail = |e: String| image::ImageError::Decoding(image::error::DecodingError::new(image::error::ImageFormatHint::Name("SVG".into()), e));
     // ponytail: no system fonts are loaded, so text inside an SVG isn't drawn; load fontdb if that matters
-    let options = usvg::Options {
-        image_href_resolver: svg_image_resolver(),
-        ..Default::default()
-    };
+    let resolvers = usvg::Resolvers { image_href: svg_image_resolver() };
     // usvg inflates gzip (`.svgz`) whole and unbounded: a small file could become gigabytes of XML.
     if bytes.starts_with(&[0x1f, 0x8b]) {
         return Err(fail("compressed SVG (svgz) is not shown".into()));
     }
-    let tree = usvg::Tree::from_data(bytes, &options).map_err(|e| fail(e.to_string()))?;
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers).map_err(|e| fail(e.to_string()))?;
     let size = tree.size().to_int_size();
     let (w, h) = (size.width().min(MAX_SIDE), size.height().min(MAX_SIDE));
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| fail("empty SVG".into()))?;
@@ -145,9 +142,9 @@ fn svg_image_resolver() -> resvg::usvg::ImageHrefResolver<'static> {
     use resvg::usvg::{ImageHrefResolver, ImageKind};
     let resolve_data = ImageHrefResolver::default_data_resolver();
     ImageHrefResolver {
-        resolve_string: Box::new(|_, _| None),
-        resolve_data: Box::new(move |mime, data, options| {
-            let image = resolve_data(mime, data, options)?;
+        resolve_string: Box::new(|_, _, _| None),
+        resolve_data: Box::new(move |mime, data, options, resolvers| {
+            let image = resolve_data(mime, data, options, resolvers)?;
             let allowed = match &image {
                 // PNG metadata is decompressed by the constructor, before the pixel bounds below.
                 ImageKind::PNG(data) => bounded_decoder(PngDecoder::with_limits(Cursor::new(data.as_slice()), Limits::default())).is_ok(),
@@ -251,12 +248,12 @@ mod tests {
     #[test]
     fn embedded_raster_dimensions_are_checked_without_decoding_pixels() {
         use std::sync::Arc;
-        use resvg::usvg::{ImageHrefResolver, ImageKind, Options};
+        use resvg::usvg::{ImageHrefResolver, ImageKind, Options, Resolvers};
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
             .write_image(&RED.0, 1, 1, ExtendedColorType::Rgba8).unwrap();
-        let options = Options { image_href_resolver: svg_image_resolver(), ..Default::default() };
-        let resolve = |data| (options.image_href_resolver.resolve_data)("image/png", Arc::new(data), &options);
+        let resolver = svg_image_resolver();
+        let resolve = |data| (resolver.resolve_data)("image/png", Arc::new(data), &Options::default(), &Resolvers::default());
         assert!(matches!(resolve(png.clone()), Some(ImageKind::PNG(_))));
         // That such data is drawn depends on resvg's raster features, which GPUI enables: Lenz's GUI tests it.
         // Only change IHDR and its checksum: this fixture stays tiny and no pixel
@@ -270,7 +267,7 @@ mod tests {
         }
         png[29..33].copy_from_slice(&(!crc).to_be_bytes());
         assert_eq!(PngDecoder::new(Cursor::new(&png)).unwrap().dimensions(), (12_000, 12_000));
-        assert!(ImageHrefResolver::default_data_resolver()("image/png", Arc::new(png.clone()), &Options::default()).is_some());
+        assert!(ImageHrefResolver::default_data_resolver()("image/png", Arc::new(png.clone()), &Options::default(), &Resolvers::default()).is_some());
         assert!(resolve(png).is_none());
     }
 

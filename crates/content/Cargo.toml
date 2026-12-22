@@ -32,7 +32,7 @@ xml-rs = "1.0.0"
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
-tree-sitter-c-sharp = "0.23.5"
+tree-sitter-c-sharp = "0.25.0"
 tree-sitter-containerfile = "0.9.2"
 tree-sitter-cpp = "0.23.4"
 tree-sitter-css = "0.25.0"
@@ -59,7 +59,7 @@ tree-sitter-zig = "1.1.2"
 # to compile in either product.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 # SVG rasterising (src/image.rs); GUI adapters enable embedded raster data explicitly.
-resvg = { version = "0.50.0", default-features = false }
+resvg = { version = "0.51.0", default-features = false }
 
 # Markdown (src/markdown): parsing only; the exact version Lenz pinned.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
@@ -67,7 +67,7 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 # Themes (src/theme): user theme files, the saved selection, following Omarchy's current theme.
 toml = "1.1.8"
 serde_json = "1"
-notify = "8.2.0"
+notify = "9.0.1"
 async-channel = "2.5.0"
 
 # The syntax arena's mapping and `malloc_trim` (src/syntax_arena.rs, src/highlight.rs).
@@ -75,7 +75,7 @@ async-channel = "2.5.0"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Memory"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Memory"] }
 
 [dev-dependencies]
 # Disposable theme directories.

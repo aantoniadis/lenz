@@ -27,7 +27,7 @@ serde = { version = "1", features = ["derive"] }
 # Cargo manifests, for rust-analyzer's workspace discovery (already in the tree through lenz-content).
 toml = "1.1.8"
 # Following external file changes; the version lenz-content already uses.
-notify = "8.2.0"
+notify = "9.0.1"
 # Literal text search (ripgrep's libraries).
 grep-searcher = "0.1"
 grep-regex = "0.1"
