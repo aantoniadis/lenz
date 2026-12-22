@@ -38,11 +38,12 @@ sys.exit(not (stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid() and not s.st_m
     fi
 fi
 # glibc before 2.38 has no strlcpy, which the PostgreSQL parser's C library expects (see packaging/glibc-strlcpy.h);
-# only that library's make reads CPPFLAGS.
+# only that library is built by make, so its flags reach it through make: cc-rs hands an exported CPPFLAGS to every
+# crate's C and assembly.
 # (macOS has no GNU_LIBC_VERSION: getconf fails there, which pipefail would make fatal)
 glibc=$( (getconf GNU_LIBC_VERSION 2> /dev/null || true) | sed -n 's/^glibc 2\.\([0-9]*\).*/\1/p')
 if [[ -n $glibc && $glibc -lt 38 ]]; then
-    export CPPFLAGS="${CPPFLAGS:+$CPPFLAGS }-include $PWD/packaging/glibc-strlcpy.h"
+    export MAKEFLAGS="${MAKEFLAGS:+$MAKEFLAGS }CPPFLAGS=-include\\ $PWD/packaging/glibc-strlcpy.h"
 fi
 artifact_json=$(mktemp)
 trap 'rm -f "$artifact_json"' EXIT
