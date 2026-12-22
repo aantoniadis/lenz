@@ -75,6 +75,37 @@ pub fn toggle_mark(on: Option<bool>) -> &'static str {
     match on { Some(true) => "✓ ", Some(false) => "○ ", None => "" }
 }
 
+/// The language of a text file that has none.
+pub const PLAIN_TEXT: &str = "Plain Text";
+
+/// The caret's `line:column` or the top line of a file without one, in words; an image's size stays as it is.
+pub fn position_label(at: &str) -> String {
+    let (mode, place) = at.rsplit_once("  ").unwrap_or(("", at));
+    match place.split_once(':').filter(|(l, c)| [l, c].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) {
+        Some((line, column)) => format!("{mode}{}Ln {line}, Col {column}", if mode.is_empty() { "" } else { "  " }),
+        None => at.replacen("Line ", "Ln ", 1),
+    }
+}
+
+/// A language as the status bar names it.
+pub fn language_name(language: lenz_content::highlight::Language) -> String {
+    use lenz_content::highlight::Language as L;
+    match language {
+        L::Cpp => "C++".into(),
+        L::CSharp => "C#".into(),
+        L::Php => "PHP".into(),
+        L::Tsx => "TSX".into(),
+        L::Html => "HTML".into(),
+        L::Xml => "XML".into(),
+        L::Css => "CSS".into(),
+        L::Json => "JSON".into(),
+        L::Yaml => "YAML".into(),
+        L::Toml => "TOML".into(),
+        L::Sql => "SQL".into(),
+        other => format!("{other:?}"),
+    }
+}
+
 impl Session {
     /// Frequent actions in both toolbars. Overflow remains available in the command menu.
     pub fn toolbar(&self) -> Vec<(CommandId, &'static str)> {

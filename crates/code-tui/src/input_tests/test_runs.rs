@@ -96,7 +96,7 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
     assert!(draw_screen(&mut a, 100, 30).contains("Run “Api matches”"));
 
     // A click under an open dialog runs nothing.
-    key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
+    key(&mut a, KeyCode::F(1), KeyModifiers::NONE);
     assert!(a.modal.is_some());
     buffer(&mut a, 100, 30);
     click_line(&mut a, 2);

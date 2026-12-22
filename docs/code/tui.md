@@ -426,13 +426,18 @@ them, and some terminals (GNOME Terminal among them) keep Shift-F10 for their ow
 
 ## Controls
 
-F10 opens the command palette; `:` is an alias outside source input mode. Type to filter, use the arrows and Enter to run. It includes all shared
-commands, their setting states and disabled reasons, including provider controls and features without a terminal
+F10 opens the command list: Search Everywhere on its Actions tab, as on the desktop. `:` is an alias outside source input
+mode. Before you type, the commands stand under their groups' names and those that cannot run now come last, each with its
+reason. Type to filter, use the arrows and Enter to run. The list includes all shared
+commands and their setting states, including provider controls and features without a terminal
 shortcut. F1 opens wrapped, scrollable help; F2 opens language-server status and recovery.
-A dedicated toolbar above the tabs exposes Menu, navigation and the branch selector.
-The footer reserves separate language-server, message, cursor-position and Commands areas.
+The top bar holds the menu (☰), Back and Forward, the project and its Git branch, the **Search or run a command** field and
+help (`?`). The status bar holds the switches of the Explorer, Terminal, Problems and Results panels, then the current
+message, then folder trust, the agent, the SQL dialect, the language server, the caret's place, the language and the
+encoding. As the window narrows the least needed items leave first. A click on the caret's place opens Go to Line, one on
+the encoding opens the status details.
 Long messages end with an ellipsis: click the message or press Shift+F2 for a wrapped, scrollable
-status snapshot; Ctrl+C copies the full text through the terminal clipboard. Routine server-memory
+status snapshot; Ctrl+C copies the full text through the terminal clipboard. The activity log opens from the command list. Routine server-memory
 samples stay in details. Narrow layouts keep actions available through F10. Esc dismisses a modal before underlying
 controls can receive input. Lenz Code modals also consume view-switching and quit keys. Ctrl-Q requests closure of the current independent view; F8 and Shift-F8 switch views. New Window
 in the palette opens an independent terminal view. Independent views are the terminal's [project tabs](README.md#project-tabs):
@@ -536,7 +541,7 @@ the Last saved pane remains read-only.
 **Search Everywhere** has the same All / Files / Symbols / Actions scopes as the GUI. Type to fuzzy-match,
 Tab / Shift+Tab changes scope while keeping the query, arrows/Page/Home/End select, Enter opens/runs and Esc
 closes. Scope tabs and rows are clickable when they fit; narrow windows show the current scope and keep Tab
-cycling. Results show their kind, path or action group, setting value, shortcut and disabled reason; only visible
+cycling. Results show their icon, path or action group, setting value and shortcut or disabled reason; only visible
 rows are formatted. Long Unicode queries keep their typed tail and caret in view. Empty queries favor recent
 files; file searches retain `name:line[:column]`. The shared core caps results at 100 and rejects stale replies
 and clicks. Symbol search uses the project declaration index without requiring an LSP and reports its limits.
@@ -553,14 +558,13 @@ multiplexers and SSH paths may omit them; **Ctrl-K** and the catalog's Search Ev
 typing, selection, held-key repeats and focus loss do not count as double Shift. Ordinary held arrows and query
 characters continue to repeat. Ctrl-Shift-N now finds files; New Window remains in the command palette.
 
-The toolbar's **☰ Menu** opens the same dropdown as the GUI's ☰ button: the File, Edit, View, Navigate, Find, Git, Language Servers
+The top bar's **☰** opens the same dropdown as the GUI's ☰ button: the File, Edit, View, Navigate, Find, Git, Language Servers
 and SQL groups with task submenus, All commands…, then below a line Change theme, About, Keyboard Shortcuts, Close
 Window and Quit All Windows; Enter or → opens a group, ← or Esc goes back, and a
-disabled command's reason shows in the footer. The F10 palette labels commands with the same groups; type a group
-name followed by `:` to filter that group. The GUI additionally has a clickable
-Commands button in its status bar; the terminal keeps F10 / Ctrl-Shift-P access to the same catalog.
+disabled command's reason shows in the footer. The command list has the same groups; type a group's name to find its
+commands.
 
-The toolbar follows the GUI: explorer toggle, Back/Forward, SVG Source/Image and the Git branch selector. Find File, Search and comparisons remain in their menus and shortcuts.
+The top bar follows the GUI, SVG Source/Image included. Find File, Search and comparisons remain in their menus and shortcuts.
 Markdown's **Preview / Source** button sits at the right edge of its file header; each split pane controls its
 own document, focusing that pane before switching. **Open Markdown Preview to the Side** (F10, the source's
 right-click menu) shows a preview beside the source that follows the typing; a left click in a preview sets the
@@ -640,7 +644,8 @@ as in the comparison TUI. **File Icons** in the View menu turns them off (and on
 remembered and shared with the GUI reader, which then hides its file icons too. `LENZ_ICONS=plain|nerd`
 overrides it for one run, until File Icons is toggled. Configure a [Nerd Font Mono](https://www.nerdfonts.com/)
 in your terminal, for example JetBrainsMono Nerd Font Mono, so icons occupy one cell; fonts are never installed
-or changed by the app. Active reading tabs use
+or changed by the app. With `NO_COLOR` set the app sends no colours: bold, underlines and the bar at a row's start mark
+what is selected, and a changed line shows its letter in place of the coloured bar. Active reading tabs use
 bold accent text and an underline when focused; pane headings and rounded dialogs follow the selected theme.
 Files use the GUI reader's file-type glyphs and colors, including special names such as `Cargo.toml`,
 `Dockerfile` and `.gitignore`. Folder icons distinguish open and closed directories.

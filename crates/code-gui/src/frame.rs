@@ -2,7 +2,7 @@
 //! right of the tabs, and the status bar with the panels' switches left and the file's state right. Labels are set in
 //! the interface font ([`lenz_gpui::ui::Ui`]); the files keep their cells.
 use super::*;
-use code_core::search::ResultsKind;
+use code_core::{chrome::{language_name, position_label}, search::ResultsKind};
 use lenz_gpui::{icons as glyphs, ui::{self, Chrome}};
 
 /// The interface's text size, and a length given at a 13 px one.
@@ -65,38 +65,8 @@ pub(super) struct StatusItem {
     bare: u8,
 }
 
-/// The language of a text file that has none.
-const PLAIN_TEXT: &str = "Plain Text";
-
 /// How far the status bar gives way: each step drops or shortens one more kind of item.
 const FITS: u8 = 8;
-
-/// The caret's `line:column` or the top line of a file without one, in words; an image's size stays as it is.
-pub(super) fn position_label(at: &str) -> String {
-    let (mode, place) = at.rsplit_once("  ").unwrap_or(("", at));
-    match place.split_once(':').filter(|(l, c)| [l, c].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) {
-        Some((line, column)) => format!("{mode}{}Ln {line}, Col {column}", if mode.is_empty() { "" } else { "  " }),
-        None => at.replacen("Line ", "Ln ", 1),
-    }
-}
-
-fn language_name(language: lenz_content::highlight::Language) -> String {
-    use lenz_content::highlight::Language as L;
-    match language {
-        L::Cpp => "C++".into(),
-        L::CSharp => "C#".into(),
-        L::Php => "PHP".into(),
-        L::Tsx => "TSX".into(),
-        L::Html => "HTML".into(),
-        L::Xml => "XML".into(),
-        L::Css => "CSS".into(),
-        L::Json => "JSON".into(),
-        L::Yaml => "YAML".into(),
-        L::Toml => "TOML".into(),
-        L::Sql => "SQL".into(),
-        other => format!("{other:?}"),
-    }
-}
 
 /// A command's icon where a bar shows it as one.
 fn button_icon(id: CommandId) -> Option<char> {
@@ -266,13 +236,13 @@ impl ReaderView {
             Slot::Claude => width("Agent: not connected"),
             Slot::Server => self.server_room(),
             Slot::Position => self.position_room(),
-            Slot::Language => ["JavaScript", "TypeScript", PLAIN_TEXT].map(width).into_iter().fold(0.0, f32::max),
+            Slot::Language => ["JavaScript", "TypeScript", code_core::chrome::PLAIN_TEXT].map(width).into_iter().fold(0.0, f32::max),
             Slot::Encoding => width("UTF-8"),
             _ => 0.0,
         };
         if !position.is_empty() { right.push(item(Slot::Position, None, position, Tone::Quiet, Some(CommandId::GoToLine), 6)); }
         if !plain && let Some(doc) = state.current_source().filter(|d| d.image().is_none()) {
-            right.push(item(Slot::Language, None, doc.language().map_or_else(|| PLAIN_TEXT.to_owned(), language_name), Tone::Quiet, None, 2));
+            right.push(item(Slot::Language, None, doc.language().map_or_else(|| code_core::chrome::PLAIN_TEXT.to_owned(), language_name), Tone::Quiet, None, 2));
             right.push(item(Slot::Encoding, None, doc.encoding().to_owned(), Tone::Quiet, Some(CommandId::StatusDetails), 1));
         }
         let message = self.session.status_message();

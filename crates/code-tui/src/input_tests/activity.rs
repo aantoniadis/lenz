@@ -11,8 +11,7 @@ fn activity_log_is_collapsed_scrollable_and_never_edits_the_document() {
     for i in 0..80 { a.dispatch(Command::Notice(format!("Warning {i}: connection unavailable"))); }
     draw(&mut a, 100, 30);
     assert!(!a.session.state().activity_log_shown());
-    let b = a.layout.controls.iter().find(|(id, _)| *id == CommandId::ToggleActivityLog).unwrap().1;
-    mouse(&mut a, MouseButton::Left, b.x, b.y); draw(&mut a, 100, 30);
+    a.run(CommandId::ToggleActivityLog); draw(&mut a, 100, 30);
     assert!(a.session.state().activity_log_shown());
     for code in [KeyCode::Home, KeyCode::Up, KeyCode::Char('x'), KeyCode::Delete] { key(&mut a, code, KeyModifiers::NONE); }
     assert!(a.log_scroll > 0);

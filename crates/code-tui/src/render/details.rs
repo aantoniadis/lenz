@@ -57,29 +57,40 @@ impl App {
     }
 }
 
+/// The buttons side by side with their keys.
+fn in_a_row(buttons: &[Button], width: u16) -> bool {
+    buttons.iter().map(|b| b.label.width() + b.key.width() + 6).sum::<usize>() <= usize::from(width) + 1
+}
+
 fn columns(buttons: &[Button], width: u16, max_rows: u16) -> usize {
     let desired = buttons.iter().map(|b| b.label.width() + b.key.width() + 3).max().unwrap_or(1);
     ((width as usize + 1) / (desired + 1)).max(buttons.len().div_ceil(max_rows.max(1) as usize)).clamp(1, buttons.len().max(1))
 }
 
 pub(super) fn footer_rows(buttons: &[Button], width: u16, max_rows: u16) -> u16 {
+    if in_a_row(buttons, width) { return u16::from(!buttons.is_empty()); }
     buttons.len().div_ceil(columns(buttons, width, max_rows)) as u16
 }
 
 pub(super) fn paint_footer(frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, buttons: &[Button], kind: Details, focus: usize, p: &Palette) {
+    use parts::Button as Look;
+    // The focused choice, or the one Enter takes, stands out.
+    let look = |i: usize, b: &Button| if b.disabled { Look::Off } else if b.destructive { Look::Danger } else if b.key == "Enter" || kind == Details::Trust && i == focus { Look::Main } else { Look::Plain };
+    let row = in_a_row(buttons, area.width);
+    let looks: Vec<_> = buttons.iter().enumerate().map(|(i, b)| (b.label.as_str(), b.key.as_str(), look(i, b))).collect();
     let cols = columns(buttons, area.width, area.height);
     let width = area.width.saturating_sub(cols.saturating_sub(1) as u16) / cols as u16;
     let mut rects = Vec::new();
-    for (i, button) in buttons.iter().enumerate() {
+    if row && area.height > 0 { rects = parts::buttons(frame.buffer_mut(), Rect { height: 1, ..area }, &looks, p); }
+    for (i, button) in buttons.iter().enumerate().filter(|_| !row) {
         let x = area.x.saturating_add((i % cols) as u16 * (width + 1)).min(area.right());
         let y = area.y.saturating_add((i / cols) as u16).min(area.bottom());
         let rect = Rect::new(x, y, width.min(area.right() - x), u16::from(y < area.bottom()));
-        let fg = if button.disabled { p.dim } else if button.destructive { p.error } else { p.fg };
-        let bg = if i == focus && !button.destructive && !button.disabled { p.selected_bg } else { p.status_bg };
-        let suffix = if button.key.is_empty() { "]".to_string() } else { format!(" {}]", button.key) };
-        let label = code_core::chrome::ellipsize(&button.label, (width as usize).saturating_sub(suffix.width() + 1));
-        let shown = code_core::chrome::ellipsize(&format!("[{label}{suffix}"), width as usize);
-        line(frame.buffer_mut(), rect, &shown, style(fg, bg).add_modifier(Modifier::BOLD));
+        let key = if button.key.is_empty() { String::new() } else { format!(" {}", button.key) };
+        let label = code_core::chrome::ellipsize(&button.label, (width as usize).saturating_sub(key.width() + 2));
+        let (fg, bg) = match look(i, button) { Look::Off => (p.dim, p.fold_bg), Look::Plain => (p.fg, p.fold_bg), Look::Main => (p.bg, p.accent), Look::Danger => (p.bg, p.error) };
+        fill(frame.buffer_mut(), rect, style(fg, bg));
+        line(frame.buffer_mut(), rect, &code_core::chrome::ellipsize(&format!(" {label}{key} "), width as usize), style(p.readable_on(fg, bg), bg).add_modifier(Modifier::BOLD));
         rects.push(rect);
     }
     match kind {

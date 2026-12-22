@@ -10,7 +10,7 @@ fn project_syntax_palette_checks_unopened_files_and_keeps_coverage_readable_when
     settle(&mut a, |a| a.session.state().project().is_some_and(|p| p.root() == root && matches!(p.coverage(), code_core::project::Coverage::Complete(_))));
     assert!(a.session.state().tabs().is_empty() && a.session.state().results().is_none());
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    let row = a.choices().iter().position(|row| matches!(&row.target, ChoiceTarget::Action(CommandId::CheckProjectSyntax))).unwrap();
+    let row = action_at(&a, CommandId::CheckProjectSyntax).unwrap();
     for _ in 0..row { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     settle(&mut a, |a| a.session.state().results().is_some_and(|r| r.done()));
@@ -22,7 +22,7 @@ fn project_syntax_palette_checks_unopened_files_and_keeps_coverage_readable_when
     assert!(draw_screen(&mut a, 100, 22).contains('!'));
     draw(&mut a, 28, 6);
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    let details = a.choices().iter().position(|row| matches!(&row.target, ChoiceTarget::Action(CommandId::StatusDetails))).unwrap();
+    let details = action_at(&a, CommandId::StatusDetails).unwrap();
     for _ in 0..details { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Details { body, .. }) if body.contains("2 checked") && body.contains("1024 paths")), "{:?}; {}", a.modal.as_ref().map(|m| &m.kind), a.session.status_details());

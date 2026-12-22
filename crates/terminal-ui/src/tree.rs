@@ -66,6 +66,7 @@ pub fn paint<'a>(buf: &mut Buffer, area: Rect, rows: impl IntoIterator<Item = Ro
         let indent = "  ".repeat(entry.depth.min(MAX_INDENT));
         let tone = if entry.disabled.is_some() { p.dim } else { entry.tone };
         let bold = if lit { Modifier::BOLD } else { Modifier::empty() };
+        if lit { buf.set_style(r, crate::frame::current(style(p.fg, bg))); }
         buf.set_stringn(r.x, r.y, format!(" {indent}{mark} {}", entry.icon.label(nerd, entry.label)), r.width as usize, style(tone, bg).add_modifier(bold));
         let name_x = r.x.saturating_add(label_x(&entry, nerd));
         for range in entry.highlight {
@@ -96,6 +97,7 @@ pub fn paint<'a>(buf: &mut Buffer, area: Rect, rows: impl IntoIterator<Item = Ro
         if nerd && icon_x < r.right() && let Some(cell) = buf.cell_mut((icon_x, r.y)) {
             cell.set_fg(color(entry.icon.color_on(p, bg)));
         }
+        if lit { crate::frame::mark(buf, r.x, r.y, p); }
     }
 }
 
@@ -144,7 +146,7 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 20, 3));
         let area = buf.area;
         paint(&mut buf, area, rows(), &p, true, false);
-        assert_eq!([text(&buf, 0), text(&buf, 1), text(&buf, 2)], [" ▾ src              ", "     main.rs    ● ✓ ", "   ▸ deep           "], "three of four rows fit");
+        assert_eq!([text(&buf, 0), text(&buf, 1), text(&buf, 2)], ["▎▾ src              ", "     main.rs    ● ✓ ", "   ▸ deep           "], "three of four rows fit");
         assert_eq!(buf[(3, 0)].style().bg, Some(color(p.selected_bg)));
         assert!(buf[(3, 0)].style().add_modifier.contains(Modifier::BOLD), "the selection is bold with the keys");
         assert_eq!((buf[(6, 1)].style().bg, buf[(8, 1)].style().bg), (Some(color(p.accent)), Some(color(p.sidebar_bg))), "\"ai\" matched");
@@ -200,7 +202,7 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 12, 2));
         let area = buf.area;
         paint(&mut buf, area, shown, &p, true, false);
-        assert_eq!([text(&buf, 0), text(&buf, 1)], ["   ▸ deep   ", "   notes.md "]);
+        assert_eq!([text(&buf, 0), text(&buf, 1)], ["   ▸ deep   ", "▎  notes.md "]);
         assert_eq!(buf[(3, 1)].style().bg, Some(color(p.accent)), "the match");
     }
 }

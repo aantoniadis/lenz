@@ -317,7 +317,7 @@ impl Frame {
             ui.icon(window, cx, fx + 9.0 * k, fy, fh, glyphs::SEARCH, 14.0 * k, p.ink(p.bg).secondary);
             let text = Bounds { origin: gpui::point(px(fx + 30.0 * k), px(fy + (fh - m.line_h) / 2.0)), size: gpui::size(px((fw - 39.0 * k).max(0.0)), px(m.line_h)) };
             if self.query.is_empty() {
-                let ask = match self.scope { Scope::Actions => "Type an action's name", Scope::Files => "Type a file's name or path", Scope::Symbols => "Type a symbol's name", Scope::Recent => "Filter recent files", Scope::All => "Type to search files, symbols and actions" };
+                let ask = self.scope.ask();
                 ui.text(window, cx, fx + 34.0 * k, fy, fh, &ui.fit(ask, body, false, fw - 44.0 * k), body, false, p.ink(p.bg).secondary);
             }
             lenz_gpui::field::paint(lenz_gpui::field::View { text: &self.query, cursor: self.cursor, bounds: text, char_w: self.char_w, active: true }, window, cx, m, p);

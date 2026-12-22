@@ -55,7 +55,7 @@ fn terminal_empty_constructor_renders_and_terminal_focus_keeps_input_out_of_edit
     assert_eq!(source.copy_range(0..source.len_bytes()).unwrap(), "keep\n");
     assert_eq!(std::fs::read(path).unwrap(), b"keep\n");
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    assert_eq!(a.modal.as_ref().map(|m| &m.kind), Some(&Prompt::Commands));
+    assert_eq!(a.modal.as_ref().map(|m| &m.kind), Some(&Prompt::Navigation));
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     key(&mut a, KeyCode::Char('0'), KeyModifiers::CONTROL | KeyModifiers::ALT);
     assert!(!a.session.state().terminal().focused());

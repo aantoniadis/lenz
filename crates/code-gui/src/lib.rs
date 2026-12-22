@@ -1294,7 +1294,7 @@ impl ReaderView {
     }
 
     /// What this view's status bar would say: its message, the caret's place and the room that place keeps.
-    pub fn host_status(&self) -> (String, String, f32) { (self.session.status_message(), frame::position_label(&self.session.status_position()), self.position_room()) }
+    pub fn host_status(&self) -> (String, String, f32) { (self.session.status_message(), code_core::chrome::position_label(&self.session.status_position()), self.position_room()) }
 
     fn dispatch(&mut self, input: impl Into<code_core::session::Input>, cx: &mut Context<Self>) {
         let terminal_before = (self.session.state().terminal().focused(), self.session.state().terminal().active().map(|t| t.id()));

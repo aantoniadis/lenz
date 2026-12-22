@@ -61,7 +61,7 @@ fn the_folder_trust_dialog_takes_input_first_and_enter_or_escape_stay_restricted
     assert!(screen.contains("Stay Restricted") && screen.contains("Lenz Code runs"), "{screen}");
     key(&mut a, KeyCode::End, KeyModifiers::NONE);
     let screen = draw_screen(&mut a, 40, 16);
-    assert!(screen.contains("status bar asks") && screen.contains("again.") && screen.contains("[Trust Tab]"), "{screen}");
+    assert!(screen.contains("bar asks again.") && screen.contains(" Trust Tab "), "{screen}");
     assert!(trust_open(&a));
     // Enter stays restricted, remembered as declined; nothing ran and the file is as it was.
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
@@ -96,7 +96,7 @@ fn the_folder_trust_dialog_takes_input_first_and_enter_or_escape_stay_restricted
     key(&mut a, KeyCode::Char('t'), KeyModifiers::ALT);
     assert!(trust_open(&a) && a.session.folder_trust() == Some(Trust::Declined));
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
-    assert!(draw_screen(&mut a, 100, 24).contains("[Trust Enter]"), "the focused choice takes Enter");
+    assert!(draw_screen(&mut a, 100, 24).contains(" Trust  Enter"), "the focused choice takes Enter");
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(!trust_open(&a));
     assert_eq!(a.session.folder_trust(), Some(Trust::Trusted));
@@ -182,7 +182,7 @@ fn the_folder_trust_dialog_never_trusts_on_escape_then_a_letter() {
     a.dispatch(Command::OpenFolderTrust);
     draw(&mut a, 100, 24);
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
-    assert!(draw_screen(&mut a, 100, 24).contains("[Trust Enter]"), "the focused choice takes Enter");
+    assert!(draw_screen(&mut a, 100, 24).contains(" Trust  Enter"), "the focused choice takes Enter");
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(!trust_open(&a));
     assert_eq!(a.session.folder_trust(), Some(Trust::Trusted));

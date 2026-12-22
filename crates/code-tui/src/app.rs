@@ -37,7 +37,6 @@ pub(crate) enum Focus {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
-    Commands,
     /// The application menu under the toolbar's button: its groups (`None`) or one group's commands.
     Menu(Option<CommandGroup>),
     LanguageServer,
@@ -1281,7 +1280,7 @@ impl App {
             modal.at = at;
         }
     }
-    fn open_navigation(&mut self, scope: Scope) {
+    pub(crate) fn open_navigation(&mut self, scope: Scope) {
         self.close_modal();
         self.prompt(Prompt::Navigation);
         self.dispatch(Command::SearchEverywhere {
@@ -1300,17 +1299,7 @@ impl App {
         self.dispatch(Command::SearchEverywhere { scope, query });
     }
     fn modal_visible_rows(&self) -> usize {
-        let height = self.layout.modal_rows.height as usize;
-        if self
-            .modal
-            .as_ref()
-            .is_some_and(|m| m.kind == Prompt::Navigation)
-            && height >= 4
-        {
-            height / 2
-        } else {
-            height.max(1)
-        }
+        (self.layout.modal_rows.height as usize).max(1)
     }
     fn modal_len(&self) -> usize {
         if self
@@ -1327,6 +1316,8 @@ impl App {
         }
     }
     fn accept_navigation(&mut self, revision: u64, index: usize) {
+        // a heading names no row
+        let Some(&index) = self.navigation_order().get(index) else { return };
         let Some(chosen) = self.session.navigation_choice(revision, index) else {
             return;
         };
@@ -1490,23 +1481,6 @@ impl App {
                     },
                 })
                 .collect(),
-            Prompt::Commands => self
-                .session
-                .command_menu()
-                .into_iter()
-                .map(|a| Choice {
-                    label: format!(
-                        "{}: {}{}",
-                        a.id.group().label(),
-                        code_core::chrome::toggle_mark(a.on),
-                        a.label
-                    ),
-                    detail: a.disabled.map(str::to_owned),
-                    section: None,
-                    disabled: a.disabled,
-                    target: ChoiceTarget::Action(a.id),
-                })
-                .collect(),
             Prompt::Keymap => self
                 .session
                 .keymap()
@@ -1623,7 +1597,6 @@ impl App {
         self.modal.as_ref().map_or_else(String::new, |m| {
             match &m.kind {
                 Prompt::LanguageServer => "Language server status · ↑↓ scroll · Enter runs action",
-                Prompt::Commands => "Commands · type to filter",
                 Prompt::Context { .. } | Prompt::Menu(_) => "",
                 Prompt::Open => "Open file · enter path",
                 Prompt::WorkspaceInput { rename: true } => "Rename symbol · new name · Enter previews · Esc cancels",
@@ -1676,7 +1649,7 @@ impl App {
                     );
                 }
                 Prompt::Siblings { .. } => "Breadcrumb entries",
-                Prompt::Help => "Reader help",
+                Prompt::Help => "Help",
                 Prompt::Details { title, .. } => title,
                 Prompt::Branches => {
                     let Some(b) = self.session.state().branches() else { return String::new() };
@@ -2132,7 +2105,7 @@ impl App {
             }
         }
         if alt && matches!(key.code, KeyCode::Home | KeyCode::End)
-            && matches!(kind, Prompt::Navigation | Prompt::Commands | Prompt::Branches | Prompt::Declarations | Prompt::Symbols | Prompt::Places(_) | Prompt::Keymap | Prompt::ScratchFiles(_) | Prompt::ServerRuntime | Prompt::Siblings { .. } | Prompt::Themes | Prompt::RecentRoots | Prompt::LanguageServer | Prompt::Menu(_) | Prompt::Context { .. } | Prompt::BranchMenu { .. })
+            && matches!(kind, Prompt::Navigation | Prompt::Branches | Prompt::Declarations | Prompt::Symbols | Prompt::Places(_) | Prompt::Keymap | Prompt::ScratchFiles(_) | Prompt::ServerRuntime | Prompt::Siblings { .. } | Prompt::Themes | Prompt::RecentRoots | Prompt::LanguageServer | Prompt::Menu(_) | Prompt::Context { .. } | Prompt::BranchMenu { .. })
         {
             let count = self.modal_len();
             if let Some(modal) = self.modal.as_mut() {
@@ -2252,8 +2225,6 @@ impl App {
                 let height = self.layout.modal_rows.height;
                 let page = if kind == Prompt::Themes {
                     8
-                } else if kind == Prompt::Navigation && height >= 4 {
-                    height / 2
                 } else {
                     height
                 };
@@ -2363,7 +2334,7 @@ impl App {
     }
     fn accept(&mut self) {
         let Some(m) = self.modal.as_ref() else { return };
-        if matches!(m.kind, Prompt::Commands | Prompt::Menu(_) | Prompt::LanguageServer) && self.choices().get(m.at).is_some_and(|c| c.disabled.is_some()) { return; }
+        if matches!(m.kind, Prompt::Menu(_) | Prompt::LanguageServer) && self.choices().get(m.at).is_some_and(|c| c.disabled.is_some()) { return; }
         let (kind, input, secondary, at) =
             (m.kind.clone(), m.input.clone(), m.secondary.clone(), m.at);
         match kind {
@@ -3026,7 +2997,7 @@ impl App {
         }
         let action = match (key.code, ctrl, shift, alt) {
             (KeyCode::F(10), _, _, _) | (KeyCode::Char(':'), false, _, _) => {
-                self.prompt(Prompt::Commands);
+                self.open_navigation(Scope::Actions);
                 return;
             }
             (KeyCode::F(1), _, _, _) | (KeyCode::Char('?'), false, _, _) => {
@@ -3977,10 +3948,14 @@ impl App {
             self.open_menu(None, 0);
             return;
         }
+        if event.kind == MouseEventKind::Down(MouseButton::Left) && self.layout.help.contains(point) {
+            self.prompt(Prompt::Help);
+            return;
+        }
         if event.kind == MouseEventKind::Down(MouseButton::Left)
             && self.layout.command_menus.iter().any(|rect| rect.contains(point))
         {
-            self.prompt(Prompt::Commands);
+            self.open_navigation(Scope::Actions);
             return;
         }
         if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {

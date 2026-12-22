@@ -17,6 +17,9 @@ fn no_color() -> bool {
 pub fn finish(frame: &mut ratatui::Frame) { if no_color() { strip(frame.buffer_mut()); } }
 fn strip(buf: &mut Buffer) { for cell in &mut buf.content { cell.fg = Color::Reset; cell.bg = Color::Reset; } }
 
+/// A changed line's sign in the gutter: a bar in the change's colour, its `letter` where there is no colour to tell by.
+pub fn bar(letter: &'static str) -> &'static str { if no_color() { letter } else { "▎" } }
+
 /// `style` for a current item, underlined when `NO_COLOR` takes its fill away.
 pub fn current(style: Style) -> Style { if no_color() { style.add_modifier(Modifier::UNDERLINED) } else { style } }
 
@@ -121,7 +124,8 @@ pub fn dialog(buf: &mut Buffer, rect: Rect, title: &str, p: &Palette) -> Style {
 
 /// What a dialog's button does: something harmless, what the dialog is for, or something that cannot be undone.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Button { Plain, Main, Danger }
+pub enum Button { Plain, Main, Danger, /// Cannot run now.
+    Off }
 
 /// A dialog's buttons at the right end of `row`, each with its key after it; without the keys where they do not fit, and
 /// where the buttons do not either, the keys and what they do from the last, cut at the end.
@@ -144,9 +148,9 @@ pub fn buttons(buf: &mut Buffer, row: Rect, buttons: &[(&str, &str, Button)], p:
     let mut x = row.right().saturating_sub(width(keys)).max(row.x);
     buttons.iter().map(|(label, key, kind)| {
         let from = x;
-        let fill = match kind { Button::Plain => blend(p.fg, p.status_bg, 16), Button::Main => p.accent, Button::Danger => p.error };
-        let style = ink(p.readable_on(if *kind == Button::Plain { p.fg } else { p.bg }, fill), fill);
-        x = text(buf, x, row.y, row.right(), &format!(" {label} "), if *kind == Button::Plain { style } else { style.add_modifier(Modifier::BOLD) });
+        let fill = match kind { Button::Plain | Button::Off => blend(p.fg, p.status_bg, 16), Button::Main => p.accent, Button::Danger => p.error };
+        let style = ink(match kind { Button::Off => p.dim, Button::Plain => p.readable_on(p.fg, fill), _ => p.readable_on(p.bg, fill) }, fill);
+        x = text(buf, x, row.y, row.right(), &format!(" {label} "), if matches!(kind, Button::Plain | Button::Off) { style } else { style.add_modifier(Modifier::BOLD) });
         if keys { x = text(buf, x + 1, row.y, row.right(), key, ink(p.dim, p.status_bg)) + 1; }
         x = x.min(row.right());
         let cell = Rect::new(from, row.y, x.saturating_sub(from), u16::from(x > from));
@@ -165,13 +169,23 @@ pub fn hints(buf: &mut Buffer, row: Rect, hints: &[(&str, &str)], p: &Palette) {
     }
 }
 
+/// A group's name in a list, then a thin rule to the end of `row`; the rule alone without a name.
+pub fn section(buf: &mut Buffer, row: Rect, name: &str, p: &Palette) {
+    let base = ink(p.dim, p.status_bg);
+    let x = if name.is_empty() { row.x } else { text(buf, row.x + 1, row.y, row.right(), name.trim(), base) + 1 };
+    text(buf, x, row.y, row.right().saturating_sub(u16::from(!name.is_empty())), &"─".repeat(usize::from(row.width)), base.fg(color(blend(p.dim, p.status_bg, 40))));
+}
+
 /// A popup's text field filling `row`: `icon` (or nothing) before it, `hint` in it while it is empty.
 pub fn field(frame: &mut ratatui::Frame, row: Rect, icon: &str, hint: &str, (input, cursor): (&str, crate::Cursor), p: &Palette) {
     if row.width == 0 || row.height == 0 { return; }
     let base = ink(p.fg, p.bg);
     frame.buffer_mut().set_style(row, base);
-    let start = text(frame.buffer_mut(), row.x + 1, row.y, row.right(), icon, base.fg(color(p.dim))) + u16::from(!icon.is_empty());
-    let area = Rect { x: start, width: row.right().saturating_sub(start + 1), ..row };
+    // A tiny field is all text.
+    let area = if row.width < 12 { row } else {
+        let start = text(frame.buffer_mut(), row.x + 1, row.y, row.right(), icon, base.fg(color(p.dim))) + u16::from(!icon.is_empty());
+        Rect { x: start, width: row.right().saturating_sub(start + 1), ..row }
+    };
     crate::paint(frame, crate::Field { text: input, cursor, area, active: true }, base, base.bg(color(p.sel_bg)));
     if input.is_empty() { text(frame.buffer_mut(), area.x + 1, area.y, area.right(), hint, base.fg(color(p.dim))); }
 }

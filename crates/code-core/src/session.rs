@@ -11001,7 +11001,7 @@ impl Session {
         }
         if n.scope == S::Symbols && n.query.is_empty() { parts.push("Type a symbol name".into()); }
         if let Some(message) = &n.message { parts.push(message.clone()); }
-        if n.scope == S::Recent { parts.push("Recent files · F6 forgets".into()); }
+        if n.scope == S::Recent { parts.push("F6 forgets".into()); }
         parts.join(" · ")
     }
 
@@ -11026,8 +11026,8 @@ impl Session {
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
         };
-        // Recent files are bounded to fifty entries; populate immediately for Ctrl-E followed by Enter.
-        if scope == navigation::Scope::Recent {
+        // Recent files and actions are few: listed at once, so that a name typed and Enter right after it runs.
+        if matches!(scope, navigation::Scope::Recent | navigation::Scope::Actions) {
             let found = navigation::rank(snapshot, scope, &query, || true);
             self.complete(Completion::Navigation {request,files,indexed,found});
             return;

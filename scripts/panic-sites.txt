@@ -1,5 +1,5 @@
-unwrap_used 43
+unwrap_used 42
 expect_used 36
 panic 1
 unreachable 18
-string_slice 184
+string_slice 183

@@ -1,6 +1,8 @@
 //! Terminal presentation. Coordinates here are cells; every source hit keeps its UTF-8 byte.
 mod forms;
 mod activity;
+mod bars;
+mod navigation;
 mod terminal;
 mod details;
 #[cfg(feature = "ai")]
@@ -11,13 +13,14 @@ mod result;
 mod walk;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
+use lenz_terminal_ui::frame as parts;
 use lenz_content::icons::Icon;
 use lenz_content::{markdown::BlockKind, scrollbar::Scrollbar, theme::Palette};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
 };
 use code_core::{
     navigation::{Kind, Scope},
@@ -35,6 +38,8 @@ pub(crate) struct Geometry {
     pub controls: Vec<(CommandId, Rect)>,
     /// The toolbar's application menu button.
     pub app_menu: Rect,
+    /// The top bar's `?`.
+    pub help: Rect,
     pub command_menus: Vec<Rect>,
     pub tree: Rect,
     /// The file panes' area: split by the shared layout's share, dragged at the panes' boundary.
@@ -435,7 +440,7 @@ impl App {
             let kind = r.kind.unwrap_or("");
             let kind_width = (kind.width() as u16+1).min(at.width/2);
             let label_area = Rect::new(at.x+1,at.y,at.width.saturating_sub(kind_width+1),1);
-            if selected { line(frame.buffer_mut(),Rect::new(at.x,at.y,1,1),"›",style(p.accent,bg).add_modifier(Modifier::BOLD)); }
+            if selected { parts::mark(frame.buffer_mut(), at.x, at.y, p); }
             let matches = c.matches(&r.label);
             let mut spans = Vec::new(); let mut offset=0;
             for matched in matches {
@@ -499,6 +504,7 @@ impl App {
             let at = row(popup, (i - first) as u16);
             fill(frame.buffer_mut(), at, style(p.fg, bg));
             line(frame.buffer_mut(), at, &code_core::chrome::ellipsize(&label(a), width as usize), style(if a.unavailable.is_some() { p.dim } else { p.fg }, bg));
+            if i == c.selected { parts::mark(frame.buffer_mut(), at.x, at.y, p); }
         }
         if let Some(reason) = reason {
             let at = Rect::new(left, popup.bottom(), width, 1);
@@ -763,17 +769,7 @@ impl App {
                 screen.width.saturating_sub(4).min(88),
                 screen.height.saturating_sub(4).min(24),
             );
-            frame.render_widget(Clear, popup);
-            frame.render_widget(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(color(p.border)))
-                    .title(format!(" {} · Esc closes ", doc.title))
-                    .title_style(style(p.fg, p.status_bg).add_modifier(Modifier::BOLD))
-                    .style(style(p.fg, p.status_bg)),
-                popup,
-            );
+            parts::popup(frame.buffer_mut(), popup, &format!("{} · Esc closes", doc.title), p);
             frame.render_widget(
                 Paragraph::new(doc.preview.doc.text.as_str())
                     .wrap(Wrap { trim: false })
@@ -790,194 +786,6 @@ impl App {
         self.sync_prompts();
     }
 
-    fn draw_toolbar(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, p: &Palette) {
-        fill(frame.buffer_mut(), area, style(p.fg, p.header_bg));
-        let menu = " ☰ Menu ";
-        let width = (menu.width() as u16).min(area.width);
-        let rect = Rect::new(area.x, area.y, width, 1);
-        let open = self
-            .modal
-            .as_ref()
-            .is_some_and(|m| matches!(m.kind, Prompt::Menu(_)));
-        let st = style(p.fg, if open { p.selected_bg } else { p.header_bg }).add_modifier(Modifier::BOLD);
-        fill(frame.buffer_mut(), rect, st);
-        line(
-            frame.buffer_mut(),
-            rect,
-            &code_core::chrome::ellipsize(menu, width as usize),
-            st,
-        );
-        geometry.app_menu = rect;
-        let mut x = rect.right().saturating_add(1);
-        for (id, label) in self.session.toolbar() {
-            let label = if id == CommandId::GitBranches { self.session.branch_label().unwrap_or_else(|| label.into()) } else { label.into() };
-            let room = area.right().saturating_sub(x);
-            if room < 3 { break; }
-            let label = code_core::chrome::ellipsize(&label, room.saturating_sub(2) as usize);
-            let width = (label.width() + 2) as u16;
-            if width > area.right().saturating_sub(x) {
-                break;
-            }
-            let rect = Rect::new(x, area.y, width, 1);
-            let disabled = self.session.disabled(id).is_some();
-            let active = id == CommandId::ToggleExplorer && self.tree_shown;
-            let bg = if active { p.selected_bg } else { p.header_bg };
-            let st = style(if disabled { p.dim } else { p.fg }, bg).add_modifier(if active {
-                Modifier::BOLD | Modifier::UNDERLINED
-            } else {
-                Modifier::empty()
-            });
-            fill(frame.buffer_mut(), rect, st);
-            line(frame.buffer_mut(), rect, &format!(" {label} "), st);
-            geometry.controls.push((id, rect));
-            x = rect.right().saturating_add(1);
-        }
-    }
-
-    fn draw_status(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, p: &Palette) {
-        fill(frame.buffer_mut(), area, style(p.fg, p.status_bg));
-        let commands = if area.width >= 120 { " F10 Commands " } else { " F10 " };
-        let commands_width = (commands.width() as u16).min(area.width);
-        let commands_rect = Rect::new(area.right() - commands_width, area.y, commands_width, 1);
-        line(
-            frame.buffer_mut(),
-            commands_rect,
-            &code_core::chrome::ellipsize(commands, commands_width as usize),
-            style(p.fg, p.status_bg).add_modifier(Modifier::UNDERLINED),
-        );
-        geometry.command_menus.push(commands_rect);
-        if self.focus == Focus::Tree && let Some(row) = self.session.state().tree_rows().nth(self.tree_at)
-            && let Some(hint) = self.session.state().archive_tree().hint(&row.path) {
-            let message = if area.width >= 80 {
-                self.session.state().archive_tree().display_path(&row.path).map_or_else(|| hint.to_owned(), |path| format!("{hint} · {path}"))
-            } else { hint.to_owned() };
-            let rect = Rect::new(area.x, area.y, area.width.saturating_sub(commands_width), 1);
-            line(frame.buffer_mut(), rect, &code_core::chrome::ellipsize(&message, rect.width as usize), style(p.fg, p.status_bg));
-            return;
-        }
-        // A host (Lenz SQL) presents its own status: no log item.
-        let log_width = if self.session.state().plain() { 0 } else { 10.min(area.width.saturating_sub(commands_width)) };
-        let log_rect = Rect::new(commands_rect.x.saturating_sub(log_width), area.y, log_width, 1);
-        if log_width > 0 {
-            line(frame.buffer_mut(), log_rect, &format!("Logs ({})", self.session.state().activity_log().len()), style(p.accent, p.status_bg));
-            geometry.controls.push((CommandId::ToggleActivityLog, log_rect));
-        }
-        // "Details" left of the log: Status Details (Shift+F2), named where it can be found; narrow terminals keep the
-        // key and the menus.
-        let details_width = if area.width >= 120 { 8u16 } else { 0 };
-        let details_rect = Rect::new(log_rect.x.saturating_sub(details_width), area.y, details_width, 1);
-        if details_width > 0 {
-            line(frame.buffer_mut(), details_rect, "Details ", style(p.accent, p.status_bg));
-            geometry.controls.push((CommandId::StatusDetails, details_rect));
-        }
-        // "Results (4)" left of the details while the results panel is hidden; a click shows it again.
-        let hidden = self.session.hidden_results_label().map(|label| format!("{label} ")).unwrap_or_default();
-        let results_width = (hidden.width() as u16).min(area.width.saturating_sub(commands_width + log_width + details_width) / 3);
-        let results_rect = Rect::new(details_rect.x.saturating_sub(results_width), area.y, results_width, 1);
-        if results_width > 0 {
-            line(frame.buffer_mut(), results_rect, &code_core::chrome::ellipsize(&hidden, results_width as usize), style(p.accent, p.status_bg));
-            geometry.controls.push((CommandId::ToggleResults, results_rect));
-        }
-        let available = area.width.saturating_sub(commands_width + log_width + details_width + results_width);
-        let state = self.session.state();
-        let (server_label, server_action) = self.session.language_server_control();
-        let lsp = if server_label.is_empty() { String::new() } else { format!(" {server_label} [F2] ") };
-        let sql = self.session.sql_dialect_label().map(|label| format!(" {label} ")).unwrap_or_default();
-        let save_notice = area.width < 60 && state.active().and_then(|tab| state.view(tab.id()))
-            .is_some_and(|view| view.save_status().message().is_some());
-        let position = match self.independent_view {
-            Some((index, count)) => format!(
-                " {} · View {index}/{count} ",
-                self.session.status_position()
-            ),
-            None => format!(" {} ", self.session.status_position()),
-        };
-        let position_width = if save_notice { 0 } else { (position.width() as u16).min(available / 2) };
-        let position_rect = Rect::new(area.x, area.y, position_width, 1);
-        line(
-            frame.buffer_mut(),
-            position_rect,
-            &code_core::chrome::ellipsize(&position, position_width as usize),
-            style(p.fg, p.status_bg),
-        );
-        // The position opens Go to Line, as in the GUI.
-        if position_width > 0 && !position.trim().is_empty() {
-            geometry.controls.push((CommandId::GoToLine, position_rect));
-        }
-        let available = available.saturating_sub(position_width);
-        let lsp_width = if save_notice { 0 } else { (lsp.width() as u16).min(available / 2) };
-        let lsp_rect = Rect::new(position_rect.right(), area.y, lsp_width, 1);
-        let attention = state.provider().is_some_and(|v| {
-            matches!(
-                v.status,
-                code_core::semantics::Status::Missing(_)
-                    | code_core::semantics::Status::Failed(_)
-                    | code_core::semantics::Status::Disabled
-                    | code_core::semantics::Status::Restricted(_)
-            )
-        });
-        line(
-            frame.buffer_mut(),
-            lsp_rect,
-            &code_core::chrome::ellipsize(&lsp, lsp_width as usize),
-            style(if attention { p.error } else { p.accent }, p.status_bg)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        );
-        if !state.hidden(server_action) { geometry.controls.push((server_action, lsp_rect)); }
-        // The SQL dialect the file is written for, including "not set": never assumed, always visible.
-        let sql_width = if save_notice { 0 } else { (sql.width() as u16).min(available.saturating_sub(lsp_width) / 2) };
-        let sql_rect = Rect::new(lsp_rect.right(), area.y, sql_width, 1);
-        if sql_width > 0 {
-            line(
-                frame.buffer_mut(),
-                sql_rect,
-                &code_core::chrome::ellipsize(&sql, sql_width as usize),
-                // A host's warning about the active file (Lenz SQL's Production connections) colours it.
-                style(if state.host_warns_active() { p.error } else { p.accent }, p.status_bg).add_modifier(Modifier::UNDERLINED),
-            );
-            if !state.hidden(CommandId::SqlDialect) { geometry.controls.push((CommandId::SqlDialect, sql_rect)); }
-        }
-        // "Restricted" while the open folder is not trusted (Lenz runs no code from it), in the message's room: a click
-        // opens the folder-trust dialog.
-        let restricted = self.session.restricted_label().map(|label| format!(" {label} ")).unwrap_or_default();
-        let restricted_width = (restricted.width() as u16).min(results_rect.x.saturating_sub(sql_rect.right()) / 2);
-        let restricted_rect = Rect::new(results_rect.x.saturating_sub(restricted_width), area.y, restricted_width, 1);
-        if restricted_width > 0 {
-            line(frame.buffer_mut(), restricted_rect, &code_core::chrome::ellipsize(&restricted, restricted_width as usize), style(p.error, p.status_bg).add_modifier(Modifier::BOLD));
-            geometry.controls.push((CommandId::FolderTrust, restricted_rect));
-        }
-        // The agent in Lenz's terminal: a click does what it needs next. Cut short it would say nothing, so in a
-        // narrow terminal it is the first to make room, and only what waits for the user comes before the message.
-        let room = restricted_rect.x.saturating_sub(sql_rect.right());
-        let claude = self.session.claude_status().zip(self.session.claude_click()).filter(|(status, _)| status.label().width() as u16 + 2 <= if status.waits() { room } else { room / 2 });
-        let claude_width = claude.map_or(0, |(status, _)| status.label().width() as u16 + 2);
-        let claude_rect = Rect::new(restricted_rect.x.saturating_sub(claude_width), area.y, claude_width, 1);
-        if let Some((status, id)) = claude {
-            line(frame.buffer_mut(), claude_rect, &format!(" {} ", status.label()),
-                style(if status.waits() { p.accent } else { p.fg }, p.status_bg).add_modifier(Modifier::UNDERLINED));
-            geometry.controls.push((id, claude_rect));
-        }
-        let message_rect = Rect::new(
-            sql_rect.right(),
-            area.y,
-            claude_rect.x.saturating_sub(sql_rect.right()),
-            1,
-        );
-        let message = self.session.status_message();
-        // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
-        let message = if message.is_empty() { self.session.caret_test_tooltip().or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
-        line(
-            frame.buffer_mut(),
-            message_rect,
-            &code_core::chrome::ellipsize(&format!(" {message}"), message_rect.width as usize),
-            style(p.fg, p.status_bg),
-        );
-        // A cell is a control only while it says something; blank space between cells does nothing.
-        if !message.is_empty() {
-            geometry.controls.push((CommandId::StatusDetails, message_rect));
-        }
-    }
-
     fn draw_tree(&mut self, frame: &mut ratatui::Frame, area: Rect, p: &Palette) {
         if area.is_empty() {
             return;
@@ -985,28 +793,15 @@ impl App {
         fill(frame.buffer_mut(), area, style(p.fg, p.sidebar_bg));
         let state = self.session.state();
         let archive = state.project().is_none() || state.tree_rows().nth(self.tree_at).is_some_and(|row| state.archive_tree().is_virtual(&row.path));
-        let title = state.explorer_search().label().or_else(|| if archive { state.archive_tree().title() } else { None }).map(std::borrow::Cow::Owned)
+        let searched = state.explorer_search().label().or_else(|| if archive { state.archive_tree().title() } else { None });
+        let named = searched.is_some();
+        let title = searched.map(std::borrow::Cow::Owned)
             .unwrap_or_else(|| state.project().map(|p| p.root().file_name().unwrap_or_default().to_string_lossy()).unwrap_or_else(|| "Files".into()));
-        line(
-            frame.buffer_mut(),
-            area,
-            &format!(
-                " {}",
-                Icon::FolderOpen.label(
-                    self.nerd_icons(),
-                    &title
-                )
-            ),
-            style(
-                if self.focus == Focus::Tree {
-                    p.accent
-                } else {
-                    p.fg
-                },
-                p.header_bg,
-            )
-            .add_modifier(Modifier::BOLD),
-        );
+        // What is searched for or browsed takes the panel's name; else that, and the project beside it.
+        let fits = title.width() + 16 <= usize::from(area.width);
+        let (name, about) = if named || !fits && frame.area().width < 60 { (title.as_ref(), "") } else { ("Explorer", if fits { title.as_ref() } else { "" }) };
+        lenz_terminal_ui::frame::heading(frame.buffer_mut(), Rect { width: area.width.saturating_sub(3), height: 1, ..area }, name, about, self.focus == Focus::Tree, p);
+        fill(frame.buffer_mut(), Rect { x: area.right() - area.width.min(3), width: area.width.min(3), height: 1, ..area }, style(p.fg, p.header_bg));
         // A moved highlight comes into view; a wheel-scrolled view keeps it where it is.
         let rows = self.session.state().tree_rows();
         let (len, height) = (rows.clone().count(), area.height.saturating_sub(1) as usize);
@@ -1093,7 +888,7 @@ impl App {
             if width == 0 { break; }
             right -= width;
             let rect = Rect::new(right, area.y, width, 1);
-            line(frame.buffer_mut(), rect, &format!(" {label} "), style(p.accent, p.header_bg));
+            line(frame.buffer_mut(), rect, &format!(" {label} "), style(p.fg, p.header_bg));
             geometry.controls.push((id, rect));
         }
         // The found count and progress up to the buttons, ending in `…` when cut.
@@ -1194,6 +989,7 @@ impl App {
                     frame.buffer_mut().set_style(Rect::new(from, r.y, to - from, 1), st);
                 }
             }
+            if i == self.results_at && self.focus == Focus::Results { lenz_terminal_ui::frame::mark(frame.buffer_mut(), r.x, r.y, p); }
         }
         if list_width < area.width
             && let Some(preview) = results.preview()
@@ -1274,13 +1070,7 @@ impl App {
         geometry.modal = area;
         geometry.modal_rows = Rect::default();
         if area.width < 3 || area.height < 3 { return; }
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(color(if find.is_some_and(|f| f.error().is_some()) { p.error } else { p.border })))
-                .style(style(p.fg, p.status_bg)),
-            area,
-        );
+        parts::popup(frame.buffer_mut(), area, "", p);
         let content = inner(area);
         let o = self.session.find_options();
         let counter = find.map(|f| f.counter()).unwrap_or_default();
@@ -1333,8 +1123,9 @@ impl App {
             let footer = self.find_hover.filter(|id| geometry.find_marks.iter().any(|(m, _)| m == id)).map(|id| self.session.find_terminal_tooltip(id))
                 .or_else(|| find.and_then(|f| f.error()).map(str::to_owned))
                 .unwrap_or_else(|| if modal.secondary_focus { FIND_HINT } else { FIND_QUERY_HINT }.to_owned());
-            let tone = if find.is_some_and(|f| f.error().is_some()) && self.find_hover.is_none() { p.error } else { p.dim };
-            line(frame.buffer_mut(), row(content, content.height - 1), &footer, style(tone, p.status_bg));
+            let at = row(content, content.height - 1);
+            if footer == FIND_HINT || footer == FIND_QUERY_HINT { parts::hints(frame.buffer_mut(), at, &hints(&footer), p); }
+            else { line(frame.buffer_mut(), at, &footer, style(if self.find_hover.is_none() { p.readable_on(p.error, p.status_bg) } else { p.dim }, p.status_bg)); }
         }
     }
 
@@ -1372,7 +1163,7 @@ impl App {
         let refused = self.session.search_refusal(&modal.input);
         let hint = match &refused {
             Some(e) => format!("{e} — fix the expression to search"),
-            None => "Enter search · Tab switch field · Alt+C/W/R options · Esc close".to_owned(),
+            None => "Enter searches · Tab other field · Alt+C/W/R options · Esc closes".to_owned(),
         };
         let hint = wrap_text(&hint, inner_w.max(1) as usize);
         let toggles_y = 5;
@@ -1383,21 +1174,7 @@ impl App {
         if area.is_empty() {
             return;
         }
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(color(p.border)))
-                .title(" Search in Project ")
-                .title_style(
-                    Style::default()
-                        .fg(color(p.fg))
-                        .add_modifier(Modifier::BOLD),
-                )
-                .style(style(p.fg, p.status_bg)),
-            area,
-        );
+        parts::dialog(frame.buffer_mut(), area, "Search in Project", p);
         let content = inner(area);
         let content = Rect::new(
             content.x.saturating_add(1),
@@ -1458,203 +1235,17 @@ impl App {
                 frame.buffer_mut(),
                 rect,
                 label,
-                if on {
-                    style(p.accent, p.selected_bg).add_modifier(Modifier::BOLD)
-                } else {
-                    style(p.fg, p.bg)
-                },
+                if on { parts::on(p).add_modifier(Modifier::BOLD) } else { style(p.fg, p.status_bg) },
             );
             geometry.search_toggles.push((*id, rect));
         }
+        if let ([keys], None) = (hint.as_slice(), &refused) { parts::hints(frame.buffer_mut(), row(content, hint_y), &hints(keys), p); return; }
         for (i, text) in hint.iter().enumerate() {
             line(
                 frame.buffer_mut(),
                 row(content, hint_y + i as u16),
                 text,
                 style(if refused.is_some() { p.error } else { p.dim }, p.status_bg),
-            );
-        }
-    }
-
-    fn draw_navigation(
-        &mut self,
-        frame: &mut ratatui::Frame,
-        geometry: &mut Geometry,
-        p: &Palette,
-    ) {
-        let status = self.session.navigation_status();
-        let nerd = self.nerd_icons();
-        let Some(search) = self.session.state().navigation() else {
-            return;
-        };
-        let Some(modal) = &mut self.modal else { return };
-        let area = centered(
-            frame.area(),
-            frame.area().width.saturating_sub(2).min(100),
-            frame.area().height.saturating_sub(2).min(28),
-        );
-        geometry.modal = area;
-        geometry.navigation_revision = Some(search.revision);
-        if area.is_empty() {
-            return;
-        }
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(color(p.border)))
-                .title(if search.scope == Scope::Recent {
-                    " Recent Files "
-                } else {
-                    " Search Everywhere "
-                })
-                .title_style(
-                    Style::default()
-                        .fg(color(p.fg))
-                        .add_modifier(Modifier::BOLD),
-                )
-                .style(style(p.fg, p.status_bg)),
-            area,
-        );
-        let content = inner(area);
-        if content.is_empty() {
-            return;
-        }
-        let mut x = content.x;
-        let scopes: &[Scope] = if search.scope == Scope::Recent {
-            &[Scope::Recent]
-        } else {
-            &Scope::ALL
-        };
-        for &scope in scopes {
-            if content.width < 42 && scope != search.scope {
-                continue;
-            }
-            let label = format!(" {} ", scope.label());
-            let width = (label.width() as u16).min(content.right().saturating_sub(x));
-            if width == 0 {
-                break;
-            }
-            let rect = Rect::new(x, content.y, width, 1);
-            let selected = scope == search.scope;
-            line(
-                frame.buffer_mut(),
-                rect,
-                &label,
-                style(
-                    if selected { p.accent } else { p.dim },
-                    if selected { p.menu_selected(p.status_bg) } else { p.status_bg },
-                )
-                .add_modifier(if selected {
-                    Modifier::BOLD | Modifier::UNDERLINED
-                } else {
-                    Modifier::empty()
-                }),
-            );
-            geometry.navigation_scopes.push((scope, rect));
-            x = x.saturating_add(width + 1);
-        }
-        if content.height > 1 {
-            let r=row(content,1);
-            line(frame.buffer_mut(),r,"› ",style(p.fg,p.status_bg));
-            let area=Rect::new(r.x+2.min(r.width),r.y,r.width.saturating_sub(2),r.height);
-            lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:&modal.input,cursor:Self::field_cursor(modal),area,active:true},style(p.fg,p.status_bg),style(p.fg,p.selected_bg));
-        }
-        let list_y = 2.min(content.height);
-        let reserve = u16::from(content.height > list_y);
-        let list = Rect::new(
-            content.x,
-            content.y + list_y,
-            content.width,
-            content.height.saturating_sub(list_y + reserve),
-        );
-        geometry.modal_rows = list;
-        let row_height = if list.height >= 4 { 2 } else { 1 };
-        let visible = (list.height / row_height).max(1) as usize;
-        modal.at = modal.at.min(search.rows.len().saturating_sub(1));
-        modal.top = modal.top.min(search.rows.len().saturating_sub(visible));
-        if modal.reveal_selection {
-            clamp(&mut modal.at, &mut modal.top, search.rows.len(), visible);
-            modal.reveal_selection = false;
-        }
-        geometry.modal_content_rows = search.rows.len();
-        lenz_terminal_ui::scroll_thumb(frame.buffer_mut(), list.right(), list.y, (visible as u16 * row_height).min(list.height), (search.rows.len(), modal.top, visible), style(p.fg, p.status_bg));
-        for (index, result) in search.rows.iter().enumerate().skip(modal.top).take(visible) {
-            let screen = ((index - modal.top) * row_height as usize) as u16;
-            if screen >= list.height {
-                break;
-            }
-            let selected = index == modal.at;
-            let bg = if selected { p.menu_selected(p.status_bg) } else { p.status_bg };
-            let fg = if result.disabled.is_some() {
-                p.dim
-            } else {
-                p.fg
-            };
-            let icon = match result.kind {
-                Kind::File => lenz_content::file_icons::file(&result.label)
-                    .label(nerd, &result.label),
-                Kind::Symbol => Icon::Book.label(nerd, &result.label),
-                Kind::Action => Icon::Commands.label(nerd, &result.label),
-            };
-            let setting = code_core::chrome::toggle_mark(result.on);
-            let label = format!(
-                "{}{}{}  {}{}",
-                if selected { "› " } else { "  " },
-                setting,
-                icon,
-                result.kind.label(),
-                result
-                    .shortcut
-                    .as_deref()
-                    .map(|s| format!("  {s}"))
-                    .unwrap_or_default()
-            );
-            let rect = row(list, screen);
-            fill(frame.buffer_mut(), rect, style(fg, bg));
-            line(
-                frame.buffer_mut(),
-                rect,
-                &label,
-                style(fg, bg).add_modifier(if selected {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-            );
-            geometry.modal_items.push(index);
-            if row_height > 1 {
-                let detail = result.disabled.unwrap_or(&result.detail);
-                let rect = row(list, screen + 1);
-                fill(frame.buffer_mut(), rect, style(p.dim, bg));
-                line(
-                    frame.buffer_mut(),
-                    rect,
-                    &format!("  {detail}"),
-                    style(p.dim, bg),
-                );
-                geometry.modal_items.push(index);
-            }
-        }
-        if search.rows.is_empty() && list.height > 0 {
-            line(
-                frame.buffer_mut(),
-                list,
-                if search.pending {
-                    "  Searching…"
-                } else {
-                    "  No matching results"
-                },
-                style(p.dim, p.status_bg),
-            );
-        }
-        if reserve > 0 {
-            line(
-                frame.buffer_mut(),
-                row(content, content.height - 1),
-                &status,
-                style(p.dim, p.status_bg),
             );
         }
     }
@@ -1721,14 +1312,15 @@ impl App {
             if b.worktrees_only || b.revisions_only {
                 "Enter compares · Alt+Enter actions · Alt+Home/End jumps · Esc closes"
             } else {
-                "Enter selects · → / Alt+Enter actions · Alt+Home/End jumps · Esc closes"
+                "Enter selects · → actions · Alt+Home/End jumps · Esc closes"
             }
         });
+        let nerd = self.nerd_icons();
         let Some(modal) = &mut self.modal else {
             return;
         };
         let context = matches!(modal.kind, Prompt::Context { .. } | Prompt::Menu(_));
-        let action_list = context || matches!(modal.kind, Prompt::Commands | Prompt::LanguageServer);
+        let action_list = context || modal.kind == Prompt::LanguageServer;
         let themes = modal.kind == Prompt::Themes;
         let mut separators = Vec::new();
         let hint = |c: &crate::app::Choice| match c.target { crate::app::ChoiceTarget::Action(id) => self.session.key_hint(id).map_or(0, |key| key.width() + 3), _ => 0 };
@@ -1743,8 +1335,8 @@ impl App {
         } else if let Prompt::Context { x, y, ref entries } = modal.kind {
             // Wide enough for each row's shortcut where the terminal leaves room around it; otherwise as wide as the
             // longest label, and rows whose shortcut no longer fits drop it rather than wrap.
-            let labels = choices.iter().map(|c| c.label.width()).max().unwrap_or(0) + 4;
-            let hinted = choices.iter().map(|c| c.label.width() + hint(c)).max().unwrap_or(0) + 4;
+            let labels = choices.iter().map(|c| c.label.width()).max().unwrap_or(0) + 5;
+            let hinted = choices.iter().map(|c| c.label.width() + hint(c)).max().unwrap_or(0) + 5;
             let width = (if hinted + 4 <= frame.area().width as usize { hinted } else { labels })
                 .max(20)
                 .min(frame.area().width as usize) as u16;
@@ -1771,7 +1363,7 @@ impl App {
             if let Prompt::Details { body, logo: false, .. } = &modal.kind {
                 let longest = body.lines().map(UnicodeWidthStr::width).max().unwrap_or(0) as u16;
                 width = width.min(longest.saturating_add(4).max(44));
-                let inner = width.saturating_sub(2);
+                let inner = width.saturating_sub(4);
                 let rows = wrap_text(body, inner.max(1) as usize).len() as u16;
                 let footer = details::footer_rows(&details_buttons, inner, height.saturating_sub(3));
                 height = height.min(rows.saturating_add(footer).saturating_add(3 + u16::from(footer > 0)));
@@ -1783,24 +1375,14 @@ impl App {
             modal.top = 0;
             return;
         }
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(color(p.border)))
-                .title(if title.is_empty() { String::new() } else { format!(" {title} ") })
-                .title_style(
-                    Style::default()
-                        .fg(color(p.fg))
-                        .add_modifier(Modifier::BOLD),
-                )
-                .style(style(p.fg, p.status_bg)),
-            area,
-        );
+        // A menu and the themes leave the page as it is: it is what they act on, or the preview.
+        // The keys a list's title names stand below it.
+        let (name, title_keys) = if matches!(modal.kind, Prompt::Details { .. }) { (title.clone(), Vec::new()) } else { titled(&title) };
+        let name = if themes { format!("{name} · Current: {}", theme_source.as_deref().unwrap_or_default()) } else { name };
+        if context || themes { parts::popup(frame.buffer_mut(), area, &name, p); } else { parts::dialog(frame.buffer_mut(), area, &name, p); }
         let content = inner(area);
         if matches!(modal.kind, Prompt::Help | Prompt::Details { .. }) {
-            let mut content = content;
+            let mut content = Rect { x: content.x + 1.min(content.width), width: content.width.saturating_sub(2), ..content };
             if let Prompt::Details { kind, .. } = modal.kind {
                 let rows = details::footer_rows(&details_buttons, content.width, content.height.saturating_sub(1)).min(content.height);
                 let footer = Rect::new(content.x, content.bottom().saturating_sub(rows), content.width, rows);
@@ -1864,17 +1446,17 @@ impl App {
             )
         };
         for i in 0..input_rows.min(content.height as usize) {
-            let active=(i==1)==modal.secondary_focus;
-            let prefix=if modal.kind==Prompt::Branches { "Filter: ".to_string() } else if active { "› ".into() } else { "  ".into() };
-            let r=row(content,i as u16);let bg=if modal.kind==Prompt::Branches {p.bg}else{p.status_bg};
-            fill(frame.buffer_mut(),r,style(p.fg,bg));line(frame.buffer_mut(),r,&prefix,style(p.dim,bg));
-            let offset=(prefix.width() as u16).min(r.width);
-            let text=if i==1{&modal.secondary}else{&modal.input};
-            let cursor=modal.editors[i].unwrap_or_else(||if active {Self::field_cursor(modal)}else{Default::default()});
-            lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text,cursor,area:Rect::new(r.x+offset,r.y,r.width.saturating_sub(offset),r.height),active},style(p.fg,bg),style(p.fg,p.selected_bg));
+            let active = (i == 1) == modal.secondary_focus;
+            let r = row(content, i as u16);
+            let text = if i == 1 { &modal.secondary } else { &modal.input };
+            let cursor = modal.editors[i].unwrap_or_else(|| if active { Self::field_cursor(modal) } else { Default::default() });
+            // A list's filter has the search sign, a path or a name typed has none.
+            let filters = matches!(modal.kind, Prompt::Branches | Prompt::Keymap | Prompt::Declarations | Prompt::Symbols | Prompt::Places(_) | Prompt::RecentRoots | Prompt::NewScratch | Prompt::ScratchFiles(_) | Prompt::Siblings { .. });
+            let icon = if filters && nerd { Icon::Search.label(true, "").trim_end().to_owned() } else { "›".to_owned() };
+            parts::field(frame, r, &icon, if filters { "Type to filter" } else { "" }, (text, cursor), p);
         }
         let list_y = input_rows.min(content.height as usize) as u16;
-        let reserve = u16::from(!themes && content.height > list_y);
+        let reserve = u16::from(content.height > list_y);
         geometry.modal_rows = Rect::new(
             content.x,
             content.y + list_y,
@@ -1883,22 +1465,12 @@ impl App {
         );
         let list = geometry.modal_rows;
         // Wrapped details participate in scrolling: selection remains a choice index, top is a visual row.
-        let width = list.width.max(1) as usize;
+        let width = list.width.saturating_sub(1).max(1) as usize;
         let mut rendered = Vec::new();
         if modal.kind == Prompt::Branches {
             let notice = branch_notice.as_deref().or(choices.is_empty().then_some("Nothing matches this filter"));
             if let Some(notice) = notice {
-                for text in wrap_text(notice, width) {
-                    rendered.push((usize::MAX, text, true));
-                }
-            }
-        }
-        if themes {
-            for header in [
-                "↑/↓ choose · Enter select · Esc close".to_owned(),
-                format!("Current: {}", theme_source.as_deref().unwrap_or_default()),
-            ] {
-                for text in wrap_text(&header, width) {
+                for text in wrap_text(&format!("  {notice}"), width) {
                     rendered.push((usize::MAX, text, false));
                 }
             }
@@ -1912,8 +1484,8 @@ impl App {
         for (i, choice) in choices.iter().enumerate() {
             if choice.section != previous_section {
                 if let Some(section) = choice.section {
-                    // The branch picker: a rule above every section, its heading with its size.
-                    if branch_list && !rendered.is_empty() { rendered.push((usize::MAX, "─".repeat(width), true)); }
+                    // The branch picker: room above every section, its heading with its size.
+                    if branch_list && !rendered.is_empty() { rendered.push((usize::MAX, String::new(), true)); }
                     let heading = if branch_list { code_core::branches::section_heading(section, self.session.state().branch_section_len(section, &modal.input)) } else { code_core::branches::branch_section_label(section).to_string() };
                     for text in wrap_text(&heading, width) {
                         rendered.push((usize::MAX, text, true));
@@ -1925,7 +1497,7 @@ impl App {
             if branch_list {
                 let path = matches!(choice.target, crate::app::ChoiceTarget::Branch(code_core::branches::BranchTarget::Worktree(_)));
                 let (name, detail) = code_core::branches::fit_text(&choice.label, choice.detail.as_deref().unwrap_or_default(), path, width.saturating_sub(2));
-                let marker = if i == modal.at { "› " } else { "  " };
+                let marker = "  ";
                 let pad = width.saturating_sub(marker.width() + name.width() + detail.width());
                 if i == modal.at { selected = rendered.len()..rendered.len() + 1; }
                 rendered.push((i, format!("{marker}{name}{}{detail}", " ".repeat(pad)), false));
@@ -1959,7 +1531,7 @@ impl App {
             for (part, text) in wrap_text(&format!("{label}{suffix}"), label_width.saturating_sub(2).max(1))
                 .into_iter()
                 .enumerate()
-                .map(|(part, text)| (part, format!("{}{text}", if part == 0 && i == modal.at { "› " } else { "  " }))) {
+                .map(|(part, text)| (part, format!("  {text}"))) {
                 let text = match shortcut.as_ref().filter(|key| part == 0 && key.width() + 3 < width / 2) {
                     Some(key) => format!("{text}{}{key}", " ".repeat(width.saturating_sub(text.width() + key.width()))),
                     None => text,
@@ -1998,13 +1570,15 @@ impl App {
             };
             let r = row(list, n as u16);
             fill(frame.buffer_mut(), r, style(p.fg, bg));
+            if text.trim_start().starts_with('─') { parts::section(frame.buffer_mut(), r, "", p); continue; }
+            if *i == usize::MAX && *disabled { if !text.is_empty() { parts::section(frame.buffer_mut(), r, text, p); } continue; }
             line(
                 frame.buffer_mut(),
                 r,
                 text,
                 style(
                     // a section heading is not one more (disabled) command
-                    if (themes || matches!(modal.kind, Prompt::Branches | Prompt::LanguageServer)) && *i == usize::MAX {
+                    if matches!(modal.kind, Prompt::Branches | Prompt::LanguageServer) && *i == usize::MAX {
                         p.accent
                     } else if *disabled {
                         p.dim
@@ -2014,6 +1588,10 @@ impl App {
                     bg,
                 ),
             );
+            if *i == modal.at {
+                if parts::current(Style::default()) != Style::default() { frame.buffer_mut().set_style(r, parts::current(Style::default())); }
+                parts::mark(frame.buffer_mut(), r.x, r.y, p);
+            }
             // A branch row's parts: its mark (the current one in the accent), its dim detail, a Show more row a link.
             if branch_list && let Some(choice) = choices.get(*i) {
                 let target = match &choice.target { crate::app::ChoiceTarget::Branch(t) => Some(t), _ => None };
@@ -2031,7 +1609,7 @@ impl App {
                     }
                     let path = matches!(target, Some(code_core::branches::BranchTarget::Worktree(_)));
                     let detail = code_core::branches::fit_text(&choice.label, choice.detail.as_deref().unwrap_or_default(), path, width.saturating_sub(2)).1.width() as u16;
-                    if detail > 0 { buf.set_style(Rect { x: r.right().saturating_sub(detail), width: detail.min(r.width), ..r }, style(p.dim, bg)); }
+                    if detail > 0 { buf.set_style(Rect { x: r.right().saturating_sub(detail + 1), width: detail.min(r.width), ..r }, style(p.dim, bg)); }
                 }
             }
         }
@@ -2044,52 +1622,47 @@ impl App {
                 (code_core::branches::fit_text(&c.label, detail, path, width.saturating_sub(2)).0 != c.label)
                     .then(|| if detail.is_empty() { c.label.trim_start().to_string() } else { format!("{}  ·  {detail}", c.label.trim_start()) })
             });
-            let footer = modal
-                .error
-                .as_deref()
+            let said = modal.error.as_deref()
                 .or(full_name.as_deref())
-                .or_else(|| {
-                    action_list
-                        .then(|| choices.get(modal.at).and_then(|c| c.disabled))
-                        .flatten()
-                })
-                .or_else(|| {
-                    (modal.kind == Prompt::ServerRuntime)
-                        .then_some(runtime_message.as_deref())
-                        .flatten()
-                })
-                .or(branch_footer.filter(|_| modal.kind == Prompt::Branches))
-                .unwrap_or(if modal.kind == Prompt::LanguageServer {
-                    "Ctrl+C copies details · Enter runs action · Esc closes"
-                } else if modal.kind == Prompt::Menu(None) {
-                    "Enter / → open · Esc closes"
-                } else if matches!(modal.kind, Prompt::Menu(Some(_))) {
-                    "Enter runs · ← back · Esc closes"
-                } else if modal.kind == Prompt::RecentRoots {
-                    recent_hint.as_str()
-                } else if matches!(modal.kind, Prompt::OpenFolder | Prompt::OpenFolderInProjectTab) {
-                    "Enter open · Tab complete · Ctrl+Enter new project tab · ↑↓ choose · Esc close"
-                } else if matches!(modal.kind, Prompt::BranchMenu { .. }) {
-                    "Enter runs · ← / Esc back"
-                } else {
-                    "Enter accepts · Esc closes · ↑↓ selects · Tab field"
-                });
-            line(
-                frame.buffer_mut(),
-                row(content, content.height - 1),
-                footer,
-                style(
-                    if modal.error.is_some() {
-                        p.error
-                    } else {
-                        p.dim
-                    },
-                    p.status_bg,
-                ),
-            );
+                .or_else(|| action_list.then(|| choices.get(modal.at).and_then(|c| c.disabled)).flatten())
+                .or_else(|| (modal.kind == Prompt::ServerRuntime).then_some(runtime_message.as_deref()).flatten());
+            let foot = Rect { x: content.x + 1.min(content.width), width: content.width.saturating_sub(2), ..row(content, content.height - 1) };
+            if let Some(said) = said {
+                line(frame.buffer_mut(), foot, said, style(if modal.error.is_some() { p.readable_on(p.error, p.status_bg) } else { p.dim }, p.status_bg));
+                return;
+            }
+            let keys = match modal.kind {
+                Prompt::Branches => branch_footer.unwrap_or_default(),
+                Prompt::LanguageServer => "Enter runs · Ctrl+C copies details · Esc closes",
+                Prompt::Themes => "↑↓ previews · Enter selects · Esc closes",
+                Prompt::Menu(None) => "Enter opens · Esc closes",
+                Prompt::Menu(Some(_)) => "Enter runs · ← back · Esc closes",
+                Prompt::RecentRoots => recent_hint.as_str(),
+                Prompt::OpenFolder | Prompt::OpenFolderInProjectTab => "Enter open · Tab complete · Ctrl+Enter new project tab · ↑↓ choose · Esc close",
+                Prompt::BranchMenu { .. } => "Enter runs · Esc back",
+                Prompt::Context { .. } => "Enter runs · Esc closes",
+                _ if !title_keys.is_empty() => { parts::hints(frame.buffer_mut(), foot, &title_keys, p); return; }
+                _ => "Enter accepts · ↑↓ choose · Esc closes",
+            };
+            parts::hints(frame.buffer_mut(), foot, &hints(keys), p);
         }
 
     }
+}
+
+/// The keys and what they do in a line such as "Enter runs · Esc closes"; what names no key is left out.
+fn hints(line: &str) -> Vec<(&str, &str)> { line.split(" · ").filter_map(key_hint).collect() }
+
+fn key_hint(part: &str) -> Option<(&str, &str)> {
+    const KEYS: [&str; 13] = ["Enter", "Esc", "Tab", "Shift", "Ctrl", "Alt", "Home", "Delete", "↑", "←", "→", "F6", "["];
+    if !KEYS.iter().any(|key| part.starts_with(key)) { return None; }
+    Some(part.split_once(' ').unwrap_or((part, "accepts")))
+}
+
+/// A list's title without the keys it names and without the filter's hint, which its field says; and those keys.
+fn titled(title: &str) -> (String, Vec<(&str, &str)>) {
+    let name: Vec<_> = title.split(" · ").filter(|part| key_hint(part).is_none() && *part != "type to filter").collect();
+    (name.join(" · "), hints(title))
 }
 
 /// What the find prompt's footer says under its fields.
@@ -3048,7 +2621,7 @@ fn draw_source_row(
     let deleted = markers.map_or(0, |m| m.deleted_above(r.line));
     let marker = format!(
         "{}{}",
-        change.map_or(" ", code_core::markers::LineChange::letter),
+        change.map_or(" ", |change| lenz_terminal_ui::frame::bar(change.letter())),
         if deleted > 0 { code_core::markers::DELETED } else { " " }
     );
     // A test's run control right of its line number (a blank cell on other lines of a file with tests).

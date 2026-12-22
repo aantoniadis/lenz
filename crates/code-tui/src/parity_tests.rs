@@ -143,7 +143,7 @@ fn editor_input_printables_paste_read_only_and_modal_precedence_match(cx: &mut T
     visual.simulate_keystrokes("backspace ctrl-z"); key(&mut tui, KeyCode::Backspace, KeyModifiers::NONE); key(&mut tui, KeyCode::Char('z'), KeyModifiers::CONTROL); check(&visual, &tui, "e\u{301}👩🏽‍💻\r\nqjk/ qjk/ \r\n    ");
     // Real command menus toggle the same per-buffer permission in both adapters.
     visual.simulate_keystrokes("f10"); let at = gui.read_with(&visual, |v, _| v.modal_rows().iter().position(|row| row.0.starts_with(CommandId::ReadOnlyMode.label())).unwrap()); for _ in 0..at { visual.simulate_keystrokes("down"); } visual.simulate_keystrokes("enter");
-    key(&mut tui, KeyCode::F(10), KeyModifiers::NONE); let at = tui.choices().iter().position(|choice| matches!(choice.target, crate::app::ChoiceTarget::Action(CommandId::ReadOnlyMode))).unwrap(); for _ in 0..at { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); } key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
+    key(&mut tui, KeyCode::F(10), KeyModifiers::NONE); let at = crate::app::tests::action_at(&tui, CommandId::ReadOnlyMode).unwrap(); for _ in 0..at { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); } key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     for disabled in [CommandId::Cut, CommandId::Paste, CommandId::Delete] { assert_eq!(tui.session.disabled(disabled), Some("Read-only mode is on")); assert_eq!(gui.read_with(&visual, |v, _| v.session().disabled(disabled)), Some("Read-only mode is on")); }
     let before = snapshot(tui.session.state()); visual.simulate_keystrokes("q delete ctrl-x ctrl-v"); key(&mut tui, KeyCode::Char('q'), KeyModifiers::NONE); key(&mut tui, KeyCode::Delete, KeyModifiers::NONE); key(&mut tui, KeyCode::Char('x'), KeyModifiers::CONTROL); tui.handle(Event::Paste("blocked".into())); assert_eq!(snapshot(tui.session.state()), before); assert_eq!(gui.read_with(&visual, |v, _| snapshot(v.session().state())), before); assert!(!tui.quit);
     visual.simulate_keystrokes("shift-f2 ctrl-v ctrl-x delete ctrl-s escape"); key(&mut tui, KeyCode::F(2), KeyModifiers::SHIFT); tui.handle(Event::Paste("blocked".into())); for c in ['x', 's'] { key(&mut tui, KeyCode::Char(c), KeyModifiers::CONTROL); } key(&mut tui, KeyCode::Delete, KeyModifiers::NONE); key(&mut tui, KeyCode::Esc, KeyModifiers::NONE); assert_eq!(snapshot(tui.session.state()), before); assert_eq!(gui.read_with(&visual, |v, _| snapshot(v.session().state())), before);
@@ -4598,7 +4598,7 @@ fn python_environment_state_and_a_missing_environment_match_in_both_adapters(cx:
     assert_eq!(gui.read_with(&visual, |view, _| view.session().state().provider().map(|p| p.status)), Some(code_core::semantics::Status::Failed(why(&groot))));
     assert_eq!(tui.session.state().provider().map(|p| p.status), Some(code_core::semantics::Status::Failed(why(&troot))));
     assert_eq!(gui.read_with(&visual, |view, _| view.session().state().language_server_label()), "LSP stopped");
-    assert!(screen(&terminal).contains(" LSP stopped [F2] "), "{}", screen(&terminal));
+    assert!(screen(&terminal).contains(" LSP stopped "), "{}", screen(&terminal));
     action(&mut visual, &mut tui, &mut terminal, "server details");
     let (shown, body) = details(&mut visual, &tui);
     let advice = "The language server was not started: correct the project environment named above, then choose Restart Language Server. Lenz never creates environments or installs packages.";
@@ -5047,7 +5047,7 @@ fn keymap_presets_overrides_and_unsupported_delivery_match_across_adapters(cx: &
     for _ in 0..at { visual.simulate_keystrokes("down"); }
     visual.simulate_keystrokes("enter");
     key(&mut tui, KeyCode::F(10), KeyModifiers::NONE);
-    let at = tui.choices().iter().position(|c| matches!(c.target, crate::app::ChoiceTarget::Action(CommandId::KeymapVsCode))).unwrap();
+    let at = crate::app::tests::action_at(&tui, CommandId::KeymapVsCode).unwrap();
     for _ in 0..at { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     draw(&mut visual, &mut tui, &mut terminal);
@@ -5083,7 +5083,7 @@ fn keymap_presets_overrides_and_unsupported_delivery_match_across_adapters(cx: &
         std::thread::yield_now();
     }
     visual.simulate_keystrokes("f10"); let at = gui.read_with(&visual, |v, _| v.modal_rows().iter().position(|r| r.0.starts_with(CommandId::Keymap.label())).unwrap()); for _ in 0..at { visual.simulate_keystrokes("down"); } visual.simulate_keystrokes("enter");
-    key(&mut tui, KeyCode::F(10), KeyModifiers::NONE); let at = tui.choices().iter().position(|c| matches!(c.target, crate::app::ChoiceTarget::Action(CommandId::Keymap))).unwrap(); for _ in 0..at { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); } key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
+    key(&mut tui, KeyCode::F(10), KeyModifiers::NONE); let at = crate::app::tests::action_at(&tui, CommandId::Keymap).unwrap(); for _ in 0..at { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); } key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let save = gui.read_with(&visual, |v, _| v.session().keymap().rows().iter().position(|r| r.command == CommandId::Save).unwrap());
     for _ in 0..save { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
@@ -5735,7 +5735,7 @@ fn gui_and_terminal_reconcile_the_same_external_change_through_their_dialogs(cx:
         for _ in 0..row { visual.simulate_keystrokes("down"); }
         visual.simulate_keystrokes("enter");
         tui.handle(Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)));
-        let row = tui.choices().iter().position(|row| matches!(&row.target, crate::app::ChoiceTarget::Action(id) if *id == CommandId::ResolveExternalChange)).unwrap();
+        let row = crate::app::tests::action_at(tui, CommandId::ResolveExternalChange).unwrap();
         for _ in 0..row { tui.handle(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); }
         tui.handle(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
     };

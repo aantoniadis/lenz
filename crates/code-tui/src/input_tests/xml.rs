@@ -18,7 +18,7 @@ fn xml_input_highlights_folds_and_shared_diagnostics_in_the_terminal() {
         assert!(a.session.state().diagnostics(a.session.state().active().unwrap().id()).unwrap().items.is_empty());
     }
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    let row = a.choices().iter().position(|row| matches!(row.target, ChoiceTarget::Action(CommandId::Collapse))).unwrap();
+    let row = action_at(&a, CommandId::Collapse).unwrap();
     for _ in 0..row { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     let screen = draw_screen(&mut a, 100, 20);

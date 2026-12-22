@@ -11,6 +11,16 @@ pub enum Scope { #[default] All, Files, Symbols, Actions, Recent }
 impl Scope {
     pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Actions];
     pub fn label(self) -> &'static str { match self { Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files" } }
+    /// What its empty field asks for.
+    pub fn ask(self) -> &'static str {
+        match self {
+            Self::Actions => "Type an action's name",
+            Self::Files => "Type a file's name or path",
+            Self::Symbols => "Type a symbol's name",
+            Self::Recent => "Filter recent files",
+            Self::All => "Type to search files, symbols and actions",
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { File, Symbol, Action }

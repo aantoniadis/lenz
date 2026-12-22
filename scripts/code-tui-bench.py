@@ -318,13 +318,13 @@ def exercise(probe, fixture, original, args):
     probe.expect('No outline for this language')
     probe.send(b'\r')
     probe.quiet()
-    if 'Commands' not in probe.screen.text():
+    if 'Search Everywhere' not in probe.screen.text():
         raise RuntimeError('disabled command dismissed its palette')
     checks.append('palette filtering and disabled reason')
     # Go-to/copy keys and text underneath an active palette must stay captured by it.
     probe.send(b'\x07\x03\x1b[6~')
     probe.quiet()
-    if 'Commands' not in probe.screen.text():
+    if 'Search Everywhere' not in probe.screen.text():
         raise RuntimeError('palette leaked input')
     probe.send(b'\x1b')
     probe.quiet()
@@ -407,7 +407,7 @@ def exercise(probe, fixture, original, args):
     checks.append('file bytes preserved before and after intentional external modification')
     # Dismiss the palette before requesting reader closure (modal-first since ticket14).
     probe.send(b'\x1b[21~')
-    probe.expect('Commands')
+    probe.expect('Search Everywhere')
     finish_from_palette(probe)
     checks.append('Escape dismisses palette; Ctrl-Q restores alternate screen and observable termios')
     return metrics, checks

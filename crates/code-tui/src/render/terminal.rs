@@ -56,17 +56,21 @@ impl App {
         geometry.panel_mut(panel).area = area;
         if area.is_empty() { return None; }
         fill(frame.buffer_mut(), area, style(p.fg, p.bg));
+        fill(frame.buffer_mut(), Rect { height: 1, ..area }, style(p.fg, p.header_bg));
         let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
         let mut x = area.right();
+        // A cell of air at the window's edge, where there is room.
+        if area.width >= 64 { x -= 1; }
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel,"⇄","Move"));
         for (id,short,long) in [(CommandId::StopTerminal,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide")].into_iter().chain(dock).chain([(new,"+","+ New"), (CommandId::NextTerminal,">",">"), (CommandId::PreviousTerminal,"<","<")]) {
             let label = if area.width >= 64 { long } else { short };
-            let width = (label.width() as u16 + 1).min(x.saturating_sub(area.x));
+            let gap = if area.width >= 64 { 2 } else { 1 };
+            let width = (label.width() as u16 + gap).min(x.saturating_sub(area.x));
             if width == 0 { break; }
             x -= width;
             let rect = Rect::new(x,area.y,width,1);
-            let fg = if self.session.panel_disabled(panel,id).is_some() { p.dim } else { p.accent };
-            line(frame.buffer_mut(),rect,&format!(" {label}"),style(fg,p.header_bg));
+            let fg = if self.session.panel_disabled(panel,id).is_some() { p.dim } else { p.fg };
+            line(frame.buffer_mut(),rect,&format!("{:gap$}{label}", "", gap = usize::from(gap)),style(fg,p.header_bg));
             geometry.controls.push((id,rect));
         }
         let active_id = terminal.active().map(|t|t.id());

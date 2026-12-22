@@ -552,7 +552,7 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     click(&mut app, 80, 1);
     click(&mut app, 80, 2);
     let rows = screen(&mut app, 100, 30);
-    assert!(panel(&rows, 2).starts_with("   ▾ \u{eaf7} Consoles") && panel(&rows, 3).starts_with("       \u{eae9} console.sql")
+    assert!(panel(&rows, 2).starts_with("▎  ▾ \u{eaf7} Consoles") && panel(&rows, 3).starts_with("       \u{eae9} console.sql")
         && panel(&rows, 4).starts_with("   ▸ \u{eace} Schema"), "{rows:#?}");
     click(&mut app, 80, 3);
     let console = app.sql.consoles().join("Numbers/console.sql");

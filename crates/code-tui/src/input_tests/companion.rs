@@ -114,7 +114,7 @@ fn the_agent_panel_stands_beside_the_terminal() {
     assert!(a.modal.is_none() && a.session.state().terminal().view(Panel::Shells).tabs().count() == 1);
     draw(&mut a, 140, 30);
     let start = a.layout.controls.iter().find(|(c, r)| *c == CommandId::StartClaudeCode && r.y == a.layout.agents.cells.y).unwrap().1;
-    a.prompt(Prompt::Commands);
+    a.open_navigation(code_core::navigation::Scope::Actions);
     draw(&mut a, 140, 30);
     click(&mut a, start.x + 2, start.y);
     assert!(a.session.state().terminal().view(Panel::Agents).active().is_none(), "a dialog keeps the click");
@@ -203,7 +203,7 @@ fn the_agent_panel_stands_at_the_side_it_is_moved_to() {
     // What is not the panel's: all of it within the other columns, and its own buttons still where they are pressed.
     let rest = |a: &App, from: u16, to: u16| {
         let g = &a.layout;
-        assert_eq!((g.tree.x, g.panes[0].tab_bar.right(), g.app_menu.x, g.command_menus[0].right()), (from, to, from, to));
+        assert_eq!((g.tree.x, g.panes[0].tab_bar.right(), g.app_menu.x, g.command_menus.last().unwrap().right() + 1), (from, to, from, to));
         assert!(g.controls.iter().all(|(_, r)| g.agents.area.contains((r.x, r.y).into()) || (from..to).contains(&r.x) && r.right() <= to));
     };
 
@@ -238,7 +238,7 @@ fn the_agent_panel_stands_at_the_side_it_is_moved_to() {
     assert_eq!(keys(&a), Some(Panel::Agents));
     a.modal = None;
     a.run(CommandId::FocusEditor);
-    a.prompt(Prompt::Commands);
+    a.open_navigation(code_core::navigation::Scope::Actions);
     draw(&mut a, 150, 30);
     click(&mut a, cells.right() - 1, cells.bottom() - 1);
     assert_eq!(keys(&a), None);
@@ -290,7 +290,7 @@ fn the_agent_panel_stands_at_the_side_it_is_moved_to() {
     // A dialog that opens while the edge is held ends the drag.
     mouse(&mut a, MouseEventKind::Down(MouseButton::Left), 98, 12);
     mouse(&mut a, MouseEventKind::Drag(MouseButton::Left), 80, 12);
-    a.prompt(Prompt::Commands);
+    a.open_navigation(code_core::navigation::Scope::Actions);
     mouse(&mut a, MouseEventKind::Up(MouseButton::Left), 80, 12);
     a.modal = None;
     draw(&mut a, 150, 30);

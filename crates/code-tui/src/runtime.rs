@@ -354,7 +354,7 @@ fn run(path: Option<PathBuf>) -> io::Result<()> {
             let set = code_core::projects::Projects::with(views.len(), active, layout);
             layout = set.layout();
             crate::projects::sync(&mut views, &set);
-            terminal.draw(|frame| crate::projects::draw(frame, &mut views, &set, &mut geometry))?;
+            terminal.draw(|frame| { crate::projects::draw(frame, &mut views, &set, &mut geometry); lenz_terminal_ui::frame::finish(frame); })?;
             for (i, view) in views.iter_mut().enumerate() {
                 if shown(i, active, &geometry) { view.session.start_themes(); }
             }
@@ -620,7 +620,7 @@ mod tests {
                 if name=="a.txt" {
                     app.handle(crossterm::event::Event::Key(KeyEvent::new(super::KeyCode::Char('\\'),KeyModifiers::CONTROL)));
                     app.handle(crossterm::event::Event::Key(KeyEvent::new(super::KeyCode::F(10),KeyModifiers::NONE)));
-                    let at=app.choices().iter().position(|row|matches!(&row.target,crate::app::ChoiceTarget::Action(code_core::session::CommandId::Unsplit))).unwrap();
+                    let at=crate::app::tests::action_at(&app, code_core::session::CommandId::Unsplit).unwrap();
                     for _ in 0..at {app.handle(crossterm::event::Event::Key(KeyEvent::new(super::KeyCode::Down,KeyModifiers::NONE)));}
                     app.handle(crossterm::event::Event::Key(KeyEvent::new(super::KeyCode::Enter,KeyModifiers::NONE)));
                     assert!(app.session.state().split().is_none());assert_eq!(app.session.state().tabs().len(),1);assert!(app.session.state().tab_dirty(app.session.state().active().unwrap().id()));assert!(app.modal.is_none());

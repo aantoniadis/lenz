@@ -271,7 +271,7 @@ fn nerd_reader_icons_preserve_tab_mouse_targets_and_source_bytes() {
                 .all(|c| c.fg != color(app.session.state().palette().fg)),
             "file icons keep their own color"
         );
-        assert!(text(&buffer).contains("Menu"));
+        assert!(text(&buffer).contains("☰"));
         assert!(text(&buffer).contains("F10"));
         let (id, tab) = app.layout.panes[0].tabs[0];
         app.handle(Event::Mouse(MouseEvent {
@@ -369,13 +369,13 @@ fn theme_chooser_shows_current_source_help_and_wrapped_choices_in_both_appearanc
         let shown = text(&buffer);
         for expected in [
             "Theme",
-            "↑/↓ choose · Enter select · Esc close",
+            "Enter selects",
             "Follow system",
             &format!("Current: {current}"),
         ] {
             assert!(shown.contains(expected), "missing {expected}: {shown}");
         }
-        assert_eq!(&a.layout.modal_items[..2], &[usize::MAX, usize::MAX]);
+        assert_eq!(&a.layout.modal_items[..2], &[0, 1]);
         assert_eq!(a.layout.modal.width, 70);
         for (width, height) in [(28, 18), (12, 8), (4, 4), (1, 1), (0, 0), (28, 18)] {
             draw(&mut a, width, height);
@@ -789,7 +789,8 @@ fn navigation_files_show_distinct_paths_and_disabled_actions_explain_why() {
         .enumerate()
         .find_map(|(index, row)| row.disabled.map(|why| (index, why)))
         .expect("an empty reader has disabled actions");
-    a.modal.as_mut().unwrap().at = index;
+    a.modal.as_mut().unwrap().at = a.navigation_order().iter().position(|row| *row == index).unwrap();
+    a.modal.as_mut().unwrap().reveal_selection = true;
     let shown = text(&draw(&mut a, 100, 26));
     assert!(shown.contains(reason));
     a.handle(crossterm::event::Event::Key(
@@ -809,13 +810,13 @@ fn navigation_long_unicode_query_keeps_typed_tail_and_caret_visible_in_tiny_fram
     a.run(CommandId::SearchEverywhere);
     let query = format!("{}α界e\u{301}終Z", "obsolete-prefix-".repeat(20));
     a.handle(crossterm::event::Event::Paste(query.clone()));
-    for (width, tail) in [(12, "e\u{301}終Z"), (10, "終Z"), (8, "Z")] {
+    for (width, tail) in [(12, "α界e\u{301}終Z"), (10, "e\u{301}終Z"), (8, "終Z")] {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 8)).unwrap();
         terminal.draw(|frame| a.draw(frame)).unwrap();
         let content = inner(a.layout.modal);
         let y = content.y + 1;
-        let mut x = content.x + 2;
+        let mut x = content.x;
         for grapheme in tail.graphemes(true) {
             assert_eq!(terminal.backend().buffer()[(x, y)].symbol(), grapheme);
             x += grapheme.width() as u16;
@@ -851,8 +852,7 @@ fn recent_files_popup_shows_one_heading_file_names_paths_and_query_tail_in_both_
         for expected in ["Recent Files", "same.txt", "first", "second", "File"] {
             assert!(shown.contains(expected), "missing {expected}: {shown}");
         }
-        assert_eq!(a.layout.navigation_scopes.len(), 1);
-        assert_eq!(a.layout.navigation_scopes[0].0, Scope::Recent);
+        assert!(a.layout.navigation_scopes.is_empty(), "no tabs beside it");
         assert!(!shown.contains("Search Everywhere"));
         assert!(!shown.contains("Symbols"));
         assert!(!shown.contains("Actions"));
@@ -893,15 +893,14 @@ fn chrome_reserves_menu_position_commands_and_ellipsizes_unicode_status() {
             }
             if width >= 60 {
                 let top: String = (0..width).map(|x| buffer[(x, 0)].symbol()).collect();
-                assert!(top.contains("Menu"), "top: {top:?}");
-                assert!(!top.contains("Find file") && !top.contains("Search") && !top.contains("Compare"), "top: {top:?}");
+                assert!(top.starts_with(" ☰  ‹  › ") && top.contains("command") && top.ends_with(" ? "), "top: {top:?}");
                 let footer: String = (0..width).map(|x| buffer[(x, height - 1)].symbol()).collect();
                 assert!(footer.contains("F10"));
                 assert!(footer.contains("View 2/3"));
-                assert!(footer.starts_with(&format!(" {}", a.session.status_position())), "{footer}");
+                assert!(footer.contains(&code_core::chrome::position_label(&a.session.status_position())), "{footer}");
                 assert!(footer.contains('…'));
                 assert!(a.layout.panes[0].tabs.iter().all(|(_, rect)| rect.y == 1));
-                // The message's target, after the labelled Details item's.
+                // The message's target, after the encoding's.
                 let (_, message) = a.layout.controls.iter().rev().find(|(id, _)| *id == CommandId::StatusDetails).unwrap();
                 let shown: String = (message.x..message.right()).map(|x| buffer[(x, message.y)].symbol()).collect();
                 assert!(shown.contains('界'));
@@ -1153,8 +1152,8 @@ fn editor_gutter_marks_change_letters_in_their_own_colours_against_head() {
     let pane = &app.layout.panes[0];
     let rows = |b: &Buffer| (pane.text.y..pane.text.bottom()).map(|y| (0..pane.text.x).map(|x| b[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>();
     let gutters = rows(&buffer);
-    assert!(gutters[0].contains("M   1"), "the changed line's letter: {:?}", gutters);
-    assert!(gutters[1].contains("   ") && !gutters[1].contains('M') && !gutters[1].contains('A'), "unchanged lines: {:?}", gutters);
+    assert!(gutters[0].contains("▎   1"), "the changed line's bar: {:?}", gutters);
+    assert!(gutters[1].contains("   ") && !gutters[1].contains('▎'), "unchanged lines: {:?}", gutters);
     // The letter carries the modified colour, distinct from the line numbers' (identified without colour too).
     let p = app.session.state().palette().clone();
     let letter_x = pane.gutter_x;
@@ -1210,12 +1209,12 @@ fn change_letters_share_the_gutter_with_folds_bookmarks_blame_and_line_numbers()
     let next: String = (gx..gx + pane.ann).map(|x| buffer[(x, y + 1)].symbol()).collect();
     assert!(next.starts_with("20"), "an unchanged line keeps its commit's date: {next:?}");
     let cells: String = (gx + pane.ann..pane.text.x).map(|x| buffer[(x, y)].symbol()).collect();
-    assert!(cells.contains('M'), "the change letter: {cells:?}");
+    assert!(cells.contains('▎'), "the change's bar: {cells:?}");
     assert!(cells.contains('●'), "the bookmark: {cells:?}");
     assert!(cells.contains('1'), "the line number: {cells:?}");
     assert!(cells.contains('▾'), "the fold mark: {cells:?}");
     let p = app.session.state().palette().clone();
-    assert_eq!(buffer[(gx + pane.ann, y)].symbol(), "M", "the letter takes the first marker cell");
+    assert_eq!(buffer[(gx + pane.ann, y)].symbol(), "▎", "the bar takes the first marker cell");
     assert_eq!(buffer[(gx + pane.ann, y)].fg, color(code_core::markers::LineChange::Modified.color(&p)));
 }
 
@@ -1302,7 +1301,7 @@ fn project_results_nest_folders_share_a_line_row_and_title_the_preview() {
     let rows: Vec<String> = text(&buffer).chars().collect::<Vec<_>>().chunks(100).map(|row| row.iter().collect()).collect();
     let header = rows.iter().position(|row| row.contains("“needle”")).expect("the header names the query");
     assert!(rows[header].contains("2 matches") && rows[header].contains("Rerun  Collapse  ×"), "{}", rows[header]);
-    assert!(rows[header + 1].contains(" ▾ src/  2"), "{}", rows[header + 1]);
+    assert!(rows[header + 1].contains("▎▾ src/  2"), "{}", rows[header + 1]);
     assert!(rows[header + 2].contains("   ▾ a.rs  2"), "the file nests in its folder: {}", rows[header + 2]);
     // Both matches share their line's row: its number, the text without indentation, each match emphasized.
     assert!(rows[header + 3].contains("2  let needle = needle + 1;"), "{}", rows[header + 3]);
@@ -1344,10 +1343,10 @@ fn status_bar_controls_cover_only_drawn_cells() {
     open(&mut app, dir.path(), "notes.txt", b"one\ntwo\n");
     let buffer = draw(&mut app, 130, 20);
     assert_eq!(app.session.status_message(), "");
-    // Status Details' only target is its labelled item, never the empty message.
+    // Status Details' only target is the encoding, never the empty message.
     let details: Vec<Rect> = app.layout.controls.iter().filter(|(id, _)| *id == CommandId::StatusDetails).map(|(_, r)| *r).collect();
     assert_eq!(details.len(), 1, "{details:?}");
-    assert_eq!((details[0].x..details[0].right()).map(|x| buffer[(x, 19)].symbol()).collect::<String>(), "Details ");
+    assert_eq!((details[0].x..details[0].right()).map(|x| buffer[(x, 19)].symbol()).collect::<String>(), "UTF-8");
     assert!(app.layout.controls.iter().any(|(id, r)| *id == CommandId::GoToLine && r.y == 19));
 }
 

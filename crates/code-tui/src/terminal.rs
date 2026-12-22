@@ -35,7 +35,7 @@ impl App {
 
     /// A terminal gets ordinary keys before editor commands, including Ctrl+Q and Escape.
     pub(crate) fn terminal_key(&mut self, key: KeyEvent) -> bool {
-        if self.session.state().terminal().focused() && key.code == KeyCode::F(10) { self.prompt(Prompt::Commands); return true; }
+        if self.session.state().terminal().focused() && key.code == KeyCode::F(10) { self.open_navigation(code_core::navigation::Scope::Actions); return true; }
         if let Some(id) = super::app::key_press(key).and_then(|p| self.session.key_command(&p))
             && self.session.passes_terminal(id)
         { self.run(id); return true; }

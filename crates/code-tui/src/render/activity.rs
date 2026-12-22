@@ -14,7 +14,7 @@ impl App {
             let width = ((label.len() + 2) as u16).min(x.saturating_sub(area.x));
             x -= width;
             let rect = Rect::new(x, area.y, width, 1);
-            line(frame.buffer_mut(), rect, &format!(" {label} "), style(p.accent, p.header_bg));
+            line(frame.buffer_mut(), rect, &format!(" {label} "), style(p.fg, p.header_bg));
             geometry.controls.push((id, rect));
         }
         line(frame.buffer_mut(), Rect::new(area.x, area.y, x - area.x, 1), " Activity Log", style(p.fg, p.header_bg));

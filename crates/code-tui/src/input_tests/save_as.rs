@@ -60,7 +60,7 @@ fn new_file_and_save_as_use_terminal_keys_prompts_and_the_core_replace_decision(
     save_as_to(&mut app, &existing);
     assert!(app.session.save_as_prompt().is_some());
     let screen = draw_screen(&mut app, 100, 18);
-    for label in ["already exists", "[Replace r]", "[Cancel Esc]"] { assert!(screen.contains(label), "{screen}"); }
+    for label in ["already exists", " Replace  r", " Cancel  Esc"] { assert!(screen.contains(label), "{screen}"); }
     app.handle(Event::Paste("ignored".into()));
     key(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
     for (w, h) in [(20, 5), (1, 1), (100, 18)] { draw(&mut app, w, h); key(&mut app, KeyCode::End, KeyModifiers::NONE); key(&mut app, KeyCode::Up, KeyModifiers::NONE); }

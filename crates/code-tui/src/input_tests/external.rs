@@ -2,7 +2,7 @@ use super::*;
 
 fn menu(app: &mut App, command: CommandId) {
     key(app, KeyCode::F(10), KeyModifiers::NONE);
-    let row = app.choices().iter().position(|row| matches!(&row.target, ChoiceTarget::Action(id) if *id == command)).unwrap();
+    let row = action_at(app, command).unwrap();
     for _ in 0..row { key(app, KeyCode::Down, KeyModifiers::NONE); }
     key(app, KeyCode::Enter, KeyModifiers::NONE);
 }

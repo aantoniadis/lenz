@@ -15,7 +15,7 @@ fn problems_palette_opens_all_known_files_and_badges_render_in_tiny_layouts() {
     let screen = draw_screen(&mut a, 100, 24);
     assert!(screen.contains('!'), "{screen}");
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    let row = a.choices().iter().position(|row| matches!(&row.target, ChoiceTarget::Action(CommandId::ShowProblems))).unwrap();
+    let row = action_at(&a, CommandId::ShowProblems).unwrap();
     for _ in 0..row { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(a.modal.is_none() && a.focus == Focus::Results);

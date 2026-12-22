@@ -116,7 +116,7 @@ impl Pair {
         for _ in 0..at { self.visual.simulate_keystrokes("down"); }
         self.visual.simulate_keystrokes("enter");
         self.tui.handle(Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)));
-        let at = self.tui.choices().iter().position(|c| matches!(c.target, crate::app::ChoiceTarget::Action(x) if x == id)).unwrap_or_else(|| panic!("no {id:?} in the TUI menu"));
+        let at = crate::app::tests::action_at(&self.tui, id).unwrap_or_else(|| panic!("no {id:?} in the TUI menu"));
         for _ in 0..at { self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); }
         self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
         self.draw();

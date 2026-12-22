@@ -34,11 +34,9 @@ impl App {
         let area = centered(frame.area(), width, (head + lines.len().min(u16::MAX as usize - 10) as u16 + 6).min(frame.area().height.saturating_sub(2)));
         geometry.modal = area;
         if area.is_empty() { return; }
-        frame.render_widget(Clear, area);
-        frame.render_widget(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(color(p.border))).title(format!(" {} ", text.title))
-            .title_style(Style::default().fg(color(p.fg)).add_modifier(Modifier::BOLD)).style(style(p.fg, p.status_bg)), area);
+        parts::dialog(frame.buffer_mut(), area, text.title, p);
         let content = inner(area);
+        let content = Rect { x: content.x + 1.min(content.width), width: content.width.saturating_sub(2), ..content };
         if content.is_empty() { return; }
         let mut y = content.y;
         if let Some(label) = text.field {
@@ -53,7 +51,7 @@ impl App {
                 line(frame.buffer_mut(),field,&prefix,style(p.dim,p.bg));
                 let offset=(prefix.width() as u16).min(field.width);
                 let area=Rect::new(field.x+offset,field.y,field.width.saturating_sub(offset),field.height);
-                lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:&modal.input,cursor:Self::field_cursor(modal),area,active:true},style(p.fg,p.bg).add_modifier(Modifier::UNDERLINED),style(p.fg,p.selected_bg));
+                lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:&modal.input,cursor:Self::field_cursor(modal),area,active:true},style(p.fg,p.bg),style(p.fg,p.selected_bg));
             }
             y = y.saturating_add(if compact { 1 } else { 2 }).min(content.bottom());
         }
@@ -69,14 +67,9 @@ impl App {
         for (i, (s, error)) in lines.iter().skip(modal.top).take(geometry.modal_rows.height as usize).enumerate() {
             line(frame.buffer_mut(), row(geometry.modal_rows, i as u16), s, style(if *error { p.readable_on(p.error, p.status_bg) } else { p.fg }, p.status_bg));
         }
-        let half = content.width / 2;
-        let buttons = [Rect::new(content.x, footer_y, half, 1), Rect::new(content.x + half, footer_y, content.width - half, 1)];
-        // The action first and Cancel last, as in every other dialog.
-        for (i, (rect, label)) in buttons.iter().zip([format!("{}  Enter", text.submit), "Cancel  Esc".to_string()]).enumerate() {
-            let fg = if i == 0 && text.destructive { p.error } else { p.fg };
-            let bg = if i == 0 && !text.destructive { p.selected_bg } else { p.status_bg };
-            line(frame.buffer_mut(), *rect, &code_core::chrome::ellipsize(&format!("[{label}]"), rect.width as usize), style(fg, bg).add_modifier(Modifier::BOLD));
-        }
-        geometry.form_buttons = Some(buttons);
+        // Cancel first and the action at the right end, where every dialog has it.
+        let main = if text.destructive { parts::Button::Danger } else { parts::Button::Main };
+        let drawn = parts::buttons(frame.buffer_mut(), Rect::new(content.x, footer_y, content.width, 1), &[("Cancel", "Esc", parts::Button::Plain), (text.submit, "Enter", main)], p);
+        if let [cancel, submit] = drawn[..] { geometry.form_buttons = Some([submit, cancel]); }
     }
 }
