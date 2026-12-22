@@ -1,6 +1,8 @@
 //! Desktop file clipboard publishing shared by the GUI and terminal reader.
 
-use std::{path::Path, sync::atomic::AtomicBool};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 /// Publish an entry as a file, for pasting into a desktop file manager.
 ///
