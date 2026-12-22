@@ -12,6 +12,8 @@ Everything here works the same in the window (`lenz-code`) and in the terminal a
 - Lenz Code on Linux or macOS. Lenz SQL has no AI features, and neither has the Windows build, where Lenz has no terminal
   yet.
 - [Claude Code](https://code.claude.com/docs/en/setup) or [pi](https://pi.dev), installed, on your `PATH` and signed in.
+  Lenz opened from Finder or the Dock looks in the usual folders; for any other, such as nvm's, see
+  [the PATH Lenz Code has](code/providers.md#the-path-lenz-code-has).
   Lenz is tested with Claude Code 2.1.351 and pi 1.10.0 on Linux; macOS is not tested yet.
 
 ## Turn them on

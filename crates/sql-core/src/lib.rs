@@ -166,7 +166,7 @@ impl Config {
             exports: lenz_content::dirs::home().map(PathBuf::from),
             snippets: config.as_ref().map(|d| d.join("snippets.json")),
             compare: at(&cache, "compare"),
-            exe: std::env::current_exe().ok(),
+            exe: std::env::current_exe().and_then(std::fs::canonicalize).ok(),
             terminal: false,
         }
     }

@@ -8,5 +8,6 @@ static ALLOCATOR: lenz::large_blocks::LargeBlocks = lenz::large_blocks::LargeBlo
 
 fn main() -> std::process::ExitCode {
     lenz_content::console::attach_parent();
+    lenz_content::launch_path::extend(&[]);
     lenz::gui::run()
 }

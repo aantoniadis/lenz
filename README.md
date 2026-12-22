@@ -182,13 +182,13 @@ See the [Lenz SQL guide](docs/sql.md).
 
 Builds for macOS (Apple Silicon) and Linux (x86_64, aarch64) are on the [GitHub Releases page](https://github.com/aantoniadis/lenz/releases); the current one is a beta.
 
-- **Homebrew** (macOS arm64, Linux): `brew install aantoniadis/lenz/lenz`, from the tap's formula (`packaging/homebrew/lenz.rb`). On macOS the formula keeps `Lenz.app` in its own prefix; for Launchpad and Spotlight, link it into `/Applications` (the link follows upgrades; remove it after `brew uninstall`):
+- **Homebrew** (macOS arm64, Linux): `brew install aantoniadis/lenz/lenz`, from the tap's formula (`packaging/homebrew/lenz.rb`). On macOS the formula keeps `Lenz.app` (Lenz Code), `Lenz Diff.app` and `Lenz SQL.app` in its own prefix; for Launchpad and Spotlight, link them into `/Applications` (the links follow upgrades; remove them after `brew uninstall`):
 
   ```sh
-  ln -s "$(brew --prefix lenz)/Lenz.app" /Applications/Lenz.app
+  ln -s "$(brew --prefix lenz)"/Lenz*.app /Applications/
   ```
 - **Arch Linux**: `packaging/aur/PKGBUILD` builds `lenz-bin` from the release tarball: `curl -LO https://raw.githubusercontent.com/aantoniadis/lenz/main/packaging/aur/PKGBUILD && makepkg -si`. It will be submitted to the AUR as `lenz-bin` once account registration there reopens.
-- **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql`, `lenz-sql-tui`, this README and the licences; put the seven executables on your `PATH`, together. On macOS they are inside `Lenz.app` (so the Dock shows its icon), with a symlink into it for each: keep them with the bundle, or link to `Lenz.app/Contents/MacOS/<name>`.
+- **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql`, `lenz-sql-tui`, this README and the licences; put the seven executables on your `PATH`, together. On macOS they are inside `Lenz.app`, `Lenz Diff.app` and `Lenz SQL.app` (so the Dock shows each app's icon), with a symlink for each executable: keep the symlinks and the three bundles together.
 - **Windows x64** (from 0.0.28; not yet verified on a Windows machine): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the seven `.exe` files, with the C runtime built in (no Visual C++ Redistributable needed); unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
 - **From source**: build the release package with `packaging/package.sh <version>` and put the seven executables from `target/package/lenz-<version>-<target>/` on your `PATH`; see [Build](#build) for the system libraries.
 
@@ -196,7 +196,7 @@ Every package installs all seven executables; `lenz` finds the others beside it.
 
 Lenz runs the first `git` on its `PATH`, then one installed where an app started from the desktop cannot look: on macOS Homebrew's and MacPorts' prefixes and the Command Line Tools' own `git`, on Linux `/usr/local/bin` and Homebrew's `/home/linuxbrew/.linuxbrew/bin`. macOS's `/usr/bin/git` is Apple's stub and is only run when the Command Line Tools are installed, so an installed Homebrew git is used instead of asking for them; `LENZ_GIT` names an absolute path to run instead.
 
-Linux tarballs include the logo and three desktop entries, **Lenz Code** (`lenz.desktop`), **Lenz Diff** (`lenz-diff.desktop`, which opens the comparison/repository chooser described below) and **Lenz SQL** (`lenz-sql.desktop`); the AUR and Linux Homebrew packages install them.
+Linux tarballs include three desktop entries, each with its own icon, **Lenz Code** (`lenz.desktop`), **Lenz Diff** (`lenz-diff.desktop`, which opens the comparison/repository chooser described below) and **Lenz SQL** (`lenz-sql.desktop`); the AUR and Linux Homebrew packages install them.
 
 ## Build
 
@@ -245,20 +245,20 @@ See [Windows](docs/windows.md) for the package build, the Linux cross-check, and
 
 ### macOS app bundle
 
-`cargo build` makes bare executables. They work, but the Dock shows a generic icon while they start and quit, and the Lenz logo only once the window is up. For the logo throughout, build the release package, which puts all seven executables in `Lenz.app`:
+`cargo build` makes bare executables. They work, but the Dock shows a generic icon while they start and quit, and Lenz Diff's own only once its window is up. For the right icon throughout, build the release package, which puts the seven executables in three bundles: `Lenz Diff.app` and `Lenz SQL.app` hold those two apps, `Lenz.app` holds Lenz Code, the launcher and the terminal apps:
 
 ```sh
 packaging/package.sh 0.0.33
 ```
 
-The bundle is at `target/package/lenz-0.0.33-aarch64-apple-darwin/Lenz.app`, next to a symlink into it for each executable; the same folder is packed as `target/package/lenz-0.0.33-aarch64-apple-darwin.tar.gz`. `cargo build` does not update it: run the script again after changes. The argument is the bundle's version (Finder's Get Info) and goes into the file names; About shows the workspace version. It builds in `/tmp/lenz-dist` (set `CARGO_TARGET_DIR` to choose another folder outside your home): the shaders record their build folder, and no home folder may ship. The script creates that folder private (0700) and stops before building if it is a link, another account's, or writable by group or others.
+The bundles are in `target/package/lenz-0.0.33-aarch64-apple-darwin/`, next to a symlink for each executable; the same folder is packed as `target/package/lenz-0.0.33-aarch64-apple-darwin.tar.gz`. `cargo build` does not update them: run the script again after changes. The argument is the bundles' version (Finder's Get Info) and goes into the file names; About shows the workspace version. It builds in `/tmp/lenz-dist` (set `CARGO_TARGET_DIR` to choose another folder outside your home): the shaders record their build folder, and no home folder may ship. The script creates that folder private (0700) and stops before building if it is a link, another account's, or writable by group or others.
 
 ```sh
 open target/package/lenz-0.0.33-aarch64-apple-darwin/Lenz.app                          # Lenz Code, as from Finder
 target/package/lenz-0.0.33-aarch64-apple-darwin/lenz diff path/to/left path/to/right  # a comparison
 ```
 
-To install it, copy `Lenz.app` to `/Applications` and put symlinks to the seven executables in `/Applications/Lenz.app/Contents/MacOS/` on your `PATH` (as the Homebrew formula does); launched through them, from a terminal or as a git difftool, it still shows the logo.
+To install them, copy all three bundles to `/Applications` (they find each other there, so keep them in one folder) and put symlinks to the executables in their `Contents/MacOS/` folders on your `PATH` (as the Homebrew formula does); launched through them, from a terminal or as a git difftool, each app still shows its icon.
 
 ## Usage
 

@@ -27,21 +27,21 @@ class Lenz < Formula
   depends_on "git"
 
   def install
-    executables = %w[lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui lenz-sql lenz-sql-tui]
     if OS.mac?
-      # The bundle gives the Dock the Lenz icon from launch to quit; the launcher finds the apps beside its real file.
-      prefix.install "Lenz.app"
-      executables.each { |name| bin.install_symlink prefix/"Lenz.app/Contents/MacOS/#{name}" }
+      # Each bundle gives the Dock its app's icon from launch to quit; the apps find each other through the bundles, side
+      # by side.
+      prefix.install "Lenz.app", "Lenz Diff.app", "Lenz SQL.app"
+      bin.install_symlink Dir[prefix/"*.app/Contents/MacOS/*"]
     else
-      bin.install(*executables)
+      bin.install %w[lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui lenz-sql lenz-sql-tui]
     end
     doc.install "README.md"
     doc.install "LICENSE-THEMES" if File.exist?("LICENSE-THEMES")
     doc.install "LICENSE-FONTS" if File.exist?("LICENSE-FONTS")
     if OS.linux?
       (share/"applications").install "lenz.desktop", "lenz-diff.desktop", "lenz-sql.desktop"
-      # one 1024 px PNG: pixmaps is the size-independent location the icon lookup always searches
-      (share/"pixmaps").install "lenz-icon.png" => "lenz.png"
+      # one 512 px PNG each: pixmaps is the size-independent location the icon lookup always searches
+      (share/"pixmaps").install "lenz-code.png", "lenz-diff.png", "lenz-sql.png"
     end
   end
 

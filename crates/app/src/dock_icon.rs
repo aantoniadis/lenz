@@ -1,9 +1,9 @@
-//! The Lenz logo in the macOS Dock and app switcher.
+//! The Lenz Diff icon in the macOS Dock and app switcher.
 //!
 //! The Dock shows a bare executable's generic icon. Release packages therefore put the GUI in
-//! `Lenz.app` (packaging/package.sh), whose icon shows from launch to quit. Outside a bundle (a
+//! `Lenz Diff.app` (packaging/package.sh), whose icon shows from launch to quit. Outside a bundle (a
 //! development build, `cargo run`) the GUI sets the application icon at runtime instead, from a
-//! 256×256 export of `assets/lenz-icon.png` made by `scripts/export-about-assets.py`: the largest a
+//! 256×256 export of its icon made by `scripts/export-app-icons.py`: the largest a
 //! Dock or app-switcher tile draws (128 pt on Retina). It is set once, after the first frame has been
 //! presented, so first paint does no image work; the generic icon still shows until then and while
 //! the process quits. Linux identifies the app through `app_id` and the installed desktop entry.
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn a_bundled_executable_keeps_the_bundle_icon() {
         use std::path::Path;
-        assert!(bundled(Path::new("/opt/homebrew/Cellar/lenz/0.2.0/Lenz.app/Contents/MacOS/lenz")));
+        assert!(bundled(Path::new("/opt/homebrew/Cellar/lenz/0.2.0/Lenz Diff.app/Contents/MacOS/lenz-diff")));
         assert!(!bundled(Path::new("/Users/me/dev/lenz/target/release/lenz")));
         assert!(!bundled(Path::new("/tmp/Lenz.app/lenz")), "only the bundle's executable directory");
     }

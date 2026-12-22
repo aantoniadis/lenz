@@ -45,8 +45,9 @@ def main():
                     raise RuntimeError(f'{name}{suffix} imports {dll.decode()}.dll, which a fresh Windows lacks')
         print('passed: no Visual C++ runtime DLL imported')
     if sys.platform == 'darwin':
-        subprocess.run(['codesign', '-v', '--strict', str(directory / 'Lenz.app')], check=True)
-        print('passed: strict macOS bundle signature')
+        for app in ('Lenz', 'Lenz Diff', 'Lenz SQL'):
+            subprocess.run(['codesign', '-v', '--strict', str(directory / f'{app}.app')], check=True)
+        print('passed: strict macOS bundle signatures')
 
 
 if __name__ == '__main__':

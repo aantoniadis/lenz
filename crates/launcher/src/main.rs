@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use std::{env, ffi::OsString, io, path::Path, process::{Command, ExitCode}};
+use std::{env, ffi::OsString, io, path::{Path, PathBuf}, process::{Command, ExitCode}};
 
 const HELP: &str = "Lenz — code, comparisons and SQL
 
@@ -49,14 +49,23 @@ fn main() -> ExitCode {
     // The apps sit beside the real launcher: `lenz` on PATH may be a symlink to it (Homebrew, the macOS bundle), and
     // macOS reports the symlink's path.
     let error = match env::current_exe().map(|path| std::fs::canonicalize(&path).unwrap_or(path)) {
-        Ok(mut path) => {
-            path.set_file_name(format!("{binary}{}", env::consts::EXE_SUFFIX));
+        Ok(launcher) => {
+            let path = app(&launcher, &format!("{binary}{}", env::consts::EXE_SUFFIX));
             match run(&path, args) { Ok(code) => return code, Err(error) => error }
         }
         Err(error) => error,
     };
     eprintln!("lenz: cannot start {binary}: {error}. Keep the Lenz executables together: reinstall Lenz, or rebuild with scripts/try-launcher.sh.");
     ExitCode::from(if error.kind() == io::ErrorKind::NotFound { 127 } else { 126 })
+}
+
+/// The app named `file`, beside `launcher`. macOS takes an app's icon and name from the bundle its program is in, so there
+/// Lenz Diff and Lenz SQL have bundles of their own, beside the launcher's.
+fn app(launcher: &Path, file: &str) -> PathBuf {
+    let beside = launcher.with_file_name(file);
+    let bundle = match file { "lenz-diff" => "Lenz Diff.app", "lenz-sql" => "Lenz SQL.app", _ => return beside };
+    launcher.ancestors().nth(4).map(|folder| folder.join(bundle).join("Contents/MacOS").join(file))
+        .filter(|own| !beside.is_file() && own.is_file()).unwrap_or(beside)
 }
 
 /// Unix: becomes the app, so its process ID, signals and exit status are the app's own.

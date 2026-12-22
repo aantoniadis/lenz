@@ -4096,8 +4096,10 @@ pub fn lenz_diff_beside(exe: &Path, terminal: bool, what: &str, app: &str) -> Re
     // The build name is also the Cargo package's.
     let (installed, built) = if terminal { ("lenz-diff-tui", "lenz-tui") } else { ("lenz-diff", "lenz") };
     let program = exe.with_file_name(installed);
-    if program.is_file() {
-        return Ok(program.to_string_lossy().into_owned());
+    // On macOS its window has a bundle of its own, beside the one `exe` is in (packaging/package.sh).
+    let bundled = exe.ancestors().nth(4).filter(|_| !terminal).map(|folder| folder.join("Lenz Diff.app/Contents/MacOS").join(installed));
+    if let Some(found) = std::iter::once(&program).chain(&bundled).find(|program| program.is_file()) {
+        return Ok(found.to_string_lossy().into_owned());
     }
     let cargo = exe.parent().and_then(Path::parent).is_some_and(|target| target.join("CACHEDIR.TAG").is_file());
     if !cargo {
@@ -12942,6 +12944,9 @@ struct Settings {
     pub(crate) favorite_branches: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duckdb_executable: Option<PathBuf>,
+    /// Folders put first on Lenz's own `PATH` when it starts ([`extend_path`]); `~/` is the home folder.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    path: Vec<String>,
     /// The keyboard language menus and bare keys follow.
     keymap: KeymapPreset,
     /// Per-command chords that override the preset, by command slug (`none` leaves a command without one).
@@ -12953,7 +12958,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 
@@ -12973,6 +12978,13 @@ fn keymap_from_settings(settings: &Settings) -> Keymap {
 /// Settings from `file` (at most 64 KiB of JSON); missing or unreadable ones are the defaults.
 fn read_settings(file: &Path) -> Settings {
     lenz_content::theme::read_bounded(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Gives this process the `PATH` Lenz Code looks programs up on and starts them with: see [`lenz_content::launch_path`].
+/// Call in `main`, before anything starts a thread.
+pub fn extend_path() {
+    let settings = read_settings(&code_folder(&xdg_config()).join("settings.json"));
+    lenz_content::launch_path::extend(&settings.path.iter().map(|dir| crate::open_path::expand(dir, Path::new(""))).collect::<Vec<_>>());
 }
 
 /// Best effort, atomically: a failed save loses history or a setting, never a project file.

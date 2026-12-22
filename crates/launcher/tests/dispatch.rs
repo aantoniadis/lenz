@@ -21,6 +21,25 @@ fn fixture() -> tempfile::TempDir {
     dir
 }
 
+/// macOS: Lenz Diff and Lenz SQL are in bundles of their own beside the launcher's, also through a symlink on `PATH`.
+#[test]
+fn apps_in_their_own_bundles_beside_the_launchers_are_found() {
+    let dir = fixture();
+    let moved = Command::new("/bin/sh")
+        .args(["-ec", r#"cd "$1"; for app in Lenz "Lenz Diff" "Lenz SQL"; do mkdir -p "$app.app/Contents/MacOS"; done
+            mv lenz-diff "Lenz Diff.app/Contents/MacOS"; mv lenz-sql "Lenz SQL.app/Contents/MacOS"; mv lenz lenz-* Lenz.app/Contents/MacOS
+            ln -s Lenz.app/Contents/MacOS/lenz lenz"#, "bundles"])
+        .arg(dir.path()).status().unwrap();
+    assert!(moved.success());
+    for (args, app) in [(vec![], "Lenz.app/Contents/MacOS/lenz-code"), (vec!["diff"], "Lenz Diff.app/Contents/MacOS/lenz-diff"),
+        (vec!["sql"], "Lenz SQL.app/Contents/MacOS/lenz-sql"), (vec!["diff", "--tui"], "Lenz.app/Contents/MacOS/lenz-diff-tui")] {
+        let output = Command::new(dir.path().join("lenz")).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(37), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let started = String::from_utf8(output.stdout).unwrap();
+        assert!(started.split('\0').next().unwrap().ends_with(&format!("/{app}")), "{args:?}: {started}");
+    }
+}
+
 #[test]
 fn dispatch_preserves_arguments_directory_environment_pid_and_exit_status() {
     let dir = fixture();

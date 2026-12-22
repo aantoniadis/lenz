@@ -27,6 +27,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    lenz_content::launch_path::extend(&[]);
     sql_gui::run(path);
     ExitCode::SUCCESS
 }

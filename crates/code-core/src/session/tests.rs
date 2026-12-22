@@ -8026,7 +8026,7 @@ fn decoration_settings_default_on_are_saved_and_show_their_state() {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("state/lenz-code/settings.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, r#"{"semantic_highlighting": false}"#).unwrap();
+    std::fs::write(&file, r#"{"semantic_highlighting": false, "path": ["~/tools"]}"#).unwrap();
     let mut s = session(d.path());
     assert!(s.state().inlay_types() && s.state().inlay_parameters() && !s.state().semantic_highlighting(), "a missing key reads as on");
     let on = |s: &Session, id: CommandId| s.actions().into_iter().find(|a| a.id == id).and_then(|a| a.on);
@@ -8036,6 +8036,7 @@ fn decoration_settings_default_on_are_saved_and_show_their_state() {
     let saved = |key: &str| std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get(key)?.as_bool());
     settle(&mut s, |_| saved("inlay_types") == Some(false));
     assert_eq!(on(&s, CommandId::InlayTypes), Some(false));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("~/tools"), "a setting only edited by hand stays");
 }
 
 #[test]
@@ -10939,6 +10940,15 @@ fn lenz_diff_is_found_installed_and_in_a_cargo_build_folder() {
     assert!(err.ends_with("; reinstall Lenz"), "the launcher is not Lenz Diff: {err}");
     std::fs::write(installed.join("lenz-diff"), b"").unwrap();
     assert_eq!(super::lenz_diff(&exe, false, "Show Diff").unwrap(), installed.join("lenz-diff").to_string_lossy());
+
+    // macOS: from Lenz Code's bundle, or Lenz SQL's, the one in Lenz Diff's bundle beside it.
+    let bundled = d.path().join("Lenz Diff.app/Contents/MacOS/lenz-diff");
+    let exe = d.path().join("Lenz.app/Contents/MacOS/lenz-code");
+    assert!(super::lenz_diff(&exe, false, "Show Diff").unwrap_err().ends_with("; reinstall Lenz"));
+    std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+    std::fs::write(&bundled, b"").unwrap();
+    assert_eq!(super::lenz_diff(&exe, false, "Show Diff").unwrap(), bundled.to_string_lossy());
+    assert!(super::lenz_diff(&exe, true, "Show Diff").is_err(), "the terminal app is in Lenz Code's own bundle");
 
     let target = d.path().join("target");
     let release = target.join("release");

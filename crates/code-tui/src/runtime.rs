@@ -463,6 +463,7 @@ pub fn main() -> ExitCode {
         std::env::current_dir().ok(),
         lenz_content::dirs::home().map(PathBuf::from),
     );
+    code_core::session::extend_path();
     match run(path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

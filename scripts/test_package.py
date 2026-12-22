@@ -13,6 +13,11 @@ import unittest
 SHIPPED = [('lenz', 'lenz-launcher'), ('lenz-code', 'lenz-code'), ('lenz-code-tui', 'lenz-code-tui'),
            ('lenz-diff', 'lenz'), ('lenz-diff-tui', 'lenz-tui'), ('lenz-sql', 'lenz-sql'), ('lenz-sql-tui', 'lenz-sql-tui')]
 
+ICONS = ['assets/lenz-code.png', 'assets/lenz-diff.png', 'assets/lenz-sql.png']
+# Each macOS bundle with its main executable, icon and the executables in it.
+BUNDLES = {'Lenz': ('lenz', 'lenz-code', ['lenz', 'lenz-code', 'lenz-code-tui', 'lenz-diff-tui', 'lenz-sql-tui']),
+           'Lenz Diff': ('lenz-diff', 'lenz-diff', ['lenz-diff']), 'Lenz SQL': ('lenz-sql', 'lenz-sql', ['lenz-sql'])}
+
 
 class PackageTests(unittest.TestCase):
     def setUp(self):
@@ -28,7 +33,7 @@ class PackageTests(unittest.TestCase):
         self.dist = self.root / 'shared-tmp/lenz-dist'
         (self.root / 'packaging/package.sh').write_text(script.replace('/tmp/lenz-dist', str(self.dist)))
         for name in ['README.md', 'LICENSE-MIT', 'LICENSE-THEMES', 'LICENSE-FONTS', 'crates/engine/LICENSE', 'crates/engine/NOTICE',
-                     'packaging/lenz.desktop', 'packaging/lenz-diff.desktop', 'packaging/lenz-sql.desktop', 'assets/lenz-icon.png', 'assets/lenz.icns']:
+                     'packaging/lenz.desktop', 'packaging/lenz-diff.desktop', 'packaging/lenz-sql.desktop', *ICONS, *(icon.replace('.png', '.icns') for icon in ICONS)]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
@@ -85,6 +90,8 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             self.assertEqual(archive.extractfile(name + '/LICENSE-FONTS').read(), b'LICENSE-FONTS')
             for desktop in ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop']:
                 self.assertEqual(archive.extractfile(f'{name}/{desktop}').read(), f'packaging/{desktop}'.encode())
+            for icon in ICONS:
+                self.assertEqual(archive.extractfile(f'{name}/{Path(icon).name}').read(), icon.encode())
         calls = json.loads((self.root / 'calls.json').read_text())
         self.assertEqual([args[args.index('-p') + 1] for args in calls],
                          ['lenz-launcher', 'code-gui', 'code-tui', 'lenz', 'lenz-tui', 'sql-gui', 'sql-tui'], 'built separately')
@@ -120,35 +127,42 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stderr)
         with tarfile.open(self.root / 'target/package/lenz-0.2.0-x86_64-test-linux-gnu.tar.gz') as archive:
-            self.assertFalse([n for n in archive.getnames() if 'Lenz.app' in n])
+            self.assertFalse([n for n in archive.getnames() if '.app/' in n])
             self.assertTrue(archive.getmember('lenz-0.2.0-x86_64-test-linux-gnu/lenz').isfile())
 
-    def test_macos_package_bundles_the_gui_with_its_icon(self):
+    def test_macos_package_bundles_each_app_with_its_icon(self):
         # The Dock shows a bare executable's generic icon at launch and quit; a bundle carries the logo.
         self.fake_rustc('aarch64-apple-darwin')
-        self.fake('codesign', "import os, pathlib, sys; pathlib.Path(os.environ['LENZ_TEST_CALLS']).with_name('codesign.txt').write_text(' '.join(sys.argv[1:]))")
+        self.fake('codesign', "import os, pathlib, sys; pathlib.Path(os.environ['LENZ_TEST_CALLS']).with_name('codesign.txt').open('a').write(' '.join(sys.argv[1:]) + chr(10))")
         self.artifact = self.root / 'custom target/aarch64-apple-darwin/dist/lenz'
         self.env['LENZ_TEST_ARTIFACT'] = str(self.artifact)
         result = self.package('0.2.0')
         self.assertEqual(result.returncode, 0, result.stderr)
         name = 'lenz-0.2.0-aarch64-apple-darwin'
         with tarfile.open(self.root / 'target/package' / (name + '.tar.gz')) as archive:
-            app = name + '/Lenz.app/Contents/'
-            for installed, executable in SHIPPED:
-                self.assertEqual(archive.extractfile(app + 'MacOS/' + installed).read(), b'fresh ' + executable.encode())
-                self.assertTrue(archive.getmember(app + 'MacOS/' + installed).mode & 0o111, 'executable')
-                link = archive.getmember(f'{name}/{installed}')
-                self.assertTrue(link.issym(), f'the top-level {installed} runs through the bundle')
-                self.assertEqual(link.linkname, 'Lenz.app/Contents/MacOS/' + installed)
-            self.assertEqual(archive.extractfile(app + 'Resources/lenz.icns').read(), b'assets/lenz.icns')
+            import plistlib
+            built = dict(SHIPPED)
+            for bundle, (main, icon, executables) in BUNDLES.items():
+                app = f'{name}/{bundle}.app/Contents/'
+                self.assertEqual(sorted(n.removeprefix(app + 'MacOS/') for n in archive.getnames() if n.startswith(app + 'MacOS/')),
+                                 sorted(executables))
+                for installed in executables:
+                    self.assertEqual(archive.extractfile(app + 'MacOS/' + installed).read(), b'fresh ' + built[installed].encode())
+                    self.assertTrue(archive.getmember(app + 'MacOS/' + installed).mode & 0o111, 'executable')
+                    link = archive.getmember(f'{name}/{installed}')
+                    self.assertTrue(link.issym(), f'the top-level {installed} runs through its bundle')
+                    self.assertEqual(link.linkname, f'{bundle}.app/Contents/MacOS/{installed}')
+                self.assertEqual(archive.extractfile(app + f'Resources/{icon}.icns').read(), f'assets/{icon}.icns'.encode())
+                info = plistlib.loads(archive.extractfile(app + 'Info.plist').read())
+                self.assertEqual((info['CFBundleExecutable'], info['CFBundleIconFile'], info['CFBundlePackageType']), (main, icon, 'APPL'))
+                self.assertEqual((info['CFBundleName'], info['CFBundleShortVersionString']), (bundle, '0.2.0'))
+                self.assertEqual(info['CFBundleIdentifier'], 'io.github.aantoniadis.' + bundle.lower().replace(' ', '.'))
+            self.assertEqual(sorted(sum((executables for *_, executables in BUNDLES.values()), [])), sorted(built), 'each once')
             self.assertEqual(archive.extractfile(name + '/LICENSE-THEMES').read(), b'LICENSE-THEMES')
             self.assertEqual(archive.extractfile(name + '/LICENSE-FONTS').read(), b'LICENSE-FONTS')
-            import plistlib
-            info = plistlib.loads(archive.extractfile(app + 'Info.plist').read())
-            self.assertEqual((info['CFBundleExecutable'], info['CFBundleIconFile'], info['CFBundlePackageType']), ('lenz', 'lenz', 'APPL'))
-            self.assertEqual((info['CFBundleName'], info['CFBundleShortVersionString']), ('Lenz', '0.2.0'))
-        signed = (self.root / 'codesign.txt').read_text()
-        self.assertTrue(signed.startswith('--force --sign -') and signed.endswith('/Lenz.app'), signed)
+        signed = (self.root / 'codesign.txt').read_text().splitlines()
+        self.assertEqual([line.rsplit('/', 1)[1] for line in signed], ['Lenz.app', 'Lenz Diff.app', 'Lenz SQL.app'])
+        self.assertTrue(all(line.startswith('--force --sign -') for line in signed), signed)
 
     def test_macos_builds_outside_the_home_folder_unless_told_where(self):
         # gpui's shader library records its build folder, and a home folder in it would be refused.
@@ -241,7 +255,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
     def test_aur_installs_the_launcher_its_apps_desktop_entries_and_notices(self):
         archive = self.root / 'lenz-0.2.0-x86_64-unknown-linux-gnu'
         archive.mkdir()
-        for name in [installed for installed, _ in SHIPPED] + ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop', 'lenz-icon.png',
+        for name in [installed for installed, _ in SHIPPED] + ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop', 'lenz-code.png', 'lenz-diff.png', 'lenz-sql.png',
                                                              'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE',
                                                              'LICENSE-THEMES', 'LICENSE-FONTS']:
             (archive / name).write_text(name)
@@ -257,6 +271,9 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             self.assertTrue(path.stat().st_mode & 0o111, name)
         for desktop in ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop']:
             self.assertEqual((installed / 'usr/share/applications' / desktop).read_text(), desktop)
+            entry = (Path(__file__).resolve().parents[1] / 'packaging' / desktop).read_text()
+            icon = next(line for line in entry.splitlines() if line.startswith('Icon=')).removeprefix('Icon=') + '.png'
+            self.assertEqual((installed / 'usr/share/pixmaps' / icon).read_text(), icon, 'the icon the entry names')
         self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-THEMES').read_text(), 'LICENSE-THEMES')
         self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-FONTS').read_text(), 'LICENSE-FONTS')
 

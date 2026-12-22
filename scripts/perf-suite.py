@@ -166,7 +166,7 @@ def main():
             }[label]
             artifacts[label]=cargo_executable(text,kind,name,test)
         result['executables'] = {k:{'path':v, 'sha256':hashlib.sha256(Path(v).read_bytes()).hexdigest()} for k,v in artifacts.items()}
-        source_paths = sorted([ROOT/'Cargo.toml',ROOT/'Cargo.lock',ROOT/'assets/lenz-icon.png',ROOT/'assets/lenz-about.png',ROOT/'assets/lenz-about-terminal.rgba',ROOT/'packaging/lenz.desktop',ROOT/'packaging/package.sh',ROOT/'packaging/aur/PKGBUILD',*[p for base in ('crates','scripts','benches') for p in (ROOT/base).rglob('*') if p.is_file() and p.suffix in ('.rs','.py','.toml')]])
+        source_paths = sorted([ROOT/'Cargo.toml',ROOT/'Cargo.lock',ROOT/'assets/lenz-icon.png',ROOT/'assets/lenz-dock.png',ROOT/'assets/lenz-about.png',ROOT/'assets/lenz-about-terminal.rgba',ROOT/'packaging/lenz.desktop',ROOT/'packaging/package.sh',ROOT/'packaging/aur/PKGBUILD',*[p for base in ('crates','scripts','benches') for p in (ROOT/base).rglob('*') if p.is_file() and p.suffix in ('.rs','.py','.toml')]])
         sources = {str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}
         (out/'sources.json').write_text(json.dumps(sources,indent=2)+'\n')
         result['source_manifest_sha256'] = hashlib.sha256(json.dumps(sources,sort_keys=True).encode()).hexdigest()

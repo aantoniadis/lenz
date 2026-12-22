@@ -9,7 +9,7 @@ Linux results are not native evidence. Everything here must run on a Mac; until 
 - A logged-in desktop session: launch and frame-pacing workloads open real windows. Close other heavy apps; keep
   the Mac on power.
 - Language servers, installed by you (the reader never installs one), named for the tests. GUI apps on macOS do
-  not inherit your shell's `PATH`: give the reader explicit `executable`/`env.PATH` in
+  not inherit your shell's `PATH`: outside [the usual folders](providers.md#the-path-lenz-code-has), give the reader explicit `executable`/`env.PATH` in
   `~/.config/lenz-code/providers.json` (`$XDG_CONFIG_HOME/lenz-code/providers.json` when that is set; the same
   path on macOS as on Linux) and record what was needed.
 

@@ -207,7 +207,7 @@ pub fn run() -> ExitCode {
         lenz_gpui::ui::prewarm(cx, &font);
         if let Some(notice) = font_notice { crate::settings::stash_notices(vec![notice]); }
         let options = WindowOptions {
-            app_id:Some("lenz".into()),
+            app_id:Some("lenz-diff".into()),
             focus: true,
             titlebar: Some(TitlebarOptions { title: Some("Lenz".into()), ..Default::default() }),
             ..Default::default()
@@ -325,7 +325,7 @@ fn choose_repository(args: &[String]) -> Option<ExitCode> {
         let (font, _) = ui::pick_mono(cx);
         lenz_gpui::ui::prewarm(cx, &font);
         let options = WindowOptions {
-            app_id: Some("lenz".into()),
+            app_id: Some("lenz-diff".into()),
             focus: true,
             titlebar: Some(TitlebarOptions { title: Some("Lenz — open a comparison".into()), ..Default::default() }),
             ..Default::default()

@@ -1,7 +1,7 @@
 //! Content shared by Lenz and its code reader: decoding, line offsets, display transforms, syntax highlighting,
 //! themes, fuzzy file-path ranking, in-document find, go to line and soft wrap. Free of either product's sessions,
 //! workflow commands and GPUI; declares no global allocator.
-#![deny(unsafe_code)] // audited FFI only: `highlight.rs`, `syntax_arena.rs`, `write::rename_noclobber`, `file_clipboard::publish` and the test-only `memory_probe.rs`
+#![deny(unsafe_code)] // audited FFI only: `highlight.rs`, `syntax_arena.rs`, `write::rename_noclobber`, `file_clipboard::publish`, `launch_path::extend` and the test-only `memory_probe.rs`
 #[cfg(test)]
 #[path = "../../../benches/support.rs"]
 pub mod perf;
@@ -27,6 +27,7 @@ pub mod highlight;
 pub mod image;
 pub mod icons;
 pub mod lines;
+pub mod launch_path;
 pub mod line_edit;
 pub mod field_edit;
 pub mod markdown;

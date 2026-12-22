@@ -46,6 +46,26 @@ Shared behaviour, for every provider:
 - Real-provider tests live in `crates/code-core/tests/providers.rs` and `crates/code-gui/src/tests.rs` (`real_*`, ignored);
   they run only against servers named by `READER_<NAME>` / `READER_<NAME>_PATH` or found on `PATH`.
 
+## The PATH Lenz Code has
+
+Servers, formatters, DuckDB, Claude Code and pi are looked up on Lenz Code's own `PATH`, and what it starts, its terminal
+included, inherits it. A provider's `env.PATH` in `providers.json` replaces it for that provider. No shell startup file is
+read and no shell is asked.
+
+- Started from a terminal, Lenz Code has the terminal's `PATH`.
+- Opened from Finder, the Dock or Spotlight, macOS gives it only `/usr/bin:/bin:/usr/sbin:/sbin`. Lenz Code then puts the
+  usual folders first: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.bun/bin`, `~/.volta/bin`,
+  `~/.local/share/mise/shims`, `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`. Lenz Diff and Lenz SQL do the
+  same.
+- Folders of your own, such as nvm's, go in `path` in `$XDG_CONFIG_HOME/lenz-code/settings.json` (normally
+  `~/.config/lenz-code/settings.json`). They come before all others, on every system, in Lenz Code's window and terminal app:
+
+  ```json
+  { "path": ["~/.nvm/versions/node/v24.1.0/bin"] }
+  ```
+
+  Quit Lenz Code before you edit the file: it writes the whole file when a setting changes. A relative folder is ignored.
+
 ## Status and recovery
 
 Both readers keep the active file's LSP status visible at the start of the footer, including unavailable,

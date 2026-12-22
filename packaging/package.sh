@@ -2,8 +2,8 @@
 # Build a release tarball for this machine's target into target/package/ (nothing is uploaded):
 #   packaging/package.sh 0.2.0
 # Produces lenz-<version>-<target>.tar.gz (the lenz launcher and its six apps, README, licences) and its .sha256.
-# On macOS the executables are inside Lenz.app, so the Dock shows the logo from launch to quit, with a top-level
-# symlink into it for each. On Windows (Git Bash) it is a portable lenz-<version>-<target>.zip of the .exe files.
+# On macOS the executables are inside Lenz.app, Lenz Diff.app and Lenz SQL.app, so the Dock shows each app's icon from
+# launch to quit, with a top-level symlink for each. On Windows (Git Bash) it is a portable lenz-<version>-<target>.zip of the .exe files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=${1:?usage: packaging/package.sh <version>}
@@ -129,21 +129,26 @@ out=target/package
 rm -rf "$out/$name"
 mkdir -p "$out/$name"
 if [[ $target == *-apple-darwin ]]; then
-    app="$out/$name/Lenz.app/Contents"
-    mkdir -p "$app/MacOS" "$app/Resources"
-    for i in "${!names[@]}"; do
-        cp "${built[$i]}" "$app/MacOS/${names[$i]}"
-    done
-    cp assets/lenz.icns "$app/Resources/lenz.icns"
-    cat > "$app/Info.plist" <<PLIST
+    # bundle <app> <identifier> <main executable> <icon>, with every executable bundle_of puts in it
+    bundle() {
+        local app="$out/$name/$1.app/Contents" i
+        mkdir -p "$app/MacOS" "$app/Resources"
+        for i in "${!names[@]}"; do
+            if [[ $(bundle_of "${names[$i]}") == "$1" ]]; then
+                cp "${built[$i]}" "$app/MacOS/${names[$i]}"
+                ln -s "$1.app/Contents/MacOS/${names[$i]}" "$out/$name/${names[$i]}"
+            fi
+        done
+        cp "assets/$4.icns" "$app/Resources/$4.icns"
+        cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>lenz</string>
-    <key>CFBundleIconFile</key><string>lenz</string>
-    <key>CFBundleIdentifier</key><string>io.github.aantoniadis.lenz</string>
-    <key>CFBundleName</key><string>Lenz</string>
+    <key>CFBundleExecutable</key><string>$3</string>
+    <key>CFBundleIconFile</key><string>$4</string>
+    <key>CFBundleIdentifier</key><string>$2</string>
+    <key>CFBundleName</key><string>$1</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
@@ -151,11 +156,17 @@ if [[ $target == *-apple-darwin ]]; then
 </dict>
 </plist>
 PLIST
-    # The linker's ad-hoc signature covers the bare executable, not the bundle around it; sign the bundle.
-    codesign --force --sign - "$out/$name/Lenz.app"
-    for executable in "${names[@]}"; do
-        ln -s "Lenz.app/Contents/MacOS/$executable" "$out/$name/$executable"
-    done
+        # The linker's ad-hoc signature covers the bare executable, not the bundle around it; sign the bundle.
+        codesign --force --sign - "$out/$name/$1.app"
+    }
+    # The Dock shows the icon of the bundle an executable is in, so each windowed app has its own; the launcher and the
+    # terminal apps are in Lenz Code's.
+    bundle_of() {
+        case $1 in lenz-diff) echo 'Lenz Diff' ;; lenz-sql) echo 'Lenz SQL' ;; *) echo Lenz ;; esac
+    }
+    bundle Lenz io.github.aantoniadis.lenz lenz lenz-code
+    bundle 'Lenz Diff' io.github.aantoniadis.lenz.diff lenz-diff lenz-diff
+    bundle 'Lenz SQL' io.github.aantoniadis.lenz.sql lenz-sql lenz-sql
 elif $windows; then
     for i in "${!names[@]}"; do
         cp "${built[$i]}" "$out/$name/${names[$i]}.exe"
@@ -168,7 +179,7 @@ fi
 cp README.md LICENSE-MIT LICENSE-THEMES LICENSE-FONTS "$out/$name/"
 cp crates/engine/LICENSE "$out/$name/LICENSE-APACHE"
 cp crates/engine/NOTICE "$out/$name/NOTICE"
-if ! $windows; then cp packaging/lenz.desktop packaging/lenz-diff.desktop packaging/lenz-sql.desktop assets/lenz-icon.png "$out/$name/"; fi
+if ! $windows; then cp packaging/lenz.desktop packaging/lenz-diff.desktop packaging/lenz-sql.desktop assets/lenz-{code,diff,sql}.png "$out/$name/"; fi
 if $windows; then
     # Sorted names and a fixed time: the zip records nothing about the builder or the build's moment.
     "$python" - "$out" "$name" <<'PY'

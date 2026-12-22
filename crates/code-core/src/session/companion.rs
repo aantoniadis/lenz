@@ -247,9 +247,9 @@ impl Session {
 
     pub(super) fn companion_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {
-            CommandId::StartClaudeCode if self.missing(Agent::Claude) => Some("Claude Code was not found. Install it, or start it in a terminal of Lenz"),
-            CommandId::StartPi if self.missing(Agent::Pi) => Some("pi was not found on the PATH. Install it, then try again"),
-            CommandId::StartAgent if Agent::ALL.into_iter().all(|agent| self.missing(agent)) => Some("Neither Claude Code nor pi was found on the PATH. Install one, then try again"),
+            CommandId::StartClaudeCode if self.missing(Agent::Claude) => Some("Claude Code was not found. Install it, or quit Lenz and add its folder to \"path\" in settings.json"),
+            CommandId::StartPi if self.missing(Agent::Pi) => Some("pi was not found. Install it, or quit Lenz and add its folder to \"path\" in settings.json"),
+            CommandId::StartAgent if Agent::ALL.into_iter().all(|agent| self.missing(agent)) => Some("Neither Claude Code nor pi was found. Install one, or quit Lenz and add its folder to \"path\" in settings.json"),
             CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry if self.companion.connected.is_empty() => Some(NOT_CONNECTED),
             CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.claude_place(id == CommandId::AskClaudeAboutEntry).err(),
             _ => None,

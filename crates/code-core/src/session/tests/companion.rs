@@ -207,9 +207,9 @@ fn start_claude_code_runs_the_users_program_in_a_tab_of_its_own() {
     let mut f = shop();
     let program = f.root("my-claude");
     let agents = |s: &Session| s.state().terminal().view(Panel::Agents).tabs().map(|t| t.label().to_owned()).collect::<Vec<_>>();
-    assert_eq!(f.s.disabled(CommandId::StartClaudeCode), Some("Claude Code was not found. Install it, or start it in a terminal of Lenz"));
+    assert_eq!(f.s.disabled(CommandId::StartClaudeCode), Some("Claude Code was not found. Install it, or quit Lenz and add its folder to \"path\" in settings.json"));
     f.s.dispatch(Command::StartClaudeCode);
-    assert_eq!(f.s.status_message(), "Claude Code was not found. Install it, or start it in a terminal of Lenz");
+    assert_eq!(f.s.status_message(), "Claude Code was not found. Install it, or quit Lenz and add its folder to \"path\" in settings.json");
     assert_eq!(f.s.state().terminal().tabs().len(), 0);
 
     std::fs::write(&program, format!("#!/bin/sh\nprintf '%s' \"$LENZ_TOKEN\" > '{0}.new'; mv '{0}.new' '{0}'\nexec sleep 1000\n", f.root("token").display())).unwrap();
@@ -300,8 +300,8 @@ fn wrote(s: &mut Session, out: &Path) -> Vec<String> {
 #[test]
 fn start_pi_runs_it_with_lenzs_extension() {
     let mut f = shop();
-    assert_eq!(f.s.disabled(CommandId::StartPi), Some("pi was not found on the PATH. Install it, then try again"));
-    assert_eq!(f.s.disabled(CommandId::StartAgent), Some("Neither Claude Code nor pi was found on the PATH. Install one, then try again"));
+    assert_eq!(f.s.disabled(CommandId::StartPi), Some("pi was not found. Install it, or quit Lenz and add its folder to \"path\" in settings.json"));
+    assert_eq!(f.s.disabled(CommandId::StartAgent), Some("Neither Claude Code nor pi was found. Install one, or quit Lenz and add its folder to \"path\" in settings.json"));
     let (program, out) = stands_for_an_agent(&f, "my-pi");
     f.s.set_pi_program(program);
     assert_eq!((f.s.disabled(CommandId::StartPi), f.s.disabled(CommandId::StartAgent)), (None, None));

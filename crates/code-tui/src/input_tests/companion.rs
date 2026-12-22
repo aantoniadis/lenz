@@ -341,7 +341,7 @@ fn the_narrowest_agent_panel_can_be_read() {
     let rows = part(&mut a, 30);
     let pi = rows.iter().position(|row| row.contains("[ π pi ")).unwrap();
     assert!(rows[1].contains("[ ✻ Claude Code ]") && pi > 2);
-    assert!(rows[2..pi].iter().map(|row| row.trim()).collect::<Vec<_>>().join(" ").starts_with("Claude Code was not found. Install it, or start it in a terminal of Lenz"), "{rows:?}");
+    assert!(rows[2..pi].iter().map(|row| row.trim()).collect::<Vec<_>>().join(" ").starts_with("Claude Code was not found. Install it, or quit Lenz and add its folder to \"path\" in settings.json"), "{rows:?}");
     assert!(part(&mut a, 3)[2].contains("[ π pi "), "each agent keeps its button in a low window");
     let button = { draw(&mut a, 150, 30); a.layout.controls.iter().find(|(c, r)| *c == CommandId::StartPi && a.layout.agents.area.contains((r.x, r.y).into())).unwrap().1 };
     click(&mut a, button.x + 2, button.y);
@@ -361,7 +361,7 @@ fn pi_starts_from_its_button_and_from_the_menu() {
     at_the_bottom(&mut a);
     a.run(CommandId::ShowAgentPanel);
     let screen = draw_screen(&mut a, 140, 30);
-    assert!(screen.contains("[ ✻ Claude Code ] Claude Code was not found. Install it, or start it in a terminal of Lenz") && screen.contains("[ π pi          ]  "), "{screen}");
+    assert!(screen.contains("[ ✻ Claude Code ] Claude Code was not found. Install it, or quit Lenz and add its folder to \"path\" in settings.json") && screen.contains("[ π pi          ]  "), "{screen}");
     let button = |a: &App, id| a.layout.controls.iter().find(|(c, r)| *c == id && a.layout.agents.area.contains((r.x, r.y).into())).unwrap().1;
     let claude = button(&a, CommandId::StartClaudeCode);
     click(&mut a, claude.x + 2, claude.y);

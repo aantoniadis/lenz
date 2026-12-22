@@ -27,8 +27,8 @@ package() {
   install -Dm644 lenz.desktop "$pkgdir/usr/share/applications/lenz.desktop"
   install -Dm644 lenz-diff.desktop "$pkgdir/usr/share/applications/lenz-diff.desktop"
   if [[ -f lenz-sql.desktop ]]; then install -Dm644 lenz-sql.desktop "$pkgdir/usr/share/applications/lenz-sql.desktop"; fi
-  # one 1024 px PNG: pixmaps is the size-independent location the icon lookup always searches
-  install -Dm644 lenz-icon.png "$pkgdir/usr/share/pixmaps/lenz.png"
+  # one 512 px PNG each: pixmaps is the size-independent location the icon lookup always searches
+  for icon in lenz-code.png lenz-diff.png lenz-sql.png; do install -Dm644 "$icon" "$pkgdir/usr/share/pixmaps/$icon"; done
   install -Dm644 README.md "$pkgdir/usr/share/doc/lenz/README.md"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/lenz/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/lenz/LICENSE-APACHE"
