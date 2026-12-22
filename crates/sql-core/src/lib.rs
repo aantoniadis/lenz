@@ -340,6 +340,12 @@ pub enum Command {
     PanelEdit(usize),
     /// Read the target connection's schema and consoles again.
     RefreshSchema,
+    /// Open the target connection read-only: one not opened yet, disconnected, or that failed to open.
+    Connect,
+    /// Close the target connection until Connect, or something else that asks for it.
+    Disconnect,
+    /// Why the target connection did not open, in full.
+    ConnectionProblem,
     /// Choose which of the target server connection's schemas the Database panel shows, with checkboxes.
     ChooseSchemas,
     /// A new console file in the target connection's folder, opened.
@@ -458,7 +464,8 @@ pub type Ready = Result<(), &'static str>;
 /// The connection rows of a Database panel row's menu ([`Dialog::RowMenu`]), each acting on that row's connection; a
 /// table's or view's row has its own first ([`Sql::row_commands`]).
 pub const PANEL_MENU: &[Command] = &[
-    Command::EditConnection, Command::NewConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::AllowWrites, Command::ReadOnly, Command::DeleteConnection,
+    Command::EditConnection, Command::Connect, Command::Disconnect, Command::NewConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::AllowWrites,
+    Command::ReadOnly, Command::DeleteConnection,
 ];
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
@@ -505,7 +512,7 @@ pub const MENU: &[Command] = &[
     Command::ImportCsv, Command::ImportCsvTable, Command::FocusPanel, Command::TogglePanel, Command::FilterPanel, Command::ClearPanelFilter, Command::CollapseAll,
     Command::NewConsole, Command::LocateConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::CompareSchemas,
     Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
-    Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback, Command::Reload,
+    Command::Connect, Command::Disconnect, Command::ConnectionProblem, Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback, Command::Reload,
     Command::History, Command::Snippets, Command::SaveSnippet,
     Command::About, Command::Quit,
 ];
@@ -520,7 +527,8 @@ pub fn menu_group(command: &Command) -> &'static str {
             | Command::ImportCsv | Command::ImportCsvTable | Command::FocusPanel | Command::TogglePanel | Command::FilterPanel | Command::ClearPanelFilter
             | Command::CollapseAll | Command::NewConsole
             | Command::LocateConsole | Command::RefreshSchema | Command::ChooseSchemas | Command::CompareSchemas => "Database",
-        Command::ChooseConnection | Command::AddConnection | Command::EditConnection | Command::DeleteConnection | Command::AllowWrites
+        Command::ChooseConnection | Command::AddConnection | Command::EditConnection | Command::DeleteConnection | Command::Connect
+            | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
         Command::History | Command::Snippets | Command::SaveSnippet => "Library",
         Command::About | Command::Quit => "Lenz SQL",
@@ -614,6 +622,9 @@ impl Command {
             Command::PanelMenu(_) => "Connection Menu",
             Command::PanelEdit(_) => "Edit Connection…",
             Command::RefreshSchema => "Refresh Schema",
+            Command::Connect => "Connect",
+            Command::Disconnect => "Disconnect",
+            Command::ConnectionProblem => "Why Not Connected…",
             Command::ChooseSchemas => "Choose Schemas…",
             Command::NewConsole => "New Console",
             Command::LocateConsole => "Select Opened Console",
@@ -1149,8 +1160,10 @@ pub struct Sql {
     /// Copied text the adapter has not put on the clipboard yet.
     clipboard: Option<String>,
     links: Vec<Link>,
-    /// Why a connection could not be opened, until Reload.
+    /// Why a connection could not be opened, until Connect or Reload.
     failed: HashMap<String, String>,
+    /// The connections Disconnect closed: not opened by the active file or a reload.
+    disconnected: HashSet<String>,
     results: HashMap<PathBuf, Results>,
     /// Each open SQL file's run gutter.
     gutters: HashMap<PathBuf, gutter::Gutter>,
@@ -1221,6 +1234,9 @@ type Written = (PathBuf, usize);
 const NO_CONNECTION: &str = "This file has no connection: choose one (Choose Connection…)";
 const NO_FILE: &str = "Open an SQL file first";
 const RUNNING: &str = "A run is in progress: Stop it first";
+const NOT_OPENED: &str = "The connection could not be opened: fix it, then Connect (right-click it in the Database panel, or F7)";
+const DISCONNECTED: &str = "Disconnected: Connect first (right-click the connection in the Database panel, or F7)";
+const WORKING: &str = "The connection is at work: wait for it or Stop it first";
 const NO_CONNECTIONS: &str = "No connections yet: add one (Add Connection…)";
 const NO_FORM: &str = "No connection form is open";
 const NO_QUESTION: &str = "Allow Writes is not asking for a name";
@@ -1270,7 +1286,7 @@ impl Sql {
         let notice = problems.first().map(|p| format!("connections: {p}"));
         let sql = Self {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
-            links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
+            links: Vec::new(), failed: HashMap::new(), disconnected: HashSet::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), layout: layout::Layout::default(), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
             comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None,
@@ -1302,9 +1318,11 @@ impl Sql {
 
     /// The panel's rows again from the connections, their consoles and schemas.
     fn rebuild(&mut self) {
-        let (links, failed) = (&self.links, &self.failed);
+        let (links, failed, disconnected) = (&self.links, &self.failed, &self.disconnected);
         let schema = |id: &str| match (links.iter().find(|l| l.connection.id == id), failed.get(id)) {
-            (_, Some(e)) => panel::Schema::Failed(e),
+            // The reason stands on a row of its own, under the connection.
+            (_, Some(_)) => panel::Schema::Failed("Not connected"),
+            (None, None) if disconnected.contains(id) => panel::Schema::Failed("Disconnected"),
             (Some(l), None) => l.catalog.as_deref().map_or(panel::Schema::Loading, panel::Schema::Ready),
             (None, None) => panel::Schema::Closed,
         };
@@ -1438,7 +1456,7 @@ impl Sql {
         // The tag in words as well as colour.
         let tag = if c.production { " · Production" } else { "" };
         match self.links.iter().find(|l| l.connection.id == c.id) {
-            _ if self.failed.contains_key(&c.id) => format!("{}{tag} · not connected", c.name),
+            _ if self.not_open(&c.id).is_some() => format!("{}{tag} · not connected", c.name),
             Some(l) if l.catalog.is_none() => format!("Connecting to {}…{tag}", c.name),
             Some(l) => {
                 let mode = match (l.writes, l.tx) {
@@ -1465,7 +1483,7 @@ impl Sql {
     /// The active file's connection in parts, as [`Sql::status`] says them in one line.
     pub fn place(&self, editor: &Session) -> Option<Place> {
         let c = active_file(editor).filter(|f| is_sql(f)).and_then(|f| self.connection_of(&f))?;
-        let failed = self.failed.contains_key(&c.id);
+        let failed = self.not_open(&c.id).is_some();
         let link = self.links.iter().find(|l| l.connection.id == c.id);
         let writes = link.filter(|l| l.catalog.is_some() && !failed).map(|l| l.writes);
         let waits = if failed { Some("Not connected") } else { link.filter(|l| l.catalog.is_none()).map(|_| "Connecting…") };
@@ -1514,7 +1532,7 @@ impl Sql {
     /// Whether the target connection can open again for writing (`writes`) or read-only, else why not.
     fn switchable(&self, editor: &Session, writes: bool) -> Result<(), &'static str> {
         let c = self.target(editor).ok_or("Open a file with a connection, or select one in the Database panel, first")?;
-        if self.failed.contains_key(&c.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
+        if self.failed.contains_key(&c.id) { return Err(NOT_OPENED); }
         if self.run.is_some() { return Err(RUNNING); }
         if self.exporting.is_some() { return Err(EXPORTING); }
         // Reopening would drop a side's link and its reply.
@@ -1564,13 +1582,30 @@ impl Sql {
         self.links.iter().find(|l| &l.connection.name == name)
     }
 
+    /// Why connection `id` stays closed until Connect: it could not be opened, or Disconnect closed it.
+    fn not_open(&self, id: &str) -> Option<&'static str> {
+        if self.failed.contains_key(id) { Some(NOT_OPENED) } else { self.disconnected.contains(id).then_some(DISCONNECTED) }
+    }
+
+    /// Whether Disconnect can close the target connection now, else why not. While it is still connecting only a
+    /// compare can wait on it.
+    fn closable(&self, editor: &Session) -> Ready {
+        let c = self.target(editor).ok_or("Select a connection in the Database panel first")?;
+        let l = self.links.iter().find(|l| l.connection.id == c.id).ok_or("The connection is not open")?;
+        if l.tx != Tx::None { return Err(IN_TRANSACTION); }
+        if self.comparing.is_some() || self.data_compare.is_some() { return Err(WORKING); }
+        if l.catalog.is_some() && (self.run.is_some() || self.exporting.is_some() || !self.reads.is_empty() || self.applying.is_some()
+            || self.importing.is_some() || self.diagramming.is_some() || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))) { return Err(WORKING); }
+        Ok(())
+    }
+
     /// Whether the active file can run a statement now, else why not.
     fn runnable(&self, editor: &Session) -> Result<(), &'static str> {
         let file = active_file(editor).filter(|f| is_sql(f)).ok_or(NO_FILE)?;
         let connection = self.connection_of(&file).ok_or(NO_CONNECTION)?;
         if self.run.is_some() { return Err(RUNNING); }
         if self.exporting.is_some() { return Err(EXPORTING); }
-        if self.failed.contains_key(&connection.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
+        if let Some(why) = self.not_open(&connection.id) { return Err(why); }
         match self.links.iter().find(|l| l.connection.id == connection.id) {
             Some(l) if l.tx == Tx::Aborted => Err(ABORTED),
             Some(l) if l.catalog.is_some() => Ok(()),
@@ -1824,7 +1859,7 @@ impl Sql {
                 None => Err(NO_ROW),
                 Some(r) if r.expanded.is_some() => Ok(()),
                 Some(r) => match r.item {
-                    panel::Item::Console(_) => Ok(()),
+                    panel::Item::Console(_) | panel::Item::Problem => Ok(()),
                     panel::Item::AddConnection => self.ready(&Command::AddConnection, editor),
                     panel::Item::Column(_) => Err("A column has nothing to open"),
                     _ => Err("Nothing to open here"),
@@ -1834,6 +1869,19 @@ impl Sql {
                 None => Err("Select a connection in the Database panel first"),
                 Some(c) if command == &Command::RefreshSchema && self.links.iter().any(|l| l.connection.id == c.id && l.tx == Tx::Aborted) => Err(ABORTED),
                 Some(_) => Ok(()),
+            },
+            Command::Connect => match self.target(editor) {
+                None => Err("Select a connection in the Database panel first"),
+                Some(c) => match self.links.iter().find(|l| l.connection.id == c.id) {
+                    Some(l) if l.catalog.is_none() => Err("Still connecting"),
+                    Some(_) => Err("The connection is open already"),
+                    None => Ok(()),
+                },
+            },
+            Command::Disconnect => self.closable(editor),
+            Command::ConnectionProblem => match self.target(editor) {
+                Some(c) if self.failed.contains_key(&c.id) => Ok(()),
+                _ => Err("The connection has no problem to show"),
             },
             Command::ChooseSchemas => match self.target(editor) {
                 None => Err("Select a connection in the Database panel first"),
@@ -2239,6 +2287,7 @@ impl Sql {
                         self.area = Area::Editor;
                     }
                     panel::Item::AddConnection => return self.apply(Command::AddConnection, editor),
+                    panel::Item::Problem => return self.apply(Command::ConnectionProblem, editor),
                     _ => {}
                 }
             }
@@ -2289,6 +2338,25 @@ impl Sql {
                     None => { self.failed.remove(&c.id); self.open(&c.id); }
                 }
                 self.notice = Some(format!("Refreshing {}…", c.name));
+            }
+            Command::Connect => {
+                let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
+                self.failed.remove(&c.id);
+                self.open(&c.id);
+                if self.links.iter().any(|l| l.connection.id == c.id) { self.notice = Some(format!("Connecting to {}…", c.name)); }
+                self.panel_dirty = true;
+            }
+            Command::Disconnect => {
+                let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
+                self.links.retain(|l| l.connection.id != c.id);
+                self.end_cursors(&c.name);
+                self.disconnected.insert(c.id);
+                self.notice = Some(format!("Disconnected {}", c.name));
+                self.panel_dirty = true;
+            }
+            Command::ConnectionProblem => {
+                let Some((c, why)) = self.target(editor.session()).and_then(|c| Some((c, self.failed.get(&c.id)?))) else { return Effect::None };
+                self.dialog = Some(Dialog::Value { title: format!("{} is not connected", c.name), text: why.clone(), cell: None });
             }
             Command::ChooseSchemas => {
                 let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
@@ -2366,7 +2434,7 @@ impl Sql {
         }
         if let Some(file) = active_file(editor.session()).filter(|f| is_sql(f)) {
             match self.connection_of(&file).map(|c| c.id.clone()) {
-                Some(id) => self.open(&id),
+                Some(id) => if !self.disconnected.contains(&id) { self.open(&id); },
                 None if consoles::folder_of(&self.consoles, &file).is_none() && !self.connections.is_empty() && self.dialog.is_none()
                     && !editor.modal() && self.asked.insert(file.clone()) => {
                     self.dialog = Some(Dialog::Connections { selected: 0, to: Choose::File(file) });
@@ -2525,11 +2593,12 @@ impl Sql {
         self.links.retain(|l| connections.contains(&l.connection));
         self.link_closed(&gone);
         self.failed.clear();
+        self.disconnected.retain(|id| connections.iter().any(|c| c.id == *id));
         (self.connections, self.problems) = (connections, problems);
         self.asked.clear();
         self.panel.read_consoles(&self.consoles);
         let schemas: Vec<String> = self.panel.schemas_shown().map(str::to_owned).collect();
-        for id in schemas { self.open(&id); }
+        for id in schemas.iter().filter(|id| !self.disconnected.contains(*id)).collect::<Vec<_>>() { self.open(id); }
         self.panel_dirty = true;
         self.compare_lost();
         lost
@@ -2773,6 +2842,7 @@ impl Sql {
     fn open_with(&mut self, id: &str, writes: bool) {
         if self.links.iter().any(|l| l.connection.id == id) || self.failed.contains_key(id) { return; }
         let Some(connection) = self.connections.iter().find(|c| c.id == id).cloned() else { return };
+        self.disconnected.remove(id);
         self.serial += 1;
         match db::Db::open(&connection, self.serial, &self.secrets(), self.duckdb_cli(), writes, self.outbox.clone()) {
             Ok(db) => {
@@ -2938,7 +3008,7 @@ impl Sql {
         if !folder && c.left == c.right { return Err("Pick two different sides"); }
         for i in [Some(c.left), (!folder).then_some(c.right)].into_iter().flatten() {
             let connection = self.connections.get(i).ok_or("No such connection")?;
-            if self.failed.contains_key(&connection.id) { return Err("A side's connection could not be opened: fix it, then Reload Connections"); }
+            if self.failed.contains_key(&connection.id) { return Err("A side's connection could not be opened: fix it, then Connect"); }
             // A write transaction's uncommitted changes are not the schema others see; its locks stay out of the read.
             if self.links.iter().any(|l| l.connection.id == connection.id && l.tx != Tx::None) { return Err(COMPARE_IN_TRANSACTION); }
         }

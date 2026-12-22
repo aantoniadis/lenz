@@ -67,7 +67,8 @@ inside Lenz Code's whole view:
   `console 2.sql` and so on. Its **Schema** lists tables and views with their columns and types (on PostgreSQL,
   under their schema), read on the
   connection's worker when first expanded and again on **Refresh Schema** (F7); a reply to an earlier read is
-  dropped. A column of a described table notes its place in the primary key ("PK · INTEGER") or what it references
+  dropped. A connection that did not open has a `!` and, on the line under it, the reason, which Enter or a click shows
+  in full (**Why Not Connected…**, F7). A column of a described table notes its place in the primary key ("PK · INTEGER") or what it references
   ("→ customers · INTEGER"). Alt+1 shows the panel with the keys, or hides it when it has them (also the pane's
   **Panel** button and the × in the panel's title); hidden, it gives Lenz Code's view the width. The title's buttons
   are Refresh Schema, **Collapse All** (every node but the connections), the filter, Add Connection and hide, each
@@ -77,7 +78,8 @@ inside Lenz Code's whole view:
   expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
   offers **Add Connection…**. Edit and Delete Connection act on the panel's selected connection while it has the
   keys. A connection's row has a menu (right-click, or Shift+F10 on it; also the Menu key, in a terminal only where it
-  reports that key): Edit Connection…, New Console, Refresh Schema, **Choose Schemas…** (a server's: checkboxes,
+  reports that key): Edit Connection…, **Connect**, **Disconnect** (closed until Connect, or until its Schema is expanded
+  or its access changed; refused during its work or an open transaction), New Console, Refresh Schema, **Choose Schemas…** (a server's: checkboxes,
   Space or Enter toggling one, "All schemas" all of them; hidden schemas leave the tree, kept in `panel.json`, and the
   Schema row says "2 of 5 schemas"), Allow Writes…, Read-Only, Delete Connection… and Import CSV as New Table…, each
   on that row's connection; a table's row adds Open Table, Object Details, Generate SELECT / INSERT / UPDATE / DELETE /

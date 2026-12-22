@@ -504,7 +504,7 @@ impl App {
                     Item::Connection(_) if mouse.column == mark && mark > at.x + 1 => Command::PanelEdit(i),
                     _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
                     _ if row.expanded.is_some() => Command::PanelActivate(i),
-                    Item::Console(_) | Item::AddConnection => Command::PanelActivate(i),
+                    Item::Console(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
                     _ => Command::PanelSelect(i),
                 };
                 self.command(command);
@@ -1101,6 +1101,7 @@ impl App {
         let tone = |r: &sql_core::panel::Row| match (&r.item, self.sql.color(&r.connection)) {
             (Item::Connection(_), _) if self.sql.production(&r.connection) => p.error,
             (Item::Connection(_), Some(c)) => c.rgb(),
+            (Item::Problem, _) => p.error,
             _ => p.fg,
         };
         // A connection's Edit mark shows while the pointer is over its row or it is selected.

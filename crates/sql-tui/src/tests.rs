@@ -657,6 +657,40 @@ fn a_connections_row_menu_and_edit_mark_open_its_form_by_the_pointer_and_keys() 
     assert_eq!(active_text(&app), "select 1;\n", "no key in the menu or the form reached the console");
 }
 
+/// A connection that did not open: Enter or a click on the reason under its row shows it in full, and its row menu's
+/// Connect opens it once fixed; Disconnect closes it again.
+#[test]
+fn a_failed_connections_reason_connect_and_disconnect_by_the_pointer_and_keys() {
+    let (dir, mut app, _) = console("select 1;\n");
+    let db = app.sql.connections()[0].path.clone();
+    let aside = dir.path().join("aside");
+    let pick = |app: &mut App, command: &Command| {
+        app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: 80, row: 2, modifiers: KeyModifiers::NONE }));
+        let n = sql_core::PANEL_MENU.iter().position(|c| c == command).unwrap();
+        keys(app, &vec![KeyCode::Down; n]);
+        keys(app, &[KeyCode::Enter]);
+        settle(app);
+    };
+    screen(&mut app, 100, 30);
+    pick(&mut app, &Command::Disconnect);
+    assert!(app.sql.status(app.editor.0.session()).ends_with("not connected"));
+    std::fs::rename(&db, &aside).unwrap();
+    pick(&mut app, &Command::Connect);
+    let rows = screen(&mut app, 100, 30);
+    let why = app.sql.panel().rows()[1].clone();
+    assert_eq!(why.item, sql_core::panel::Item::Problem);
+    assert!(rows[3].contains(why.label.split_whitespace().next().unwrap()), "under the connection's row: {rows:#?}");
+    click(&mut app, 80, 3);
+    assert!(shows(&screen(&mut app, 100, 30), "Numbers is not connected"));
+    keys(&mut app, &[KeyCode::Esc, KeyCode::Enter]);
+    assert!(shows(&screen(&mut app, 100, 30), "Numbers is not connected"), "Enter opens it too");
+    keys(&mut app, &[KeyCode::Esc]);
+    std::fs::rename(&aside, &db).unwrap();
+    pick(&mut app, &Command::Connect);
+    assert_eq!(app.sql.ready(&Command::Run, app.editor.0.session()), Ok(()));
+    assert_eq!(app.sql.panel().rows().iter().filter(|r| r.item == sql_core::panel::Item::Problem).count(), 0);
+}
+
 pub(crate) const SALES: &str = "create table d(day text, total real, city text); with recursive n(i) as (select 0 union all select i + 1 from n where i < 59) \
     insert into d select date('2026-01-01', '+' || i || ' days'), i * 1.5, case i % 2 when 0 then 'Oslo' else 'Kyoto' end from n;";
 

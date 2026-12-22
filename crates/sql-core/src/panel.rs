@@ -39,6 +39,8 @@ pub enum Item {
     AddConnection,
     /// A note in place of rows: loading, empty, or why they cannot be read.
     Note,
+    /// Why the connection above did not open: its first line; activating it shows the whole.
+    Problem,
 }
 
 /// The family of a column's type, for its icon and colour.
@@ -132,7 +134,7 @@ impl Row {
             Item::Column(Family::Binary) => ('\u{eae8}', s.macro_, None),
             Item::Column(Family::Other) => ('\u{eb5f}', palette.dim, None),
             Item::AddConnection => ('\u{ea60}', palette.accent, None),
-            Item::Note => (' ', 0, None),
+            Item::Note | Item::Problem => (' ', 0, None),
         };
         Icon { glyph, rgb, folder: false, logo }
     }
@@ -374,7 +376,12 @@ impl Panel {
         for c in connections {
             let id = c.id.clone();
             let problem = problems(c);
-            rows.push(Row { id: id.clone(), depth: 0, label: c.name.clone(), item: Item::Connection(c.kind), connection: id.clone(), expanded: Some(open(&id)), problem, detail: String::new() });
+            rows.push(Row { id: id.clone(), depth: 0, label: c.name.clone(), item: Item::Connection(c.kind), connection: id.clone(), expanded: Some(open(&id)), problem: problem.clone(), detail: String::new() });
+            // Under its connection even when that is collapsed: the reason needs no looking for.
+            if let Some(why) = problem.filter(|_| !filtering) {
+                let label = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("It could not be opened").to_owned();
+                rows.push(Row { id: format!("{id}/!"), depth: 1, label, item: Item::Problem, connection: id.clone(), expanded: None, problem: None, detail: String::new() });
+            }
             if !open(&id) { continue; }
             let consoles = format!("{id}/consoles");
             rows.push(Row { id: consoles.clone(), depth: 1, label: "Consoles".into(), item: Item::Consoles, connection: id.clone(), expanded: Some(open(&consoles)), problem: None, detail: String::new() });

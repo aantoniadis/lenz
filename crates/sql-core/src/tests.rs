@@ -724,6 +724,60 @@ fn a_connections_row_menu_and_edit_mark_act_on_that_connection() {
     assert_eq!(f.sql.run(Command::PanelMenu(99), &mut f.editor), Err(NO_ROW));
 }
 
+/// Picks `command` in the row menu of the connection called `name`.
+fn pick_in_menu(f: &mut Fixture, name: &str, command: &Command) {
+    let row = row_at(&f.sql, name);
+    f.run(Command::PanelMenu(row));
+    let at = f.sql.row_menu(&f.editor).unwrap().1.iter().position(|(c, ready)| c == command && ready.is_ok()).expect("the menu offers it");
+    f.run(Command::MenuPick(at));
+}
+
+/// A connection that did not open says why under its row, in full on a click, and opens again with Connect.
+#[test]
+fn a_failed_connection_says_why_and_connects_from_its_menu() {
+    let mut f = fixture(&[("Numbers", NUMBERS)]);
+    let db = f.dir.path().join("Numbers.db");
+    let aside = f.dir.path().join("aside");
+    std::fs::rename(&db, &aside).unwrap();
+    let console = f.console("Numbers");
+    f.editor.dispatch(Code::Open(console));
+    f.settle(|s, e| s.ready(&Command::Run, e) == Err(NOT_OPENED));
+    let why = f.sql.failed.values().next().unwrap().clone();
+    // Under the connection's row though it is collapsed.
+    let row = f.sql.panel().rows().iter().position(|r| r.item == panel::Item::Problem).unwrap();
+    assert_eq!((row_at(&f.sql, "Numbers") + 1, f.sql.panel().rows()[row - 1].expanded), (row, Some(false)));
+    assert_eq!(f.sql.panel().rows()[row].label, why.lines().next().unwrap());
+    f.run(Command::PanelActivate(row));
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Value { text, cell: None, .. }) if *text == why), "{:?}", f.sql.dialog());
+    f.run(Command::Dismiss);
+    std::fs::rename(&aside, &db).unwrap();
+    pick_in_menu(&mut f, "Numbers", &Command::Connect);
+    f.settle(|s, e| s.ready(&Command::Run, e).is_ok());
+    assert!(f.sql.panel().rows().iter().all(|r| r.item != panel::Item::Problem && r.problem.is_none()));
+    assert_eq!(f.sql.ready(&Command::Connect, &f.editor), Err("The connection is open already"));
+}
+
+/// Disconnect closes the connection until Connect: neither the active file nor a reload opens it.
+#[test]
+fn a_disconnected_connection_stays_closed_until_connect() {
+    let mut f = fixture(&[("Numbers", NUMBERS)]);
+    let console = f.console("Numbers");
+    f.open(&console, "select 1;");
+    f.run(Command::RunFile);
+    f.settle(|s, _| !s.busy());
+    pick_in_menu(&mut f, "Numbers", &Command::Disconnect);
+    f.sql.sync(&mut f.editor);
+    f.run(Command::Reload);
+    f.sql.sync(&mut f.editor);
+    assert!(f.sql.links.is_empty());
+    assert_eq!(f.sql.ready(&Command::Run, &f.editor), Err(DISCONNECTED));
+    assert!(f.sql.status(&f.editor).ends_with("not connected"));
+    assert_eq!(f.results().statements.len(), 1, "its results stay");
+    assert!(f.sql.panel().rows().iter().all(|r| r.item != panel::Item::Problem), "nothing went wrong");
+    pick_in_menu(&mut f, "Numbers", &Command::Connect);
+    f.settle(|s, e| s.ready(&Command::Run, e).is_ok());
+}
+
 /// The row menu's Allow Writes and Read-Only switch that row's connection, not the active file's.
 #[test]
 fn a_row_menus_write_switches_act_on_that_rows_connection() {

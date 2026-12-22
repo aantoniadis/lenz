@@ -562,7 +562,7 @@ impl SqlWindow {
             Item::Connection(_) if (mark - 0.5 * char_w..mark + 1.5 * char_w).contains(&x) => Command::PanelEdit(i),
             _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
             _ if row.expanded.is_some() => Command::PanelActivate(i),
-            Item::Console(_) | Item::AddConnection => Command::PanelActivate(i),
+            Item::Console(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
             _ => Command::PanelSelect(i),
         };
         self.command(command, window, cx);
@@ -601,6 +601,7 @@ impl SqlWindow {
             let tone = match (&r.item, self.sql.color(&r.connection)) {
                 (Item::Connection(_), _) if self.sql.production(&r.connection) => palette.error,
                 (Item::Connection(_), Some(c)) => c.rgb(),
+                (Item::Problem, _) => palette.error,
                 _ => palette.fg,
             };
             // A connection's Edit mark shows while the pointer is over its row or it is selected.

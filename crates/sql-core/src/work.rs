@@ -124,7 +124,7 @@ impl Sql {
     fn table_view_ready(&self, c: &Connection) -> Ready {
         if self.run.is_some() { return Err(RUNNING); }
         if self.exporting.is_some() { return Err(EXPORTING); }
-        if self.failed.contains_key(&c.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
+        if self.failed.contains_key(&c.id) { return Err(crate::NOT_OPENED); }
         Ok(())
     }
 
@@ -188,7 +188,7 @@ impl Sql {
                 if view && matches!(g, table::Generate::Insert | table::Generate::Update | table::Generate::Delete) { return Err(table::A_VIEW); }
                 match self.links.iter().find(|l| l.connection.id == c.id) {
                     Some(l) if l.catalog.is_some() => Ok(()),
-                    _ => Err("Still connecting"),
+                    _ => Err(self.not_open(&c.id).unwrap_or("Still connecting")),
                 }
             }
             Command::FollowReference => {

@@ -50,13 +50,15 @@ the rows shown, a click selects one, and Enter ends the filter on the selected r
 there. Esc or the × clears the filter and returns to the tree and the selection from before. Only schemas already
 read are searched: the filter does not read a schema, so expand one (or Refresh Schema) first.
 
-To change a connection, right-click its row (or press Shift+F10 on it) for its menu: **Edit Connection…**, **New
+To change a connection, right-click its row (or press Shift+F10 on it) for its menu: **Edit Connection…**,
+**Connect**, **Disconnect** (it stays closed until you connect it, expand its Schema or change its access), **New
 Console**, **Refresh Schema**, **Choose Schemas…** (tick the server schemas the panel shows), **Allow Writes…**,
 **Read-Only**, **Delete Connection…** and **Import CSV as New Table…**. A table's row menu adds **Open Table**,
 **Object Details** (columns, keys and indexes, and DDL, a page each, the DDL highlighted; F3), **Generate SELECT /
 INSERT / UPDATE / DELETE / DDL** and **Import CSV…**. **Find Table or Column…** (F7) searches every schema read so
 far. The pencil at the end of a connection's row (under the pointer, or on the selected row) and F2 open its form
-directly. A column's row notes its place in the primary key or the table it references. The panel's title has
+directly. A connection that could not be opened has a red `!`, and the reason on the line under it; Enter or a click
+on that line shows it in full. A column's row notes its place in the primary key or the table it references. The panel's title has
 **Refresh Schema**, **Collapse All**, **Find**, **Add Connection** and hide.
 
 **Schema Diagram** (F7) draws the connection's tables with their columns and a line for each foreign key (in the
