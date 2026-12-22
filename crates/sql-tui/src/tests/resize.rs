@@ -40,24 +40,25 @@ fn heading_blank(app: &App) -> u16 {
 #[test]
 fn the_heading_drags_the_pane_lights_under_the_pointer_resets_on_a_double_click_and_steps_from_the_menu() {
     let (_dir, mut app) = ran();
-    screen(&mut app, 100, 30);
+    screen(&mut app, 130, 30);
     let (y, height) = (app.pane_at.y, app.pane_at.height);
     let x = heading_blank(&app);
     // Under the pointer the heading says it drags.
     pointer(&mut app, MouseEventKind::Moved, x, y);
-    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&screen(&mut app, 100, 30), "↕ drag"), "a short heading says it shorter");
+    let rows = screen(&mut app, 130, 30);
     assert!(shows(&rows, "double-click: reset"), "{x},{y} {:?} {rows:#?}", app.pane_at);
     pointer(&mut app, MouseEventKind::Moved, x, y + 2);
-    assert!(!shows(&screen(&mut app, 100, 30), "double-click: reset"));
+    assert!(!shows(&screen(&mut app, 130, 30), "double-click: reset"));
     drag(&mut app, (x, y), (x, y - 5));
-    screen(&mut app, 100, 30);
+    screen(&mut app, 130, 30);
     assert_eq!(app.pane_at.height, height + 5);
     assert!(app.sql.layout().share.is_some());
     // A drag that starts on a result's tab shows it and resizes too.
     let tab = app.tabs_at[0].0.start;
     let top = app.pane_at.y;
     drag(&mut app, (tab, top), (tab, top + 3));
-    screen(&mut app, 100, 30);
+    screen(&mut app, 130, 30);
     assert_eq!(app.pane_at.height, height + 2);
     // A double click gives the default height back.
     let top = app.pane_at.y;
@@ -65,7 +66,7 @@ fn the_heading_drags_the_pane_lights_under_the_pointer_resets_on_a_double_click_
         pointer(&mut app, MouseEventKind::Down(MouseButton::Left), x, top);
         pointer(&mut app, MouseEventKind::Up(MouseButton::Left), x, top);
     }
-    screen(&mut app, 100, 30);
+    screen(&mut app, 130, 30);
     assert_eq!((app.sql.layout().share, app.pane_at.height), (None, height));
     // The menu's steps.
     keys(&mut app, &menu_row(&Command::TallerPane));

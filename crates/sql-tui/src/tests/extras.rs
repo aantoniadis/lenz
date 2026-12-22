@@ -35,8 +35,8 @@ fn f7_narrows_by_typing_under_its_groups_and_a_click_runs_a_row() {
     type_text(&mut app, "about");
     assert_eq!(app.sql.dialog(), Some(&Dialog::Commands { selected: 0, filter: "about".into() }));
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Find: about") && shows(&rows, "── Lenz SQL ──") && shows(&rows, " About Lenz SQL"), "{rows:#?}");
-    assert!(!shows(&rows, "── Run ──"), "no heading without rows: {rows:#?}");
+    assert!(shows(&rows, " about ") && shows(&rows, "Lenz SQL ──") && shows(&rows, " About Lenz SQL"), "{rows:#?}");
+    assert!(!shows(&rows, " Run ──"), "no heading without rows: {rows:#?}");
     // The box keeps its height as the filter narrows it.
     let height = |rows: &[String]| rows.iter().filter(|r| r.contains('│')).count();
     let narrowed = height(&rows);
@@ -48,7 +48,7 @@ fn f7_narrows_by_typing_under_its_groups_and_a_click_runs_a_row() {
     assert_eq!(app.sql.dialog(), Some(&Dialog::About));
     // Its × closes it.
     let rows = screen(&mut app, 100, 30);
-    let (x, y) = rows.iter().enumerate().find_map(|(y, r)| r.find("× ┐").map(|x| (r[..x].chars().count() as u16, y as u16))).expect("a ×");
+    let (x, y) = rows.iter().enumerate().find_map(|(y, r)| r.find("× ╮").map(|x| (r[..x].chars().count() as u16, y as u16))).expect("a ×");
     click(&mut app, x, y);
     assert_eq!(app.sql.dialog(), None);
     for &(w, h) in SIZES { keys(&mut app, &[KeyCode::F(7)]); screen(&mut app, w, h); keys(&mut app, &[KeyCode::Esc]); }
@@ -99,7 +99,7 @@ fn rows_insert_duplicate_and_preview_by_keys_and_the_pages_turn() {
     let s = app.sql.results(app.editor.session()).unwrap().shown().unwrap();
     assert_eq!((s.edits.added.len(), s.mark(2, 0), s.order.len()), (2, sql_core::table::Mark::Added, 4));
     let rows = screen(&mut app, 140, 30);
-    assert!(shows(&rows, "2 rows to insert") && shows(&rows, "[Allow Writes…]") && shows(&rows, "[Discard]") && shows(&rows, "[Preview]"), "{rows:#?}");
+    assert!(shows(&rows, "2 rows to insert") && shows(&rows, " Preview   Discard   Allow Writes… "), "{rows:#?}");
     // A row to insert in the added files' colour.
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -184,7 +184,79 @@ fn the_panels_title_buttons_refresh_collapse_and_filter_and_an_empty_pane_adds_a
     let dir = folder(None);
     let mut app = App::new(config(dir.path()));
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "[ Add Connection… ]"), "{rows:#?}");
+    assert!(shows(&rows, sql_core::START.0) && shows(&rows, sql_core::START.1), "{rows:#?}");
+    // The start screen: Down and Enter, or a click, add a connection of the row's kind; its last row opens a file.
+    let kind = |app: &App| match app.sql.dialog() { Some(Dialog::Form(form)) => Some(form.kind), _ => None };
+    keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+    assert_eq!(kind(&app), Some(sql_core::connections::Kind::ALL[1]));
+    keys(&mut app, &[KeyCode::Esc]);
+    let (x, y) = find(&mut app, "PostgreSQL");
+    click(&mut app, x, y);
+    assert_eq!(kind(&app), Some(sql_core::connections::Kind::Postgresql));
+    keys(&mut app, &[KeyCode::Esc]);
+    let (x, y) = find(&mut app, "Open a .sql file");
+    click(&mut app, x, y);
+    assert!(app.editor.0.modal(), "Lenz Code asks for the file");
+    let rows = screen(&mut app, 100, 30);
+    assert!(!shows(&rows, "No connections yet"), "{rows:#?}");
+    // Its rows wait under the question, and it goes with a file open: the pane's button adds a connection then.
+    keys(&mut app, &[KeyCode::Up, KeyCode::Esc]);
+    let path = app.sql.consoles().join("a.sql");
+    std::fs::create_dir_all(app.sql.consoles()).unwrap();
+    std::fs::write(&path, "select 1;").unwrap();
+    app.editor.0.dispatch(Code::Open(path));
+    settle_until(&mut app, |app| app.editor.session().state().active().is_some_and(|t| t.loaded()));
+    let rows = screen(&mut app, 100, 30);
+    assert!(!shows(&rows, sql_core::START.0) && shows(&rows, "No connections yet") && shows(&rows, " Add Connection… "), "{rows:#?}");
     click_control(&mut app, &Command::AddConnection);
-    assert!(matches!(app.sql.dialog(), Some(Dialog::Form(_))));
+    assert!(kind(&app).is_some());
+}
+
+/// The frame's cells through the pointer: the menu, the commands' field, the access, Run over the tabs, the panel's
+/// switch; and its keys follow what has the keyboard. Nothing in it acts under a dialog.
+#[test]
+fn the_bars_run_by_clicks_and_name_the_keys_of_what_has_the_keyboard() {
+    let (_dir, mut app, _path) = console("select x, label from t order by x;");
+    let rows = screen(&mut app, 140, 30);
+    assert!(rows[0].contains("Numbers  SQLite") && rows[0].contains("Read-only") && rows[0].contains("Search or run a command"), "{rows:#?}");
+    assert!(rows[29].starts_with(" Database ") && rows[29].contains("Ln 1") && rows[29].trim_end().ends_with("F7 commands"), "{rows:#?}");
+    let press_at = |app: &mut App, press: &crate::bars::Press| {
+        let (r, _) = app.bars_at.iter().find(|(_, p)| p == press).cloned().unwrap_or_else(|| panic!("{press:?} is drawn: {:?}", app.bars_at));
+        click(app, r.x, r.y);
+    };
+    use crate::bars::Press;
+    press_at(&mut app, &Press::Sql(Command::Run));
+    assert_eq!(states(&app), [State::Done]);
+    let rows = screen(&mut app, 140, 30);
+    assert!(rows[29].contains("F6 results") && !shows(&rows[29..], "Esc editor"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::F(6)]);
+    let rows = screen(&mut app, 140, 30);
+    assert!(rows[29].contains("/ filter") && rows[29].contains("Esc editor") && !rows[29].contains("Ln 1"), "{rows:#?}");
+    // The menu opens under its button; a press on the bar closes it.
+    press_at(&mut app, &Press::Menu);
+    assert!(app.editor.0.modal());
+    screen(&mut app, 140, 30);
+    click(&mut app, 1, 0);
+    assert!(!app.editor.0.modal());
+    press_at(&mut app, &Press::Sql(Command::ShowCommands));
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Commands { .. })));
+    screen(&mut app, 140, 30);
+    click(&mut app, 3, 29);
+    assert!(app.sql.panel().shown && app.sql.dialog().is_some(), "the frame waits under a dialog");
+    keys(&mut app, &[KeyCode::Esc]);
+    press_at(&mut app, &Press::Sql(Command::TogglePanel));
+    assert!(!app.sql.panel().shown);
+    press_at(&mut app, &Press::Sql(Command::AllowWrites));
+    settle_until(&mut app, |app| app.sql.place(app.editor.session()).and_then(|p| p.writes) == Some(true));
+    assert!(screen(&mut app, 140, 30)[0].contains("Writes allowed"));
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+}
+
+#[test]
+fn words_wrap_at_spaces_and_a_long_word_breaks() {
+    assert_eq!(crate::wrap_words("one two three", 8), ["one two ", "three"]);
+    assert_eq!(crate::wrap_words("one two", 3), ["one", "two"]);
+    assert_eq!(crate::wrap_words("  abcdefgh i", 5), ["  abc", "defgh", "i"]);
+    assert_eq!(crate::wrap_words("", 5), [""]);
+    for w in 1..12 { assert!(crate::wrap_words("漢字 漢字漢字 ab", w.max(2)).iter().all(|l| unicode_width::UnicodeWidthStr::width(l.as_str()) <= w.max(2))); }
 }

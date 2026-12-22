@@ -250,6 +250,8 @@ pub(crate) struct App {
     pub project_request: Option<code_core::projects::Action>,
     /// Where this view draws while it shares the terminal with other projects (see [`crate::projects`]).
     pub(crate) offscreen: Option<ratatui::Terminal<ratatui::backend::TestBackend>>,
+    /// What a host puts into this view, empty in Lenz Code itself.
+    pub(crate) host: crate::host::Parts,
     /// The Open Folder prompt's suggestions for the input last typed.
     folder_suggestions: std::cell::RefCell<Option<(String, Vec<PathBuf>)>>,
     pub copy: Option<String>,
@@ -342,6 +344,7 @@ impl App {
             new_view_root: None,
             project_request: None,
             offscreen: None,
+            host: Default::default(),
             folder_suggestions: Default::default(),
             copy: None,
             copy_ticket: None,
@@ -750,7 +753,7 @@ impl App {
         self.run_command(id);
     }
 
-    fn run_command(&mut self, id: CommandId) {
+    pub(crate) fn run_command(&mut self, id: CommandId) {
         if id == CommandId::PasteTerminalPath && let Some(command) = self.terminal_path_target.take() {
             if let Some(why) = self.session.disabled(id) { return self.dispatch(Command::Notice(why.into())); }
             match command {

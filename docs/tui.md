@@ -183,7 +183,7 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
   64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
   as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
-- Export: **Export Result…** (F7, `e` in the grid, or the toolbar's **Export** button; CSV and its path chosen, so
+- Export: **Export Result…** (F7, `e` in the grid, or the results heading's **Export** button; CSV and its path chosen, so
   Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers, booleans and NULL typed; exact numbers as
   strings, so no digit is lost), JSON
   Lines, Markdown (a pipe table), HTML (a standalone page), SQL INSERT statements (named for the file) or Excel
@@ -208,7 +208,7 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   edited and deleted meanwhile), and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
   the transaction aborted where the database does (PostgreSQL always, SQLite and DuckDB when they roll it back):
   Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only once no transaction is
-  open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the status item show in the error
+  open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the word Production in the top bar show in the error
   colour, the status says "Production", and Allow Writes on it asks for the connection's name: a wrong name or Esc
   leaves it read-only; then statements that may write, Apply and an import ask before they run.
 - Table views: **Open Table** (F4 in the panel, a double click on a table or view row in the GUI, a second click in
@@ -228,9 +228,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   replaces when it reads as one; in a NULL cell, or a new row's, the kind of the column's values, else of its
   declared type. Staged values show tinted (GUI) or underlined in the strings' colour (terminal), rows to delete
   struck through in the error colour, rows to insert in the added files' colour, and the summary counts edited rows
-  and rows to insert. **Preview Pending Changes** (`P`, or the toolbar's Preview) shows the statements Apply would
+  and rows to insert. **Preview Pending Changes** (`P`, or the heading's Preview) shows the statements Apply would
   send, highlighted. **Apply Edits** (Ctrl+S in the grid; the run key, Ctrl+Enter or F9, while edits wait; the
-  toolbar's Apply) needs writes allowed and sends each changed row's UPDATE, then each deleted row's DELETE, by the
+  heading's Apply) needs writes allowed and sends each changed row's UPDATE, then each deleted row's DELETE, by the
   primary key's fetched values, then each new row's INSERT, in the connection's transaction: Commit or Rollback ends
   it (or auto-commit does). A row the table no longer has as fetched changes nothing; its edits stay staged and the
   notice counts it. Applied values replace the fetched ones; deleted rows leave the result.
@@ -284,6 +284,11 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   names the path. Not compared: SQLite triggers, DuckDB macro defaults, PostgreSQL tables without columns, and
   Redshift's constraints, distribution and sort keys, encodings and function bodies. A folder side must use the same layout. A side with a write transaction open is refused
   until Commit or Rollback; Allow Writes and Read-Only wait for a running compare.
+- The terminal's frame: the top row has Lenz Code's menu, Back and Forward, the console's connection with its kind,
+  Production and access (a click on the access allows or ends writes), and a field that opens the command menu; the
+  editor's tab row ends with Stop while something runs, Run File and Run; the bottom row has the Database panel's
+  switch, the last message, the keys of what has the keyboard, and the caret's place. Without connections and files
+  a start screen lists the database kinds: Up, Down and Enter, or a click, open the form for one.
 - Keys: F7 opens Lenz SQL's command menu: a filter field (every word typed must be in a command's name; Page Up/Down
   reach the list's ends while Home and End move the caret), then the commands under their groups' headings (Run,
   Results, Edit Rows, Database, Connections, Library, Lenz SQL), each with its key at the right, a disabled one with
@@ -323,7 +328,7 @@ closes: meanwhile later statements on that connection read the same snapshot, an
 mode (not WAL) makes writers in other programs wait.
 
 Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions (Object
-Details shows a table's); a result edits only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
+Details shows a table's); a result edits only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; below 60 columns the terminal's top bar leaves out what does not fit (F7 and F10 have it all); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
 connection's name, so a rename starts a new one; the terminal's list dialogs other than Find, Snippets, Copy As, the command menu and the menus, and the connection form, take the pointer only in
 the text field taking the keys, so a click cannot choose one of their rows; the terminal shows no tooltips; Ctrl+Enter reaches the terminal app only where the terminal

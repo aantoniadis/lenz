@@ -1,4 +1,4 @@
-//! The results pane's chart view in cells: the heading's Table | Chart toggle and CSV button, the chart (braille
+//! The results pane's chart view in cells: the heading's Table | Chart toggle and Export, the chart (braille
 //! lines and points, half-block bars) on round ticks with every label that fits, and its side bar of clickable rows
 //! that change it, each change drawn at once. The settings and their availability are the core's.
 use lenz_content::theme::{Palette, mix};
@@ -7,6 +7,7 @@ use sql_core::{
     Command, Sql, Statement,
     chart::{self, Axis, Kind, Plot},
 };
+use lenz_terminal_ui::frame;
 use unicode_width::UnicodeWidthStr;
 
 use super::{clip, fill, put, row, style};
@@ -15,34 +16,28 @@ use super::{clip, fill, put, row, style};
 pub(crate) type PlotAt = Option<(Rect, (f64, f64))>;
 
 
-/// The heading's toggle and CSV button from `x` on in `head`, each clickable one listed in `at`; nothing when they do
-/// not fit. Returns where they end.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn controls(sql: &Sql, session: &code_core::session::Session, s: &Statement, buf: &mut Buffer, head: Rect, x: u16, p: &Palette,
-    at: &mut Vec<(Rect, Command)>) -> u16 {
-    const WIDTH: u16 = 1 + 7 + 7 + 1 + 5;
-    if s.rows.columns().is_empty() || x.saturating_add(WIDTH) > head.right() { return x; }
+/// The width of [`controls`].
+pub(crate) const CONTROLS: u16 = 7 + 7 + 1 + 8;
+
+/// The heading's Table | Chart toggle and Export in `cells`, [`CONTROLS`] wide, each clickable one listed in `at`.
+pub(crate) fn controls(sql: &Sql, session: &code_core::session::Session, s: &Statement, buf: &mut Buffer, cells: Rect, p: &Palette, at: &mut Vec<(Rect, Command)>) {
     let charted = s.plot.is_some();
     let off = mix(p.dim, p.header_bg, 0.45);
-    let mut x = x + 1;
-    let segments = [
+    let ready = |c: &Command| sql.ready(c, session).is_ok();
+    let mut x = cells.x;
+    for (label, on, command, ready) in [
         (" Table ", !charted, Command::ShowTable, true),
-        (" Chart ", charted, Command::ShowChart, sql.ready(&Command::ShowChart, session).is_ok()),
-    ];
-    for (label, on, command, ready) in segments {
-        let st = if on { style(p.fg, p.selected_bg).add_modifier(Modifier::BOLD) } else { style(if ready { p.fg } else { off }, p.status_bg) };
-        let cell = Rect { x, width: 7, ..head };
-        put(buf, cell, label, st);
+        (" Chart ", charted, Command::ShowChart, ready(&Command::ShowChart)),
+        (" Export ", false, Command::ExportResult, ready(&Command::ExportResult)),
+    ] {
+        if command == Command::ExportResult { x += 1; }
+        let w = label.width() as u16;
+        let cell = Rect { x, width: w, ..cells };
+        put(buf, cell, label, if on { frame::on(p).add_modifier(Modifier::BOLD) } else { style(if ready { p.fg } else { off }, p.header_bg) });
         // The shown segment does nothing; a refused one says why.
         if !on { at.push((cell, command)); }
-        x += 7;
+        x += w;
     }
-    x += 1;
-    let csv = Rect { x, width: 5, ..head };
-    let ready = sql.ready(&Command::ExportResult, session).is_ok();
-    put(buf, csv, " CSV ", style(if ready { p.fg } else { off }, p.status_bg));
-    at.push((csv, Command::ExportResult));
-    x + 5
 }
 
 /// The shown result's chart and its side bar in `area`: the bar beside a wide chart at the core's width, behind a

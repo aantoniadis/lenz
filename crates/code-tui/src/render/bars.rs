@@ -48,7 +48,7 @@ impl App {
             geometry.help = Rect { x: end, width: help, ..area };
             text(buf, end, area.y, area.right(), " ? ", base);
         }
-        if area.width >= 60 && !state.plain() && state.project().is_some() {
+        if area.width >= 60 && state.project().is_some() {
             x = text(buf, x + 1, area.y, end, &fit(&self.session.project_title(), 24), base.add_modifier(Modifier::BOLD)) + 1;
         }
         if branches && let Some(branch) = self.session.branch_label() {
@@ -64,7 +64,7 @@ impl App {
         }
         // In the middle of the window, or of the room left where the sides reach past it.
         let width = end.saturating_sub(x + 4).min(46);
-        if state.plain() || width < 20 { return; }
+        if width < 20 { return; }
         let from = (area.x + (area.width - width) / 2).min(end.saturating_sub(width + 2)).max(x + 2);
         let field = Rect { x: from, width, ..area };
         let ink = style(p.dim, p.bg);
@@ -93,7 +93,7 @@ impl App {
         }
         // A narrow bar is the save's alone while there is something to say about it.
         let saving = area.width < 60 && state.active().and_then(|tab| state.view(tab.id())).is_some_and(|view| view.save_status().message().is_some());
-        let mut left = if state.plain() || saving { Vec::new() } else { self.panel_switches() };
+        let mut left = if saving { Vec::new() } else { self.panel_switches() };
         let mut right = if saving { Vec::new() } else { self.status_items(p) };
         let message = self.session.status_message();
         // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
@@ -136,6 +136,32 @@ impl App {
         geometry.controls.push((CommandId::StatusDetails, Rect { x: from, width: label.width() as u16, ..area }));
     }
 
+    /// The caret's place, and the cells it keeps: every line of the open file, and columns to 999.
+    pub(crate) fn position(&self) -> (String, u16) {
+        let state = self.session.state();
+        let lines = state.active().and_then(|tab| state.view(tab.id())).map_or(0, |view| view.line_count());
+        (code_core::chrome::position_label(&self.session.status_position()), 12 + number_cells(lines.max(100)) + if state.vim_status().is_some() { 13 } else { 0 })
+    }
+
+    /// Where a host's buttons go: the end of the tab row of the pane at `screen`'s top right, unless they would leave
+    /// the tabs too little room.
+    pub(super) fn host_tools_area(&self, pane: Rect, screen: Rect) -> Rect {
+        let width = self.host.tools.iter().map(|(label, _)| label.width() as u16 + 1).sum::<u16>();
+        let fits = width > 0 && pane.height > 0 && pane.y == screen.y && pane.right() == screen.right() && pane.width >= width + 16;
+        if fits { Rect { x: pane.right() - width, width, height: 1, ..pane } } else { Rect::default() }
+    }
+
+    pub(super) fn draw_host_tools(&self, buf: &mut Buffer, geometry: &mut Geometry, area: Rect, p: &Palette) {
+        fill(buf, area, style(p.fg, p.header_bg));
+        let mut x = area.x;
+        for (label, look) in &self.host.tools {
+            let from = x;
+            x = text(buf, x, area.y, area.right(), label, *look);
+            geometry.host_tools.push(Rect { x: from, width: x - from, ..area });
+            x += 1;
+        }
+    }
+
     /// The panels: each one's name, whether it shows, its command, and when it leaves a narrow bar.
     fn panel_switches(&self) -> Vec<(String, bool, CommandId, u8)> {
         let state = self.session.state();
@@ -172,16 +198,13 @@ impl App {
         let (server, action) = self.session.language_server_control();
         let attention = state.provider().is_some_and(|v| matches!(v.status, Status::Missing(_) | Status::Failed(_)));
         put(server, 14, if attention { p.accent } else { p.dim }, attention, (!state.hidden(action)).then_some(action), FITS);
-        let lines = state.active().and_then(|tab| state.view(tab.id())).map_or(0, |view| view.line_count());
-        let mut place = code_core::chrome::position_label(&self.session.status_position());
-        // Every line of the open file, and columns to 999.
-        let mut room = 12 + number_cells(lines.max(100)) + if state.vim_status().is_some() { 13 } else { 0 };
+        let (mut place, mut room) = self.position();
         if let Some((index, count)) = self.independent_view {
             place = format!("{place} · View {index}/{count}").trim_start_matches(" · ").to_owned();
             room += 11;
         }
         put(place, room, p.fg, false, Some(CommandId::GoToLine), 9);
-        if !state.plain() && let Some(doc) = state.current_source().filter(|d| d.image().is_none()) {
+        if let Some(doc) = state.current_source().filter(|d| d.image().is_none()) {
             put(doc.language().map_or_else(|| code_core::chrome::PLAIN_TEXT.to_owned(), code_core::chrome::language_name), 10, p.dim, false, None, 2);
             put(doc.encoding().to_owned(), 5, p.dim, false, Some(CommandId::StatusDetails), 1);
         }

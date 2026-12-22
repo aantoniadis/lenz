@@ -54,6 +54,8 @@ pub use statement::{State, Statement};
 pub use wizard::{Field, Form, Probe, Stop};
 
 pub const APP_NAME: &str = "Lenz SQL";
+/// The start screen's title and what it says under it, while there is no connection.
+pub const START: (&str, &str) = ("Connect a database", "Lenz SQL opens every database read-only until you allow writes.");
 /// The window's application ID and the desktop entry's `StartupWMClass`.
 pub const APP_ID: &str = "lenz-sql";
 
@@ -814,6 +816,8 @@ pub struct Place {
     pub kind: &'static str,
     pub production: bool,
     pub writes: Option<bool>,
+    /// Why it is not open: being opened, or failed.
+    pub waits: Option<&'static str>,
 }
 
 /// A schema's tables, each with its columns (name, type, key, reference), and its foreign keys.
@@ -1461,8 +1465,16 @@ impl Sql {
     /// The active file's connection in parts, as [`Sql::status`] says them in one line.
     pub fn place(&self, editor: &Session) -> Option<Place> {
         let c = active_file(editor).filter(|f| is_sql(f)).and_then(|f| self.connection_of(&f))?;
-        let writes = self.links.iter().find(|l| l.connection.id == c.id && l.catalog.is_some()).filter(|_| !self.failed.contains_key(&c.id)).map(|l| l.writes);
-        Some(Place { name: c.name.clone(), kind: c.kind.label(), production: c.production, writes })
+        let failed = self.failed.contains_key(&c.id);
+        let link = self.links.iter().find(|l| l.connection.id == c.id);
+        let writes = link.filter(|l| l.catalog.is_some() && !failed).map(|l| l.writes);
+        let waits = if failed { Some("Not connected") } else { link.filter(|l| l.catalog.is_none()).map(|_| "Connecting…") };
+        Some(Place { name: c.name.clone(), kind: c.kind.label(), production: c.production, writes, waits })
+    }
+
+    /// What a top bar calls the active file's place: its connection's name, else whether there is one to choose.
+    pub fn place_title(&self, editor: &Session) -> String {
+        self.place(editor).map_or_else(|| if self.connections.is_empty() { "No connection" } else { APP_NAME }.to_owned(), |p| p.name)
     }
 
     /// Connection `id`'s colour, if it has one: both adapters draw its panel row in it.

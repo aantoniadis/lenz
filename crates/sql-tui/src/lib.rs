@@ -21,14 +21,16 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::Paragraph,
 };
 use lenz_content::tree::Row;
 use lenz_content::field_edit::Command as FieldEdit;
-use lenz_terminal_ui::tree;
+use lenz_terminal_ui::{frame::{self as parts, Button, fit, heading, look}, tree};
+use bars::{current, rule};
 use sql_core::{PickKind, Area, Command, Config, Dialog, Effect, Field, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+mod bars;
 mod chart;
 #[cfg(test)]
 mod tests;
@@ -138,7 +140,7 @@ fn run(mut app: App) -> io::Result<()> {
     let (mut draw, mut pointer_text) = (true, false);
     loop {
         if draw {
-            terminal.draw(|frame| app.draw(frame))?;
+            terminal.draw(|frame| { app.draw(frame); lenz_terminal_ui::frame::finish(frame); })?;
             app.editor.0.start_themes();
         }
         app.editor.0.flush_clipboard(&mut io::stdout().lock())?;
@@ -217,6 +219,10 @@ pub struct App {
     /// The chart side bar's edge at the last draw, and whether it is being dragged.
     bar_edge: Rect,
     bar_drag: bool,
+    /// The frame's cells at the last draw and what a click on each does, its two rows, and the start screen's chosen row.
+    bars_at: Vec<(Rect, bars::Press)>,
+    rows_at: Vec<u16>,
+    start_at: usize,
     /// The Database panel at the last draw (title row included), its first shown row, the reveal count it last
     /// scrolled for, its rows in view, and whether its edge is being dragged.
     panel_at: Rect,
@@ -276,6 +282,9 @@ impl App {
             pane_at: Rect::default(),
             tabs_at: Vec::new(),
             dragging: false,
+            bars_at: Vec::new(),
+            rows_at: Vec::new(),
+            start_at: 0,
             panel_at: Rect::default(),
             panel_top: 0,
             panel_seen: 0,
@@ -370,7 +379,7 @@ impl App {
         match self.sql.area() {
             Area::Results => self.result_key(key),
             Area::Panel => self.panel_key(key),
-            Area::Editor => { self.editor.0.handle(Event::Key(key)); }
+            Area::Editor => if !self.start_key(key) { self.editor.0.handle(Event::Key(key)); },
         }
     }
 
@@ -578,10 +587,13 @@ impl App {
         // Lenz Code's question holds the pointer as it holds the keys: nothing of Lenz SQL's acts under it.
         if self.editor.0.modal() {
             if mouse.kind == MouseEventKind::Up(MouseButton::Left) { (self.panel_drag, self.dragging, self.selecting, self.bar_drag) = (false, false, false, false); }
-            if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
+            // A press on the top bar closes it, as on Lenz Code's own.
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.rows_at.first() == Some(&mouse.row) {
+                self.editor.0.handle(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+            } else if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
             return;
         }
-        if self.field_mouse(mouse) || self.form_mouse(mouse) { return; }
+        if self.field_mouse(mouse) || self.form_mouse(mouse) || self.bars_mouse(mouse) { return; }
         // A dialog's × closes it.
         let close = self.close_at;
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.sql.dialog().is_some() && mouse.row == close.y && (close.x..close.right()).contains(&mouse.column) {
@@ -935,8 +947,16 @@ impl App {
         let full = frame.area();
         let palette = **self.editor.session().state().palette();
         let p = &palette;
-        // The Database panel on the right, half the screen at most, after a line; Lenz Code's view (its menu and
-        // Back/Forward at the top left) and the pane take the rest.
+        self.bars_at.clear();
+        // The top bar and the status bar across the window; a window of one or two rows is the file's.
+        let (top, status) = if full.height >= 3 { (row(full, 0), row(full, full.height - 1)) } else { (Rect::default(), Rect::default()) };
+        let screen = full;
+        let full = Rect { y: full.y + top.height, height: full.height - top.height - status.height, ..full };
+        self.rows_at = if top.is_empty() { Vec::new() } else { vec![top.y, status.y] };
+        self.draw_top(frame.buffer_mut(), top, p);
+        self.draw_status(frame.buffer_mut(), status, p);
+        // The Database panel on the right, half the screen at most, after a line; Lenz Code's view and the pane take
+        // the rest.
         let panel_w = if self.sql.panel().shown { self.sql.panel().width.min(full.width / 2) } else { 0 };
         self.panel_at = Rect { x: full.right() - panel_w, width: panel_w, ..full };
         let area = if panel_w > 0 {
@@ -955,13 +975,12 @@ impl App {
             _ => { self.tx_at = (Rect::default(), Vec::new()); area }
         };
         let shown = self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty());
-        let empty = self.sql.connections().is_empty();
+        let empty = self.sql.connections().is_empty() && !self.starting();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
         self.pane_room = area.height;
         let rows = if shown {
-            self.sql.layout().pane_lines(f32::from(area.height), 3.0) as u16
+            self.sql.layout().pane_lines(f32::from(area.height), 3.0).round() as u16
         } else if empty { 2.min(area.height / 2) } else { 0 };
-        self.pane_room = area.height;
         let code = Rect { height: area.height - rows, ..area };
         let pane = Rect { y: code.bottom(), height: rows, ..area };
         self.pane_at = pane;
@@ -973,23 +992,27 @@ impl App {
         self.controls_at.clear();
         self.bar_edge = Rect::default();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
-        self.editor.0.draw(frame, code, focused);
+        let (parts, commands) = self.parts(code, p);
+        let tools = self.editor.0.draw(frame, code, focused, parts);
+        self.bars_at.extend(tools.into_iter().zip(commands).map(|(r, c)| (r, bars::Press::Sql(c))));
+        self.place_start(code, p);
         if shown { self.draw_results(frame.buffer_mut(), pane, p); }
         else if !pane.is_empty() {
             fill(frame.buffer_mut(), pane, style(p.fg, p.header_bg));
             let title = " No connections yet ";
             put(frame.buffer_mut(), row(pane, 0), title, style(p.fg, p.header_bg).add_modifier(Modifier::BOLD));
             // Its first step as a button beside it.
-            let button = format!("[ {} ]", Command::AddConnection.label());
+            let button = format!(" {} ", Command::AddConnection.label());
             let x = pane.x + title.width() as u16 + 1;
             if x + button.width() as u16 <= pane.right() {
                 let at = Rect { x, width: button.width() as u16, ..row(pane, 0) };
-                put(frame.buffer_mut(), at, &button, style(p.accent, p.header_bg).add_modifier(Modifier::BOLD));
+                put(frame.buffer_mut(), at, &button, look(Button::Main, p.header_bg, p));
                 self.controls_at.push((at, Command::AddConnection));
             }
             put(frame.buffer_mut(), row(pane, 1), &format!(" {}", self.sql.connections_hint()), style(p.dim, p.header_bg));
         }
-        self.draw_dialog(frame, full, p);
+        self.dim_around(frame.buffer_mut(), code, p);
+        self.draw_dialog(frame, screen, p);
         self.draw_field(frame, p);
     }
 
@@ -1002,10 +1025,14 @@ impl App {
         let field = lenz_terminal_ui::Field { text: &view.shown, cursor: view.cursor, area, active: true };
         // The selection in the theme's text-selection colour, as the editor's.
         lenz_terminal_ui::paint(frame, field, style(p.fg, p.bg), style(p.fg, p.sel_bg));
-        // The empty panel filter keeps its placeholder after the caret.
-        if view.field == TextField::PanelFilter && view.shown.is_empty() && area.width > 1 {
-            put(frame.buffer_mut(), Rect { x: area.x + 1, width: area.width - 1, ..area }, sql_core::panel::FILTER_PLACEHOLDER, style(p.dim, p.bg));
-        }
+        // An empty filter says what to type, after the caret.
+        let hint = match view.field {
+            TextField::PanelFilter => sql_core::panel::FILTER_PLACEHOLDER,
+            TextField::MenuFilter => "Type a command's name",
+            TextField::HistoryFilter | TextField::PickFilter => "Type to narrow the list",
+            _ => "",
+        };
+        if view.shown.is_empty() && area.width > 1 { put(frame.buffer_mut(), Rect { x: area.x + 1, width: area.width - 1, ..area }, hint, style(p.dim, p.bg)); }
     }
 
     /// The write transaction's bar: Commit (dimmed when aborted) and Rollback at its right end, Rollback alone when
@@ -1013,7 +1040,7 @@ impl App {
     fn draw_tx(&mut self, buf: &mut Buffer, bar: Rect, name: &str, tx: Tx, p: &Palette) {
         let warn = style(p.error, p.header_bg);
         fill(buf, bar, warn);
-        let label = |c: &Command| format!("[ {} ]", c.label());
+        let label = |c: &Command| format!(" {} ", c.label());
         let both = label(&Command::Commit).width() + label(&Command::Rollback).width() + 1;
         let shown: &[Command] = if both <= usize::from(bar.width) { &[Command::Commit, Command::Rollback] } else { &[Command::Rollback] };
         let mut x = bar.right();
@@ -1023,7 +1050,8 @@ impl App {
             let w = (text.width() as u16).min(x - bar.x);
             x -= w;
             let ready = self.sql.ready(command, self.editor.session()).is_ok();
-            put(buf, Rect { x, width: w, ..bar }, &text, style(if ready { p.fg } else { p.dim }, p.status_bg));
+            let kind = match command { _ if !ready => Button::Off, Command::Commit => Button::Main, _ => Button::Plain };
+            put(buf, Rect { x, width: w, ..bar }, &text, look(kind, p.header_bg, p));
             buttons.push((x..x + w, command.clone()));
             x = x.saturating_sub(1).max(bar.x);
         }
@@ -1040,7 +1068,7 @@ impl App {
         if at.height == 0 { return; }
         let title = row(at, 0);
         fill(buf, title, style(p.dim, p.header_bg));
-        put(buf, title, " Database", style(p.dim, p.header_bg));
+        heading(buf, title, "Database", "", self.sql.area() == Area::Panel && self.sql.dialog().is_none(), p);
         // Each button dimmed while it cannot run.
         let tools = panel_tools(at.width);
         let first = at.right().saturating_sub(2 * tools.len() as u16);
@@ -1104,7 +1132,21 @@ impl App {
         }
     }
 
-    /// The heading with the active file's result tabs and the keys, then the shown result: its error, or its grid,
+    /// The buttons of the staged edits: Apply (Allow Writes… while the connection is read-only), Discard and Preview.
+    fn edit_buttons(&self, s: &Statement, p: &Palette) -> Vec<(String, Command, Style)> {
+        if s.edits.is_empty() { return Vec::new(); }
+        [Command::PreviewChanges, Command::DiscardEdits, self.sql.apply_control(self.editor.session())].into_iter().map(|command| {
+            let label = match &command {
+                Command::ApplyEdits => format!(" Apply {} ", s.edits.count()),
+                Command::AllowWrites => format!(" {} ", Command::AllowWrites.label()),
+                other => format!(" {} ", other.toolbar_label()),
+            };
+            let kind = if matches!(command, Command::ApplyEdits | Command::AllowWrites) { Button::Main } else { Button::Plain };
+            (label, command, look(kind, p.header_bg, p))
+        }).collect()
+    }
+
+    /// The heading with the active file's result tabs, its rows and time and its buttons, then the shown result: its error, or its grid,
     /// and its summary.
     fn draw_results(&mut self, buf: &mut Buffer, area: Rect, p: &Palette) {
         let Some(results) = self.sql.results(self.editor.session()) else { return };
@@ -1114,29 +1156,50 @@ impl App {
         let head = row(area, 0);
         // Lit under the pointer and while dragged: the heading resizes the pane.
         let lit = self.head_hover || self.dragging;
-        let head_bg = if lit { mix(p.header_bg, p.accent, 0.3) } else { p.header_bg };
-        fill(buf, head, style(p.fg, head_bg));
-        let mut x = head.x;
-        let title = format!(" {} ", results.connection);
-        // The connection's colour, when it has one, marks which database the results are from.
-        let tone = self.sql.active_color(self.editor.session()).map_or(p.dim, |c| c.rgb());
-        put(buf, Rect { x, ..head }, &title, style(tone, p.header_bg));
-        x = x.saturating_add(title.width() as u16);
+        let focused = self.sql.area() == Area::Results && self.sql.dialog().is_none();
+        // The connection it ran on, when the file has another now.
+        let elsewhere = self.sql.place(self.editor.session()).is_some_and(|c| c.name != results.connection);
+        let mut x = heading(buf, head, "Results", if elsewhere { &results.connection } else { "" }, focused, p) + 1;
         let mut tabs_at = Vec::new();
         let mut controls_at = Vec::new();
-        // Each tab: its state, then its table's name or its statement cut short; the shown one has a × that closes it.
+        // The view's and the staged edits' buttons keep the right end, unless the shown tab needs it.
         let many = results.statements.len() > 3;
-        for (n, r) in results.statements.iter().enumerate() {
+        let labels: Vec<_> = results.statements.iter().enumerate().map(|(n, r)| {
             let mark = match &r.state { State::Done => "✓", State::Failed(_) => "✗", State::Running => "…", State::Stopped => "■", State::Queued | State::Skipped => "–" };
-            let title = r.title();
-            let label = format!(" {mark} {} ", clip(&title, if many && n != results.shown { 10 } else { 18 }));
+            format!(" {mark} {} ", clip(&r.title(), if many && n != results.shown { 10 } else { 18 }))
+        }).collect();
+        let tab_w = |n: usize| labels.get(n).map_or(0, |l| l.width() as u16) + if n == results.shown { 3 } else { 1 };
+        let edits = self.edit_buttons(s, p);
+        let edits_w = edits.iter().map(|(label, ..)| label.width() as u16 + 1).sum::<u16>();
+        let views_w = if s.rows.columns().is_empty() { 0 } else { chart::CONTROLS + 1 };
+        let free = head.right().saturating_sub(x + tab_w(results.shown));
+        let mut end = head.right();
+        if views_w > 0 && views_w + edits_w <= free {
+            end -= views_w;
+            chart::controls(&self.sql, self.editor.session(), s, buf, Rect { x: end, width: chart::CONTROLS, ..head }, p, &mut controls_at);
+        }
+        if edits_w > 0 && edits_w <= end.saturating_sub(head.right() - free) {
+            end -= edits_w;
+            let mut x = end;
+            for (label, command, ink) in edits {
+                let w = label.width() as u16;
+                put(buf, Rect { x, width: w, ..head }, &label, ink);
+                controls_at.push((Rect { x, width: w, ..head }, command));
+                x += w + 1;
+            }
+        }
+        // Each tab: its state, then its table's name or its statement cut short; the shown one, always in view, has a
+        // × that closes it.
+        let mut first = 0;
+        while first < results.shown && x + (first..=results.shown).map(tab_w).sum::<u16>() > end { first += 1; }
+        for (n, r) in results.statements.iter().enumerate().skip(first) {
             let shown = n == results.shown;
+            let Some(label) = labels.get(n) else { break };
             let w = label.width() as u16;
-            let close_w = if shown { 2 } else { 0 };
-            if x.saturating_add(w + close_w) > head.right() { break; }
+            if x.saturating_add(w + if shown { 2 } else { 0 }) > end { break; }
             let st = if shown { style(p.fg, p.bg).add_modifier(Modifier::BOLD) } else { style(p.dim, p.header_bg) };
             let tone = match &r.state { State::Failed(_) => p.error, _ => if shown { p.fg } else { p.dim } };
-            put(buf, Rect { x, width: w, ..head }, &label, st.fg(Color::from_u32(tone)));
+            put(buf, Rect { x, width: w, ..head }, label, st.fg(Color::from_u32(tone)));
             tabs_at.push((x..x + w, n));
             x += w;
             if shown {
@@ -1146,33 +1209,20 @@ impl App {
             }
             x += 1;
         }
-        x = chart::controls(&self.sql, self.editor.session(), s, buf, head, x, p, &mut controls_at);
-        // Staged edits: Apply (Allow Writes… while the connection is read-only), Preview and Discard.
-        if !s.edits.is_empty() {
-            let apply = self.sql.apply_control(self.editor.session());
-            for command in [apply, Command::DiscardEdits, Command::PreviewChanges] {
-                let text = match &command {
-                    Command::ApplyEdits => format!("Apply {}", s.edits.count()),
-                    Command::AllowWrites => Command::AllowWrites.label().to_owned(),
-                    other => other.toolbar_label().to_owned(),
-                };
-                let label = format!(" [{text}] ");
-                let w = label.width() as u16;
-                if x.saturating_add(w) > head.right() { break; }
-                let tone = match command { Command::ApplyEdits => p.syntax.string, Command::AllowWrites => p.accent, Command::PreviewChanges => p.fg, _ => p.error };
-                put(buf, Rect { x, width: w, ..head }, &label, style(tone, p.header_bg).add_modifier(Modifier::BOLD));
-                controls_at.push((Rect { x, width: w, ..head }, command));
-                x += w;
-            }
+        // Its rows and time beside them where they fit; else, and for a chart, whose line follows the pointer, and for a
+        // filter, on a line of their own at the bottom.
+        let typing = self.sql.filtering(self.editor.session()).is_some();
+        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| chart::readout(plot, self.hover).unwrap_or_else(|| plot.summary()));
+        let room = end.saturating_sub(x + 2);
+        let foot = area.height >= 2 && (s.plot.is_some() || typing || !s.view.filter.is_empty() || summary.width() > usize::from(room));
+        const DRAG: &str = "↕ drag · double-click: reset";
+        let aside = if lit && usize::from(room) < DRAG.width() { "↕ drag" } else if lit { DRAG } else if foot { "" } else { &summary };
+        put(buf, Rect { x: x + 1, width: room, ..head }, &clip(aside, usize::from(room)), style(if lit { p.fg } else { p.dim }, p.header_bg));
+        if lit {
+            let bg = Color::from_u32(mix(p.header_bg, p.accent, 0.3));
+            for x in head.left()..head.right() { if let Some(cell) = buf.cell_mut((x, head.y)) && cell.bg == Color::from_u32(p.header_bg) { cell.set_bg(bg); } }
         }
-        let hint = if self.sql.area() == Area::Results && s.plot.is_some() { "Enter edit chart · c table · e export · Esc" }
-            else if self.sql.area() == Area::Results && s.edit.as_ref().is_some_and(|e| e.key.is_ok()) { "Enter edit · n NULL · Ins add · D duplicate · Del delete · u revert · P preview · Ctrl+S apply · Shift+F10 menu · Esc" }
-            else if self.sql.area() == Area::Results { "Shift+arrows select · y copy · v value · s sort · / filter · = by value · F column · c chart · e export · Shift+F10 menu · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
-        let hint = if lit { "↕ drag · double-click: reset" } else { hint };
-        if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
-            put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(if lit { p.fg } else { p.dim }, head_bg));
-        }
-        let content = Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area };
+        let content = Rect { y: area.y + 1, height: area.height.saturating_sub(1 + u16::from(foot)), ..area };
         let mut grid = None;
         self.cells_at.clear();
         let mut plot_at = None;
@@ -1193,10 +1243,8 @@ impl App {
             self.field_at = *at;
         }
         // The filter being typed is a text field after the summary.
-        let typing = self.sql.filtering(self.editor.session()).is_some();
         let filter = if typing { " · filter: ".to_owned() } else if !s.view.filter.is_empty() { format!(" · filter: {}", s.view.filter) } else { String::new() };
-        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| chart::readout(plot, self.hover).unwrap_or_else(|| plot.summary()));
-        if area.height >= 2 {
+        if foot {
             let line = format!(" {summary}{filter}");
             put(buf, row(area, area.height - 1), &line, base.fg(Color::from_u32(p.dim)));
             if typing { self.field_at = field_row(row(area, area.height - 1), Some(0), u16::try_from(line.width()).unwrap_or(u16::MAX)); }
@@ -1341,13 +1389,14 @@ impl App {
     }
 
     fn draw_open(&mut self, frame: &mut Frame, area: Rect, p: &Palette, open: &Dialog, close_cell: &std::cell::Cell<Rect>) {
-        let base = style(p.fg, p.bg);
-        let selected = base.bg(Color::from_u32(p.selected_bg));
-        let width = usize::from(dialog_width(area)).saturating_sub(2).max(1);
+        let base = style(p.fg, p.status_bg);
+        let selected = parts::on(p);
+        let width = text_width(area);
+        let nerd = self.editor.0.nerd_icons();
         let close = close_cell;
         // A list's rows; the `field` row (its index and label's width) has its label alone on its first line, for the
         // text field drawn there, and its reason under it. Returns where the field goes, if in view.
-        let list = |rows: Vec<(String, bool)>, at: usize, title: &str, field: Option<(usize, u16)>, frame: &mut Frame| {
+        let list = |rows: Vec<(String, bool)>, at: usize, title: &str, field: Option<(usize, u16)>, keys: &[(&str, &str)], frame: &mut Frame| {
             let (mut lines, mut chosen, mut field_line) = (Vec::new(), 0..0, None);
             for (i, (text, enabled)) in rows.into_iter().enumerate() {
                 let style = if i == at { selected } else { base };
@@ -1356,17 +1405,18 @@ impl App {
                 if field.is_some_and(|(row, _)| row == i) {
                     let (label, why) = text.split_once('\n').unwrap_or((&text, ""));
                     lines.push(Line::styled(label.to_owned(), style));
-                    if !why.is_empty() { lines.extend(wrap(why, width).into_iter().map(|line| Line::styled(line, style))); }
+                    if !why.is_empty() { lines.extend(wrap_words(why, width).into_iter().map(|line| Line::styled(line, style))); }
                     field_line = Some(start);
                 } else {
-                    lines.extend(wrap(&text, width).into_iter().map(|line| Line::styled(line, style)));
+                    lines.extend(wrap_words(&text, width).into_iter().map(|line| Line::styled(line, style)));
                 }
                 if i == at { chosen = start..lines.len(); }
             }
-            let inner = dialog(frame, area, title, lines.len().max(1), base, p.border, close);
+            let inner = dialog(frame, area, title, lines.len().max(1), keys, p, close);
             // The selected row stays in view however short the box: all of it, else its first line.
             let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
             frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
+            current(frame.buffer_mut(), inner, chosen.start - first..chosen.end - first, p);
             match (field, field_line) {
                 (Some((_, x)), Some(line)) => field_row(inner, line.checked_sub(first), x),
                 _ => Rect::default(),
@@ -1384,7 +1434,7 @@ impl App {
                     (self.panel_at.x + 2, self.panel_at.y + 2 + row as u16)
                 });
                 let rows = rows.into_iter().map(|(c, ready)| (c.label().to_owned(), None, ready.is_ok())).collect();
-                self.menu_box = popup(frame, area, &name, rows, *at, anchor, base, selected, p);
+                self.menu_box = popup(frame, area, &name, rows, *at, anchor, p);
             }
             Dialog::GridMenu { selected: at } => {
                 // At the right-click, or under the cursor's cell from a key; each row with its key in the grid.
@@ -1394,49 +1444,43 @@ impl App {
                     self.cells_at.iter().find(|(_, c)| *c == Cell::Value(s.cursor.0, s.cursor.1)).map_or((self.pane_at.x + 4, self.pane_at.y + 2), |(r, _)| (r.x, r.y + 1))
                 });
                 let rows = sql_core::GRID_MENU.iter().map(|c| (c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).is_ok())).collect();
-                self.menu_box = popup(frame, area, &name, rows, *at, anchor, base, selected, p);
+                self.menu_box = popup(frame, area, &name, rows, *at, anchor, p);
             }
             Dialog::Commands { selected: at, .. } => {
                 // The filter, then the commands under their groups' headings, each with its key at the right; one
                 // that cannot run now dimmed with its reason. The box keeps the whole menu's height as it narrows.
                 let menu = self.sql.menu(session);
-                let mut lines: Vec<Line> = vec![Line::styled("Find: ", base)];
+                let mut lines: Vec<Line> = Vec::new();
                 let (mut group, mut chosen, mut picks) = ("", 0..1, Vec::new());
                 for (i, (c, ready)) in menu.iter().enumerate() {
-                    let heading = sql_core::menu_group(c);
-                    if heading != group {
-                        group = heading;
-                        let rule = "─".repeat(width.saturating_sub(heading.width() + 4));
-                        lines.push(Line::styled(format!("── {heading} {rule}"), base.fg(Color::from_u32(p.dim))));
+                    let name = sql_core::menu_group(c);
+                    if name != group {
+                        group = name;
+                        lines.push(rule(name, width, p));
                     }
                     let st = if i == *at { selected } else { base };
                     let st = if ready.is_ok() { st } else { st.fg(Color::from_u32(p.dim)) };
-                    let label = match ready { Ok(()) => format!(" {}", c.label()), Err(why) => format!(" {} — {why}", c.label()) };
-                    let key = c.shortcut(true).filter(|k| k.width() <= 12).map(|k| format!("{k} ")).unwrap_or_default();
+                    let label = match ready { Ok(()) => format!("  {}", c.label()), Err(why) => format!("  {} — {why}", c.label()) };
+                    let key = c.shortcut(true).filter(|k| k.width() <= 12).unwrap_or_default();
                     let start = lines.len();
                     if label.width() + key.width() < width {
                         let pad = width - label.width() - key.width();
                         lines.push(Line::from(vec![ratatui::text::Span::styled(format!("{label}{}", " ".repeat(pad)), st),
-                            ratatui::text::Span::styled(key, st.fg(Color::from_u32(if i == *at { p.fg } else { p.dim })))]));
+                            ratatui::text::Span::styled(key, st.fg(Color::from_u32(p.dim)))]));
                     } else {
-                        lines.extend(wrap(&label, width).into_iter().map(|l| Line::styled(l, st)));
+                        lines.extend(wrap_words(label.trim_start(), width.saturating_sub(2).max(1)).into_iter().map(|l| Line::styled(format!("  {l}"), st)));
                     }
                     picks.push((start, i));
                     if i == *at { chosen = start..lines.len(); }
                 }
-                if menu.is_empty() { lines.push(Line::styled(" No command has these words", base.fg(Color::from_u32(p.dim)))); }
+                if menu.is_empty() { lines.push(Line::styled("No command has these words", base.fg(Color::from_u32(p.dim)))); }
                 let groups = MENU.iter().map(sql_core::menu_group).collect::<std::collections::BTreeSet<_>>().len();
-                let inner = dialog(frame, area, "SQL Commands", (MENU.len() + groups + 1).max(lines.len()), base, p.border, close);
-                // The field stays on the first line; the rows scroll under it to keep the selected one in view.
-                let body = usize::from(inner.height).saturating_sub(1);
-                let first = (chosen.end.saturating_sub(1 + body)).min(chosen.start.saturating_sub(1));
-                let mut shown = vec![lines[0].clone()];
-                shown.extend(lines.iter().skip(1 + first).cloned());
-                frame.render_widget(Paragraph::new(shown).style(base), inner);
-                self.field_at = field_row(inner, Some(0), "Find: ".width() as u16);
+                let (field, body, first) = filter_list(frame, area, "SQL Commands", lines, chosen, MENU.len() + groups, Some(nerd),
+                    &[("Enter", "runs"), ("↑↓", "choose"), ("Esc", "closes")], p, close);
+                self.field_at = field;
                 self.dialog_at = picks.into_iter().filter_map(|(line, i)| {
-                    let at = (line - 1).checked_sub(first).filter(|l| *l < body)?;
-                    Some((Rect { y: inner.y + 1 + at as u16, height: 1, ..inner }, Command::MenuPick(i)))
+                    let at = line.checked_sub(first).filter(|l| *l < usize::from(body.height))?;
+                    Some((Rect { y: body.y + at as u16, height: 1, ..body }, Command::MenuPick(i)))
                 }).collect();
             }
             Dialog::Pages { title, pages, page } => {
@@ -1448,7 +1492,7 @@ impl App {
                 let tallest = pages.iter().map(|pg| wrapped(&pg.text)).max().unwrap_or(0);
                 let spans = self.spans_of(&shown_page.text, shown_page.lang);
                 let body = styled_lines(&shown_page.text, &spans, width, base, p);
-                let inner = dialog(frame, area, title, tallest + 3, base, p.border, close);
+                let inner = dialog(frame, area, title, tallest + 2, &[("Tab", "next page"), ("1–9", "a page"), ("↑↓ PgUp PgDn", "scroll"), ("Esc", "closes")], p, close);
                 let mut tabs = Vec::new();
                 let mut x = inner.x;
                 self.dialog_at.clear();
@@ -1457,19 +1501,16 @@ impl App {
                     let w = (label.width() as u16).min(inner.right().saturating_sub(x));
                     if w == 0 { break; }
                     tabs.push(ratatui::text::Span::styled(label, if i == *page { selected.add_modifier(Modifier::BOLD) } else { dim }));
-                    tabs.push(ratatui::text::Span::styled("│", base.fg(Color::from_u32(p.border))));
+                    tabs.push(ratatui::text::Span::styled(" ", base));
                     self.dialog_at.push((Rect { x, y: inner.y, width: w, height: 1 }, Command::ShowPage(i)));
                     x = x.saturating_add(w + 1);
                 }
-                let hint = Line::styled(clip("Tab next page · 1–9 a page · ↑↓ PgUp PgDn scroll · Esc close", width).into_owned(), dim);
-                let room = usize::from(inner.height).saturating_sub(3);
+                let room = usize::from(inner.height).saturating_sub(2);
                 self.dialog_page = room.max(1);
                 self.dialog_max = body.len().saturating_sub(room);
                 self.dialog_top = self.dialog_top.min(self.dialog_max);
-                let mut lines = vec![Line::from(tabs), Line::styled("─".repeat(width), base.fg(Color::from_u32(p.border)))];
+                let mut lines = vec![Line::from(tabs), rule("", width, p)];
                 lines.extend(body.into_iter().skip(self.dialog_top).take(room));
-                while lines.len() < usize::from(inner.height).saturating_sub(1) { lines.push(Line::raw("")); }
-                if inner.height >= 4 { lines.push(hint); }
                 frame.render_widget(Paragraph::new(lines).style(base), inner);
             }
             Dialog::Diagram(d) => {
@@ -1498,13 +1539,13 @@ impl App {
                     lines.push(Line::raw(""));
                 }
                 let title = format!("{} · {} tables · {} references", d.title, d.tables.len(), d.links.len());
-                let inner = dialog(frame, area, &title, lines.len() + 1, base, p.border, close);
-                let room = usize::from(inner.height).saturating_sub(1);
+                lines.pop();
+                let inner = dialog(frame, area, &title, lines.len(), &[("Enter", "opens the table"), ("↑↓", "choose"), ("Esc", "closes")], p, close);
+                let room = usize::from(inner.height);
                 let first = chosen.end.saturating_sub(room).min(chosen.start);
-                let mut shown: Vec<Line> = lines.into_iter().skip(first).take(room).collect();
-                while shown.len() < room { shown.push(Line::raw("")); }
-                shown.push(Line::styled(clip("↑↓ a table · Enter or a double click opens it · Esc close", width).into_owned(), dim));
+                let shown: Vec<Line> = lines.into_iter().skip(first).take(room).collect();
                 frame.render_widget(Paragraph::new(shown).style(base), inner);
+                current(frame.buffer_mut(), inner, chosen.start - first..chosen.start - first + 1, p);
                 self.dialog_at = heads.into_iter().filter_map(|(line, i)| {
                     let at = line.checked_sub(first).filter(|l| *l < room)?;
                     Some((Rect { y: inner.y + at as u16, height: 1, ..inner }, Command::MenuSelect(i)))
@@ -1515,7 +1556,7 @@ impl App {
                     Ok(()) => (label, true),
                     Err(why) => (format!("{label} — {why}"), false),
                 }).collect();
-                list(rows, *at, &to.title(), None, frame);
+                list(rows, *at, &to.title(), None, CHOOSE, frame);
             }
             Dialog::Schemas { selected: at, .. } => {
                 let (title, rows) = self.sql.schema_choices().unwrap_or_default();
@@ -1524,19 +1565,19 @@ impl App {
                     Some(false) => format!("[ ] {label}"),
                     None => label,
                 }, true)).collect();
-                list(rows, *at, &title, None, frame);
+                list(rows, *at, &title, None, &[("Space", "switches"), ("↑↓", "choose"), ("Esc", "closes")], frame);
             }
             Dialog::RunTargets { .. } => {
                 let width = usize::from(area.width.saturating_sub(16)).clamp(20, 90);
                 let (labels, at) = self.sql.run_targets(session, width).unwrap_or_default();
-                list(labels.into_iter().map(|label| (label, true)).collect(), at, "Run", None, frame);
+                list(labels.into_iter().map(|label| (label, true)).collect(), at, "Run", None, &[("Enter", "runs"), ("↑↓", "choose"), ("Esc", "closes")], frame);
             }
             Dialog::Delete { selected: at, name, .. } => {
                 let rows = self.sql.delete_choices(session).iter().map(|(label, ready)| match ready {
                     Ok(()) => (label.to_string(), true),
                     Err(why) => (format!("{label} — {why}"), false),
                 }).collect();
-                list(rows, *at, &format!("Delete {name}"), None, frame);
+                list(rows, *at, &format!("Delete {name}"), None, CHOOSE, frame);
             }
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => {
                 let Some((title, rows, at)) = self.sql.choices(session) else { return };
@@ -1554,11 +1595,11 @@ impl App {
                         Err(why) => (format!("{label} — {why}"), false),
                     }
                 }).collect();
-                self.field_at = list(rows, at, &title, row.map(|r| (r, label_w)), frame);
+                self.field_at = list(rows, at, &title, row.map(|r| (r, label_w)), &[("Enter", "selects"), ("←→", "changes"), ("↑↓", "move"), ("Esc", "closes")], frame);
             }
             Dialog::Form(form) => {
                 let (dim, error) = (base.fg(Color::from_u32(p.dim)), base.fg(Color::from_u32(p.error)));
-                let mut lines: Vec<Line> = wrap(form.note(), width).into_iter().map(|l| Line::styled(l, dim)).collect();
+                let mut lines: Vec<Line> = wrap_words(form.note(), width).into_iter().map(|l| Line::styled(l, dim)).collect();
                 lines.push(Line::raw(""));
                 let (mut chosen, mut rows) = (0..0, Vec::new());
                 // The labels' column, narrowed in a narrow box and left out where fewer than 4 cells would be left
@@ -1576,7 +1617,7 @@ impl App {
                     }
                     // The Database dropdown, open, under its field.
                     lines.extend(extra);
-                    if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:label_w$}{l}", ""), st))); }
+                    if let Some((text, st)) = below { lines.extend(wrap_words(&text, room).into_iter().map(|l| Line::styled(format!("{:label_w$}{l}", ""), st))); }
                     if form.focus == stop { chosen = start..lines.len(); }
                     rows.push((start, stop, style));
                 };
@@ -1586,8 +1627,7 @@ impl App {
                     // Each part of the form under its heading.
                     if f.section() != section {
                         section = f.section();
-                        let rule = "─".repeat(width.saturating_sub(section.width() + 4));
-                        lines.push(Line::styled(clip(&format!("── {section} {rule}"), width).into_owned(), dim));
+                        lines.push(rule(section, width, p));
                     }
                     let ready = form.field_ready(*f);
                     let below = match (form.error(*f), ready) {
@@ -1614,19 +1654,22 @@ impl App {
                     Probe::Idle => {}
                     Probe::Testing(_) => lines.push(Line::styled("Testing…", dim)),
                     Probe::Passed(text) => lines.extend(wrap(text, width).into_iter().map(|l| Line::styled(l, base))),
-                    Probe::Failed(e) => lines.extend(wrap(&format!("Test failed: {e}"), width).into_iter().map(|l| Line::styled(l, error))),
+                    Probe::Failed(e) => lines.extend(wrap_words(&format!("Test failed: {e}"), width).into_iter().map(|l| Line::styled(l, error))),
                 }
-                if let Some(e) = &form.refused { lines.extend(wrap(e, width).into_iter().map(|l| Line::styled(l, error))); }
-                let buttons = [Stop::Test, Stop::Save, Stop::Cancel].into_iter().flat_map(|b| {
-                    let st = if form.focus == b { selected } else if form.stop_ready(b).is_ok() { base } else { dim };
-                    [ratatui::text::Span::styled(format!("[ {} ]", b.label()), st), ratatui::text::Span::styled(" ", base)]
-                }).collect::<Vec<_>>();
-                if matches!(form.focus, Stop::Test | Stop::Save | Stop::Cancel) { chosen = lines.len()..lines.len() + 1; }
+                if let Some(e) = &form.refused { lines.extend(wrap_words(e, width).into_iter().map(|l| Line::styled(l, error))); }
                 let buttons_at = lines.len();
-                lines.push(Line::from(buttons));
-                let inner = dialog(frame, area, form.title(), lines.len(), base, p.border, close);
+                if matches!(form.focus, Stop::Test | Stop::Save | Stop::Cancel) { chosen = buttons_at..buttons_at + 1; }
+                lines.push(Line::raw(""));
+                let choice = match form.focus { Stop::Kind => true, Stop::Field(f) => form.choices(f).is_some(), _ => false };
+                let enter = match form.focus { Stop::Test => "tests", Stop::Cancel => "closes", _ => "saves" };
+                let keys: &[(&str, &str)] = if form.picking.is_some() { CHOOSE }
+                    else if form.focus == Stop::Field(Field::Database) { &[("Enter", enter), ("Tab", "next"), ("F4", "lists databases"), ("Esc", "closes")] }
+                    else if choice { &[("Enter", enter), ("Tab", "next"), ("←→", "changes"), ("Esc", "closes")] }
+                    else { &[("Enter", enter), ("Tab", "next"), ("Esc", "closes")] };
+                let inner = dialog(frame, area, form.title(), lines.len(), keys, p, close);
                 let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
+                if form.picking.is_none() && chosen.start < buttons_at { current(frame.buffer_mut(), inner, chosen.start - first..chosen.start - first + 1, p); }
                 // Each row in view takes clicks; a text field's cells come after its row, so a click finds them
                 // first from the end. The others' text is drawn from its start, as the window draws it.
                 for (line, stop, style) in rows {
@@ -1641,29 +1684,23 @@ impl App {
                     // A value wider than its cells, a long path most often, ends in an ellipsis until the field is focused.
                     let shown = form.shown(f);
                     let shown = lenz_content::display::field_clip(&shown, usize::from(cells.width));
-                    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &shown, cursor: start, area: cells.intersection(frame.area()), active: false }, style, style);
+                    // A field to type in is a field to see.
+                    let ink = if form.field_ready(f).is_ok() { self::style(p.fg, p.bg) } else { style };
+                    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &shown, cursor: start, area: cells.intersection(frame.area()), active: false }, ink, ink);
                     self.form_at.push((cells, stop, Some(start)));
                 }
                 let row = field_row(inner, buttons_at.checked_sub(first), 0);
-                if !row.is_empty() {
-                    let (mut x, y) = (row.x, row.y);
-                    for b in [Stop::Test, Stop::Save, Stop::Cancel] {
-                        let w = (format!("[ {} ]", b.label()).width() as u16).min(inner.right().saturating_sub(x));
-                        self.form_at.push((Rect { x, y, width: w, height: 1 }, b, None));
-                        x += w + 1;
-                    }
-                }
+                let look = |b: Stop, kind| (b.label(), form.focus == b, if form.stop_ready(b).is_ok() { kind } else { Button::Off });
+                let cells = buttons(frame, row, &[look(Stop::Test, Button::Plain), look(Stop::Cancel, Button::Plain), look(Stop::Save, Button::Main)], p);
+                self.form_at.extend(cells.into_iter().zip([Stop::Test, Stop::Cancel, Stop::Save]).map(|(cell, stop)| (cell, stop, None)));
             }
             Dialog::AllowWrites { name, .. } => {
-                let dim = base.fg(Color::from_u32(p.dim));
-                let mut lines: Vec<Line> = wrap(&format!("{name} is tagged Production. Type its name to allow writes; its statements then run in a \
-                    transaction until Commit or Rollback."), width).into_iter().map(|l| Line::styled(l, base)).collect();
+                let mut lines: Vec<Line> = wrap_words(&format!("{name} is tagged Production. Type its name to allow writes; its statements then run in a \
+                    transaction until Commit or Rollback."), width).into_iter().map(|l| Line::styled(l, base.fg(Color::from_u32(p.readable_on(p.error, p.status_bg))))).collect();
                 lines.push(Line::raw(""));
                 let name_at = lines.len();
-                lines.push(Line::styled("Name: ", selected));
-                lines.push(Line::raw(""));
-                lines.extend(wrap("Enter allows writes · Esc keeps it read-only", width).into_iter().map(|l| Line::styled(l, dim)));
-                let inner = dialog(frame, area, &format!("Allow Writes on {name}"), lines.len(), base.fg(Color::from_u32(p.error)), p.error, close);
+                lines.push(Line::styled("Name: ", base));
+                let inner = dialog(frame, area, &format!("Allow Writes on {name}"), lines.len(), &[("Enter", "allows writes"), ("Esc", "keeps it read-only")], p, close);
                 // The name stays in view however short the box.
                 let first = if lines.len() > usize::from(inner.height) { name_at } else { 0 };
                 frame.render_widget(Paragraph::new(lines.split_off(first)).style(base), inner);
@@ -1671,36 +1708,33 @@ impl App {
             }
             Dialog::Pick(pk) => {
                 let Some((title, rows, at)) = self.sql.pick(session) else { return };
-                let filtered = pk.kind != PickKind::CopyAs;
-                let mut lines: Vec<(String, bool)> = if filtered { vec![("Find: ".to_owned(), true)] } else { Vec::new() };
                 // One line a row, cut to the box: a click finds its row by its line.
-                lines.extend(rows.iter().map(|r| match r.ready {
-                    Ok(()) if r.detail.is_empty() => (clip(&r.label, width).into_owned(), true),
-                    Ok(()) => (clip(&format!("{} — {}", r.label, r.detail), width).into_owned(), true),
-                    Err(why) => (clip(&format!("{} — {why}", r.label), width).into_owned(), false),
-                }));
-                match pk.kind {
-                    PickKind::Snippets => lines.push((clip("Enter inserts · Delete removes", width).into_owned(), false)),
-                    PickKind::Sessions => lines.push((clip("Enter cancels its query · Delete ends the session", width).into_owned(), false)),
-                    _ => {}
-                }
-                let offset = usize::from(filtered);
-                let n = rows.len();
-                // Rows of one line each: the box's rows, scrolled as the list draws them.
-                let field = list(lines, at + offset, &title, filtered.then(|| (0, "Find: ".width() as u16)), frame);
+                let dim = |st: Style| st.fg(Color::from_u32(p.dim));
+                let lines: Vec<Line> = rows.iter().enumerate().map(|(i, r)| {
+                    let st = if i == at { selected } else { base };
+                    let (st, about) = match r.ready { Ok(()) => (st, r.detail.as_str()), Err(why) => (dim(st), why) };
+                    let label = clip(&r.label, width).into_owned();
+                    let room = width.saturating_sub(label.width() + 2);
+                    let about = if about.is_empty() || room < 4 { String::new() } else { format!("  {}", clip(about, room)) };
+                    Line::from(vec![ratatui::text::Span::styled(label, st), ratatui::text::Span::styled(about, dim(st))])
+                }).collect();
+                let keys: &[(&str, &str)] = match pk.kind {
+                    PickKind::Snippets => &[("Enter", "inserts"), ("Del", "removes"), ("↑↓", "choose"), ("Esc", "closes")],
+                    PickKind::Sessions => &[("Enter", "cancels its query"), ("Del", "ends the session"), ("↑↓", "choose"), ("Esc", "closes")],
+                    _ => CHOOSE,
+                };
+                let filtered = pk.kind != PickKind::CopyAs;
+                let (n, wants) = (rows.len(), rows.len().max(1));
+                let (field, body, first) = filter_list(frame, area, &title, lines, at..at + 1, wants, filtered.then_some(nerd), keys, p, close);
                 if filtered { self.field_at = field; }
-                let inner_h = usize::from(area.height.min(u16::try_from(n + offset + 2).unwrap_or(u16::MAX)).saturating_sub(2));
-                let first = (at + offset + 1).saturating_sub(inner_h);
-                let w = dialog_width(area);
-                let (x, top) = (area.x + area.width.saturating_sub(w) / 2 + 1, area.y + area.height.saturating_sub(inner_h as u16 + 2) / 2 + 1);
                 self.dialog_at = (0..n).filter_map(|i| {
-                    let line = (i + offset).checked_sub(first).filter(|l| *l < inner_h)?;
-                    Some((Rect { x, y: top + line as u16, width: w.saturating_sub(2), height: 1 }, Command::MenuPick(i)))
+                    let line = i.checked_sub(first).filter(|l| *l < usize::from(body.height))?;
+                    Some((Rect { y: body.y + line as u16, height: 1, ..body }, Command::MenuPick(i)))
                 }).collect();
             }
             Dialog::Prompt(pr) => {
                 let dim = base.fg(Color::from_u32(p.dim));
-                let mut lines: Vec<Line> = wrap(&pr.note, width).into_iter().filter(|l| !l.is_empty()).map(|l| Line::styled(l, dim)).collect();
+                let mut lines: Vec<Line> = wrap_words(&pr.note, width).into_iter().filter(|l| !l.is_empty()).map(|l| Line::styled(l, dim)).collect();
                 if !lines.is_empty() { lines.push(Line::raw("")); }
                 let label_w = pr.fields.iter().map(|f| f.label.width()).max().unwrap_or(0).min(width / 2) + 2;
                 let mut rows = Vec::new();
@@ -1712,14 +1746,17 @@ impl App {
                 }
                 lines.push(Line::raw(""));
                 let n = pr.fields.len();
-                let button = |label: &str, at: usize| ratatui::text::Span::styled(format!("[ {label} ]"), if pr.focus == at { selected } else { base });
                 let buttons_at = lines.len();
-                lines.push(Line::from(vec![button(pr.submit, n), ratatui::text::Span::styled(" ", base), button("Cancel", n + 1)]));
-                let inner = dialog(frame, area, &pr.title, lines.len(), base, p.border, close);
+                lines.push(Line::raw(""));
+                let choice = pr.fields.get(pr.focus).is_some_and(|f| !f.choices.is_empty());
+                let enter = if pr.focus == n + 1 { "Cancel" } else { pr.submit };
+                let keys: &[(&str, &str)] = if choice { &[("Enter", enter), ("Tab", "next"), ("←→", "changes"), ("Esc", "closes")] } else { &[("Enter", enter), ("Tab", "next"), ("Esc", "closes")] };
+                let inner = dialog(frame, area, &pr.title, lines.len(), keys, p, close);
                 // The focused row stays in view however short the box.
                 let focused = rows.iter().find(|(_, i)| *i == pr.focus).map_or(buttons_at, |(l, _)| *l);
                 let first = (focused + 1).saturating_sub(usize::from(inner.height));
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
+                if focused != buttons_at { current(frame.buffer_mut(), inner, focused - first..focused - first + 1, p); }
                 self.dialog_at.clear();
                 for (line, i) in rows {
                     let row = field_row(inner, line.checked_sub(first), 0);
@@ -1731,20 +1768,24 @@ impl App {
                     if !f.choices.is_empty() { continue; }
                     if text_field == Some(TextField::Prompt(i)) { self.field_at = cells; continue; }
                     let start = lenz_content::field_edit::Cursor { caret: Some(0), anchor: None };
-                    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &f.value, cursor: start, area: cells.intersection(frame.area()), active: false }, base, base);
+                    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &f.value, cursor: start, area: cells.intersection(frame.area()), active: false }, style(p.fg, p.bg), style(p.fg, p.bg));
                 }
                 let row = field_row(inner, buttons_at.checked_sub(first), 0);
-                if !row.is_empty() {
-                    let w = (format!("[ {} ]", pr.submit).width() as u16).min(row.width);
-                    self.dialog_at.push((Rect { width: w, ..row }, Command::PromptFocus(n)));
-                    self.dialog_at.push((Rect { x: row.x + w + 1, width: 10.min(row.width.saturating_sub(w + 1)), ..row }, Command::PromptFocus(n + 1)));
-                }
+                let cells = buttons(frame, row, &[("Cancel", pr.focus == n + 1, Button::Plain), (pr.submit, pr.focus == n, Button::Main)], p);
+                self.dialog_at.extend(cells.into_iter().zip([n + 1, n]).map(|(cell, stop)| (cell, Command::PromptFocus(stop))));
             }
             Dialog::History { selected: at, .. } => {
-                let mut rows: Vec<(String, bool)> = vec![("Filter: ".to_owned(), true)];
-                rows.extend(self.sql.history_rows(session).into_iter().map(|row| (format!("{} · {}", row.sql, row.detail), true)));
-                if rows.len() == 1 { rows.push(("No statements yet".into(), false)); }
-                self.field_at = list(rows, at + 1, "Query History", Some((0, "Filter: ".width() as u16)), frame);
+                let dim = base.fg(Color::from_u32(p.dim));
+                let (mut lines, mut chosen): (Vec<Line>, _) = (Vec::new(), 0..0);
+                for (i, row) in self.sql.history_rows(session).into_iter().enumerate() {
+                    let start = lines.len();
+                    let st = if i == *at { selected } else { base };
+                    lines.extend(wrap_words(&format!("{} · {}", row.sql, row.detail), width).into_iter().map(|l| Line::styled(l, st)));
+                    if i == *at { chosen = start..lines.len(); }
+                }
+                if lines.is_empty() { lines.push(Line::styled("No statements yet", dim)); }
+                let wants = lines.len();
+                self.field_at = filter_list(frame, area, "Query History", lines, chosen, wants, Some(nerd), CHOOSE, p, close).0;
             }
             Dialog::About | Dialog::Value { .. } => {
                 let (title, text): (String, Vec<String>) = match &open {
@@ -1753,18 +1794,16 @@ impl App {
                         .chain(lenz_content::about::ROWS.iter().map(|(label, value)| format!("{label}: {value}"))).collect()),
                 };
                 // A value shown as JSON is highlighted as JSON.
-                let mut lines: Vec<Line> = match open {
+                let lines: Vec<Line> = match open {
                     Dialog::Value { text, cell: Some(v), .. } if v.mode == sql_core::result::ViewMode::Json => {
                         let spans = self.spans_of(text, sql_core::highlight::Lang::Json);
                         styled_lines(text, &spans, width, base, p)
                     }
                     _ => text.iter().flat_map(|line| wrap(line, width)).map(Line::raw).collect(),
                 };
-                if matches!(open, Dialog::Value { cell: Some(_), .. }) {
-                    lines.push(Line::raw(""));
-                    lines.extend(wrap("Tab text / JSON / hex · c copy · e edit · Esc close", width).into_iter().map(|l| Line::styled(l, base.fg(Color::from_u32(p.dim)))));
-                }
-                let inner = dialog(frame, area, &title, lines.len(), base, p.border, close);
+                let keys: &[(&str, &str)] = if matches!(open, Dialog::Value { cell: Some(_), .. }) { &[("Tab", "text / JSON / hex"), ("c", "copies"), ("e", "edits"), ("Esc", "closes")] }
+                    else { &[("↑↓", "scroll"), ("Esc", "closes")] };
+                let inner = dialog(frame, area, &title, lines.len(), keys, p, close);
                 let shown = usize::from(inner.height);
                 self.dialog_page = shown.max(1);
                 self.dialog_max = lines.len().saturating_sub(shown);
@@ -1787,33 +1826,69 @@ impl App {
     }
 }
 
+/// The keys of a list to choose from.
+const CHOOSE: &[(&str, &str)] = &[("Enter", "selects"), ("↑↓", "choose"), ("Esc", "closes")];
+
 /// A box of `rows` (label, key, whether it can run) at `anchor` (its top left, kept inside `area`), titled `title`,
 /// row `at` selected and kept in view; returns the box.
-#[allow(clippy::too_many_arguments)]
-fn popup(frame: &mut Frame, area: Rect, title: &str, rows: Vec<(String, Option<&str>, bool)>, at: usize, anchor: (u16, u16), base: Style, selected: Style, p: &Palette) -> Rect {
+fn popup(frame: &mut Frame, area: Rect, title: &str, rows: Vec<(String, Option<&str>, bool)>, at: usize, anchor: (u16, u16), p: &Palette) -> Rect {
     let label_w = rows.iter().map(|(l, ..)| l.width()).max().unwrap_or(0);
     let key_w = rows.iter().filter_map(|(_, k, _)| k.map(|k| k.width() + 3)).max().unwrap_or(0);
-    let inner_w = (label_w + key_w + 2).max(title.width() + 2);
+    let inner_w = (label_w + key_w + 2).max(title.width() + 4);
     let (w, h) = ((inner_w as u16 + 2).min(area.width), (rows.len() as u16 + 2).min(area.height));
     let (x, y) = anchor;
     let bounds = Rect { x: x.min(area.right().saturating_sub(w)).max(area.x), y: y.min(area.bottom().saturating_sub(h)).max(area.y), width: w, height: h };
-    let block = Block::default().borders(Borders::ALL).border_style(base.fg(Color::from_u32(p.border)))
-        .title(clip(title, usize::from(w.saturating_sub(2))).into_owned()).style(base);
-    let inner = block.inner(bounds);
-    frame.render_widget(Clear, bounds);
-    frame.render_widget(block, bounds);
-    let room = usize::from(inner.width);
-    let lines: Vec<Line> = rows.iter().enumerate().map(|(i, (label, key, ready))| {
-        let st = if i == at { selected } else { base };
-        let st = if *ready { st } else { st.fg(Color::from_u32(p.dim)) };
-        let left = format!(" {label}");
-        let right = key.map(|k| format!("{k} ")).unwrap_or_default();
-        let pad = room.saturating_sub(left.width() + right.width());
-        Line::from(vec![ratatui::text::Span::styled(format!("{left}{}", " ".repeat(pad)), st), ratatui::text::Span::styled(right, st.fg(Color::from_u32(p.dim)))])
-    }).collect();
-    let first = (at + 1).saturating_sub(usize::from(inner.height));
-    frame.render_widget(Paragraph::new(lines.into_iter().skip(first).collect::<Vec<_>>()).style(base), inner);
+    let buf = frame.buffer_mut();
+    let base = parts::popup(buf, bounds, title, p);
+    let first = (at + 1).saturating_sub(usize::from(h.saturating_sub(2)));
+    for (i, (label, key, ready)) in rows.iter().enumerate().skip(first).take(usize::from(h.saturating_sub(2))) {
+        let line = Rect { x: bounds.x + 1, y: bounds.y + 1 + (i - first) as u16, width: w.saturating_sub(2), height: 1 };
+        let st = if i == at { parts::on(p) } else { base };
+        fill(buf, line, st);
+        if i == at { parts::mark(buf, line.x, line.y, p); }
+        let dim = st.fg(Color::from_u32(p.dim));
+        parts::text(buf, line.x + 1, line.y, line.right(), label, if *ready { st } else { dim });
+        let key = key.unwrap_or_default();
+        let from = line.right().saturating_sub(key.width() as u16 + 1);
+        if from > line.x + 1 + label.width() as u16 { parts::text(buf, from, line.y, line.right(), key, dim); }
+    }
     bounds
+}
+
+/// A form's buttons at the right end of `row` (label, focused, kind); the focused one between marks. The cells of each.
+fn buttons(frame: &mut Frame, row: Rect, list: &[(&str, bool, Button)], p: &Palette) -> Vec<Rect> {
+    if row.is_empty() { return Vec::new(); }
+    let cells = parts::buttons(frame.buffer_mut(), row, &list.iter().map(|(label, _, kind)| (*label, "", *kind)).collect::<Vec<_>>(), p);
+    for ((.., on, _), cell) in list.iter().zip(&cells) {
+        if *on && cell.width > 2 {
+            frame.buffer_mut()[(cell.x, cell.y)].set_symbol("›");
+            frame.buffer_mut()[(cell.right() - 1, cell.y)].set_symbol("‹");
+        }
+    }
+    cells
+}
+
+/// A dialog of `lines`, those of the chosen row at `chosen`, under a filter's field (`filter`: whether it has its glyph)
+/// that stays while they scroll to keep it in view; as tall as `wants` lines. Returns the field, the lines' box and the
+/// first line in it.
+#[allow(clippy::too_many_arguments)]
+fn filter_list(frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, chosen: std::ops::Range<usize>, wants: usize, filter: Option<bool>,
+    keys: &[(&str, &str)], p: &Palette, close: &std::cell::Cell<Rect>) -> (Rect, Rect, usize) {
+    let head = u16::from(filter.is_some());
+    let inner = dialog(frame, area, title, wants.max(lines.len()) + usize::from(head), keys, p, close);
+    let mut field = Rect::default();
+    if let Some(nerd) = filter && !inner.is_empty() {
+        let line = row(inner, 0);
+        fill(frame.buffer_mut(), line, style(p.fg, p.bg));
+        let icon = lenz_content::icons::Icon::Search.label(nerd, "");
+        put(frame.buffer_mut(), Rect { x: line.x + 1, width: line.width.saturating_sub(1), ..line }, &icon, style(p.dim, p.bg));
+        field = field_row(inner, Some(0), icon.width() as u16 + 1);
+    }
+    let body = Rect { y: inner.y + head.min(inner.height), height: inner.height.saturating_sub(head), ..inner };
+    let first = chosen.end.saturating_sub(usize::from(body.height)).min(chosen.start);
+    frame.render_widget(Paragraph::new(lines.into_iter().skip(first).collect::<Vec<_>>()).style(style(p.fg, p.status_bg)), body);
+    current(frame.buffer_mut(), body, chosen.start - first..chosen.end - first, p);
+    (field, body, first)
 }
 
 /// The colour of a highlighted span's class.
@@ -1929,21 +2004,32 @@ fn dialog_width(area: Rect) -> u16 {
     area.width.min(72)
 }
 
-/// Clear a bordered box for `rows` lines of text, centred in `area` and never larger than it, with its title and,
-/// where they both fit, a × that closes it at the top right (recorded in `close`); return its inside.
-fn dialog(frame: &mut Frame, area: Rect, title: &str, rows: usize, style: Style, border: u32, close: &std::cell::Cell<Rect>) -> Rect {
+/// The columns of a dialog's text: a cell apart from its border, except in a tiny window.
+fn text_width(area: Rect) -> usize {
     let width = dialog_width(area);
-    let height = area.height.min(u16::try_from(rows + 2).unwrap_or(u16::MAX));
+    usize::from(width.saturating_sub(if width >= 24 { 4 } else { 2 })).max(1)
+}
+
+/// A box over the darkened page for `rows` lines of text, centred in `area` and never larger than it, with its title,
+/// its `keys` under the text where there is room, and, where they fit, a × that closes it at the top right (recorded in
+/// `close`); returns the text's place.
+fn dialog(frame: &mut Frame, area: Rect, title: &str, rows: usize, keys: &[(&str, &str)], p: &Palette, close: &std::cell::Cell<Rect>) -> Rect {
+    let width = dialog_width(area);
+    let foot = if keys.is_empty() || area.height < 9 { 0 } else { 2 };
+    let height = area.height.min(u16::try_from(rows + 2).unwrap_or(u16::MAX).saturating_add(foot));
     let bounds = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
-    let room = usize::from(width.saturating_sub(7));
-    let block = Block::default().borders(Borders::ALL).border_style(style.fg(Color::from_u32(border))).title(clip(title, room).into_owned()).style(style);
-    let inner = block.inner(bounds);
-    frame.render_widget(Clear, bounds);
-    frame.render_widget(block, bounds);
+    let buf = frame.buffer_mut();
+    parts::dialog(buf, bounds, &fit(title, width.saturating_sub(10)), p);
     if height >= 3 && width >= 12 {
         let at = Rect { x: bounds.right() - 4, y: bounds.y, width: 3, height: 1 };
-        put(frame.buffer_mut(), at, " × ", style);
+        put(buf, at, " × ", style(p.fg, p.status_bg));
         close.set(at);
+    }
+    let text = text_width(area) as u16;
+    let inner = Rect { x: bounds.x + (width - text.min(width)) / 2, y: bounds.y + 1, width: text.min(width), height: height.saturating_sub(2 + foot) };
+    if foot > 0 {
+        parts::section(buf, Rect { y: inner.bottom(), height: 1, ..inner }, "", p);
+        parts::hints(buf, Rect { y: inner.bottom() + 1, height: 1, ..inner }, keys, p);
     }
     inner
 }
@@ -1957,6 +2043,26 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         if used + w > width && used > 0 {
             lines.push(String::new());
             used = 0;
+        }
+        if let Some(line) = lines.last_mut() { line.push(c); }
+        used += w;
+    }
+    lines
+}
+
+/// [`wrap`] at the spaces between words, where a line has one; a longer word breaks.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w > width && used > 0 {
+            let last = lines.last_mut().map_or("", |l| l.as_str());
+            let word = last.rfind(' ').map(|i| i + 1).filter(|i| c != ' ' && last.get(..*i).is_some_and(|before| !before.trim().is_empty()));
+            let next = word.and_then(|i| lines.last_mut().map(|l| l.split_off(i))).unwrap_or_default();
+            used = next.width();
+            lines.push(next);
+            if c == ' ' { continue; }
         }
         if let Some(line) = lines.last_mut() { line.push(c); }
         used += w;

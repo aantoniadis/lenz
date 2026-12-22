@@ -95,7 +95,7 @@ fn without_connections_every_size_renders_and_says_how_to_add_one() {
     let mut app = App::new(config(dir.path()));
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "No connections yet") && shows(&rows, "Add Connection… (F7)"), "{rows:#?}");
+    assert!(shows(&rows, sql_core::START.0) && shows(&rows, "PostgreSQL") && shows(&rows, "Open a .sql file"), "{rows:#?}");
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn f9_runs_the_statement_at_the_caret_and_the_pane_shows_its_result() {
     let text = "select 1;\nselect x, label from t order by x;\nselect 3;\n";
     let (_dir, mut app, path) = console(text);
     let rows = screen(&mut app, 140, 30);
-    assert!(shows(&rows, "Numbers · SQLite · read-only"), "the status item is Lenz SQL's: {rows:#?}");
+    assert!(rows[0].contains("Numbers  SQLite") && rows[0].contains("Read-only"), "the top bar is Lenz SQL's: {rows:#?}");
     assert!(!shows(&rows, "LSP"), "no language server item");
     caret(&mut app, text.find("select x").unwrap() + 3);
     keys(&mut app, &[KeyCode::F(9)]);
@@ -234,7 +234,7 @@ fn f7_lists_lenz_sqls_commands_with_their_reasons_and_about_scrolls_in_a_tiny_te
     // Tall enough for the whole menu.
     let rows = screen(&mut app, 120, 90);
     assert!(rows.iter().any(|r| r.contains("Run Statement — Open an SQL file first") && r.trim_end().ends_with("F9 │")), "{rows:#?}");
-    assert!(shows(&rows, "── Run ──") && shows(&rows, "── Edit Rows ──") && shows(&rows, "Find: "), "headings and the filter: {rows:#?}");
+    assert!(shows(&rows, " Run ──") && shows(&rows, " Edit Rows ──") && shows(&rows, "Type a command's name"), "headings and the filter: {rows:#?}");
     assert!(shows(&rows, "About Lenz SQL"));
     let at = sql_core::MENU.iter().position(|c| *c == Command::About).unwrap();
     for _ in 0..at { keys(&mut app, &[KeyCode::Down]); }
@@ -330,10 +330,10 @@ fn the_panels_edge_drag_ends_on_release_and_its_title_takes_only_the_buttons_it_
     assert_eq!(app.sql.panel().width, width, "a drag in Lenz Code's view after the release");
     // Twenty columns give the panel ten: its title shows neither + nor ×, and a click there opens and hides nothing.
     let rows = screen(&mut app, 20, 10);
-    assert!(!rows[0].contains('+') && !rows[0].contains('×'), "{rows:#?}");
+    assert!(!rows[1].contains('+') && !rows[1].contains('×'), "{rows:#?}");
     let right = app.panel_at.right();
-    click(&mut app, right - 4, 0);
-    click(&mut app, right - 2, 0);
+    click(&mut app, right - 4, 1);
+    click(&mut app, right - 2, 1);
     assert_eq!((app.sql.dialog(), app.sql.panel().shown), (None, true));
 }
 
@@ -476,7 +476,7 @@ fn the_connection_form_adds_tests_and_edits_through_keys_and_holds_every_key() {
     press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
     keys(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
     let rows = screen(&mut app, 30, 8);
-    assert!(shows(&rows, "[ Save ]"), "{rows:#?}");
+    assert!(shows(&rows, "›Save‹"), "{rows:#?}");
     keys(&mut app, &[KeyCode::Enter]);
     assert_eq!(app.sql.dialog(), None);
     assert_eq!(std::fs::read_to_string(&list).unwrap(), format!("{before}\n[[connection]]\nname = \"Bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"));
@@ -503,7 +503,7 @@ fn delete_asks_whether_to_keep_the_consoles_folder() {
     keys(&mut app, &menu_row(&Command::DeleteConnection));
     keys(&mut app, &[KeyCode::Enter]);
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Delete Numbers") && shows(&rows, "— Close its consol") || !cfg!(target_os = "linux"), "{rows:#?}");
+    assert!(shows(&rows, "Delete Numbers") && shows(&rows, "— Close its") || !cfg!(target_os = "linux"), "{rows:#?}");
     keys(&mut app, &[KeyCode::Enter]);
     assert_eq!(std::fs::read_to_string(dir.path().join("config/lenz-sql/connections.toml")).unwrap(), "");
     assert!(app.sql.consoles().join("Numbers/console.sql").exists());
@@ -539,22 +539,22 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     let rows = screen(&mut app, 100, 30);
     // Docked on the right after its line: Lenz Code's menu and Back/Forward start the top left.
     let panel = |rows: &[String], n: usize| rows[n].chars().skip(70).collect::<String>();
-    assert!(rows[0].starts_with(" ☰") && panel(&rows, 0).starts_with(" Database") && panel(&rows, 1).starts_with(" ▸ S Numbers"), "{rows:#?}");
+    assert!(rows[0].starts_with(" ☰") && panel(&rows, 1).starts_with(" Database") && panel(&rows, 2).starts_with(" ▸ S Numbers"), "{rows:#?}");
     assert_eq!(rows[1].chars().nth(69), Some('│'), "the panel's line is on its left");
     // Terminals draw no SVG: a connection's kind is its letter in the kind's brand colour (SQLite's blue here).
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
-    let (cell, p) = (terminal.backend().buffer()[(73, 1)].clone(), app.editor.session().state().palette().clone());
+    let (cell, p) = (terminal.backend().buffer()[(73, 2)].clone(), app.editor.session().state().palette().clone());
     let Color::Rgb(r, g, b) = cell.bg else { panic!("{:?}", cell.bg) };
     let rgb = app.sql.panel().rows()[0].icon(&p).color_on(&p, u32::from_be_bytes([0, r, g, b]));
     assert_eq!((cell.symbol(), cell.fg), ("S", Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)));
     // A click on a node opens it; on a console, opens the console in Lenz Code's view.
-    click(&mut app, 80, 1);
     click(&mut app, 80, 2);
-    let rows = screen(&mut app, 100, 30);
-    assert!(panel(&rows, 2).starts_with("▎  ▾ \u{eaf7} Consoles") && panel(&rows, 3).starts_with("       \u{eae9} console.sql")
-        && panel(&rows, 4).starts_with("   ▸ \u{eace} Schema"), "{rows:#?}");
     click(&mut app, 80, 3);
+    let rows = screen(&mut app, 100, 30);
+    assert!(panel(&rows, 3).starts_with("▎  ▾ \u{eaf7} Consoles") && panel(&rows, 4).starts_with("       \u{eae9} console.sql")
+        && panel(&rows, 5).starts_with("   ▸ \u{eace} Schema"), "{rows:#?}");
+    click(&mut app, 80, 4);
     let console = app.sql.consoles().join("Numbers/console.sql");
     settle_until(&mut app, |app| app.editor.session().state().active().is_some_and(|t| t.source() == console && t.loaded()));
     assert_eq!(app.sql.area(), Area::Editor);
@@ -566,12 +566,12 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
     let rows = screen(&mut app, 100, 30);
     // A column's type is dimmed at the row's end, its icon in the colour of its kind of literal.
-    assert!(panel(&rows, 6).starts_with("         \u{ea90} x ") && panel(&rows, 6).trim_end().ends_with("INTEGER")
-        && panel(&rows, 7).starts_with("         \u{eb8d} label ") && panel(&rows, 7).trim_end().ends_with("TEXT"), "{rows:#?}");
+    assert!(panel(&rows, 7).starts_with("         \u{ea90} x ") && panel(&rows, 7).trim_end().ends_with("INTEGER")
+        && panel(&rows, 8).starts_with("         \u{eb8d} label ") && panel(&rows, 8).trim_end().ends_with("TEXT"), "{rows:#?}");
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let buf = terminal.backend().buffer().clone();
-    assert_eq!(buf[(98, 6)].fg, Color::from_u32(p.dim), "the type is dimmed");
-    assert_ne!(buf[(79, 6)].fg, buf[(79, 7)].fg, "a number's icon and a text's differ in colour");
+    assert_eq!(buf[(98, 7)].fg, Color::from_u32(p.dim), "the type is dimmed");
+    assert_ne!(buf[(79, 7)].fg, buf[(79, 8)].fg, "a number's icon and a text's differ in colour");
     keys(&mut app, &[KeyCode::Char('l'), KeyCode::Char('a')]);
     assert_eq!(app.sql.panel().selected_row().map(|r| r.label.as_str()), Some("label"));
     keys(&mut app, &[KeyCode::Esc, KeyCode::Esc, KeyCode::Char('x')]);
@@ -587,10 +587,10 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     assert_eq!(app.sql.panel().width, 40);
     let rows = screen(&mut app, 100, 30);
     assert_eq!(rows[1].chars().nth(59), Some('│'), "{rows:#?}");
-    click(&mut app, 98, 0);
+    click(&mut app, 98, 1);
     assert!(!app.sql.panel().shown, "{rows:#?}");
     let rows = screen(&mut app, 100, 30);
-    assert!(!rows[0].contains("Database") && rows[1].contains("console.sql"), "{rows:#?}");
+    assert!(!rows[1].contains("Database") && rows[1].contains("console.sql"), "{rows:#?}");
     assert_eq!(active_text(&app), "x", "hiding changed no document");
     press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
     assert!(app.sql.panel().shown && app.sql.area() == Area::Panel);
@@ -598,7 +598,7 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     keys(&mut app, &[KeyCode::End, KeyCode::Up, KeyCode::Home, KeyCode::PageDown]);
     // The + in its title opens the connection form.
     screen(&mut app, 100, 30);
-    click(&mut app, 96, 0);
+    click(&mut app, 96, 1);
     assert!(matches!(app.sql.dialog(), Some(Dialog::Form(_))));
 }
 
@@ -612,11 +612,11 @@ fn a_connections_row_menu_and_edit_mark_open_its_form_by_the_pointer_and_keys() 
     let at = |kind, column, row| Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
     screen(&mut app, 100, 30);
     // A right-click opens the menu at the pointer, kept inside the screen, with the row selected.
-    app.handle(at(MouseEventKind::Down(MouseButton::Right), 80, 1));
+    app.handle(at(MouseEventKind::Down(MouseButton::Right), 80, 2));
     let rows = screen(&mut app, 100, 30);
     assert_eq!(app.sql.dialog(), Some(&Dialog::RowMenu { selected: 0 }));
     assert!(shows(&rows, "Edit Connection…") && shows(&rows, "Delete Connection…"), "{rows:#?}");
-    assert_eq!((app.menu_box.y, app.menu_box.right()), (1, 100), "at the pointer's row, pushed left to fit: {:?}", app.menu_box);
+    assert_eq!((app.menu_box.y, app.menu_box.right()), (2, 100), "at the pointer's row, pushed left to fit: {:?}", app.menu_box);
     assert_eq!((app.sql.area(), app.sql.panel().selected()), (Area::Panel, Some(0)));
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     // Keys move in it, typing goes nowhere; Esc closes it; a click beside it closes it too.
@@ -624,22 +624,22 @@ fn a_connections_row_menu_and_edit_mark_open_its_form_by_the_pointer_and_keys() 
     assert_eq!(app.sql.dialog(), Some(&Dialog::RowMenu { selected: 1 }));
     keys(&mut app, &[KeyCode::Esc]);
     assert_eq!(app.sql.dialog(), None);
-    app.handle(at(MouseEventKind::Down(MouseButton::Right), 80, 1));
+    app.handle(at(MouseEventKind::Down(MouseButton::Right), 80, 2));
     screen(&mut app, 100, 30);
     click(&mut app, 5, 20);
     assert_eq!(app.sql.dialog(), None);
     // A click on its Edit Connection… opens that connection's form without the chooser.
-    app.handle(at(MouseEventKind::Down(MouseButton::Right), 80, 1));
+    app.handle(at(MouseEventKind::Down(MouseButton::Right), 80, 2));
     screen(&mut app, 100, 30);
     let b = app.menu_box;
     click(&mut app, b.x + 2, b.y + 1);
     assert_eq!(name(&app), "Numbers");
     keys(&mut app, &[KeyCode::Esc]);
     // The Edit mark at the row's end, drawn under the pointer, opens the form on a click.
-    app.handle(at(MouseEventKind::Moved, 80, 1));
+    app.handle(at(MouseEventKind::Moved, 80, 2));
     let rows = screen(&mut app, 100, 30);
-    assert_eq!(rows[1].chars().nth(98), Some('\u{ea73}'), "{rows:#?}");
-    click(&mut app, 98, 1);
+    assert_eq!(rows[2].chars().nth(98), Some('\u{ea73}'), "{rows:#?}");
+    click(&mut app, 98, 2);
     assert_eq!(name(&app), "Numbers");
     keys(&mut app, &[KeyCode::Esc]);
     // F2 edits the selected connection; Shift+F10 opens its menu under the row.
@@ -651,7 +651,7 @@ fn a_connections_row_menu_and_edit_mark_open_its_form_by_the_pointer_and_keys() 
     assert_eq!(app.sql.dialog(), Some(&Dialog::RowMenu { selected: 0 }));
     let rows = screen(&mut app, 100, 30);
     assert!(shows(&rows, "Refresh Schema"), "{rows:#?}");
-    assert!(app.menu_box.y >= 2, "under the row: {:?}", app.menu_box);
+    assert!(app.menu_box.y >= 3, "under the row: {:?}", app.menu_box);
     keys(&mut app, &[KeyCode::Esc]);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;\n");
     assert_eq!(active_text(&app), "select 1;\n", "no key in the menu or the form reached the console");
@@ -678,7 +678,7 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     let scrolled = app.grid;
     assert!(scrolled.1 > 0, "the grid scrolled to its last row");
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, " Table  Chart   CSV "), "the heading's toggle and button: {rows:#?}");
+    assert!(shows(&rows, " Table  Chart   Export "), "the heading's toggle and button: {rows:#?}");
     // The Chart segment draws the chart at once, its side bar on the right.
     click_control(&mut app, &Command::ShowChart);
     let rows = screen(&mut app, 100, 30);
@@ -700,7 +700,7 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     assert!(shows(&rows, "Choose a Y column"), "the empty chart says why: {rows:#?}");
     click_control(&mut app, &Command::ChartY(1));
     click_control(&mut app, &Command::ChartSeries(Some(2)));
-    let rows = screen(&mut app, 100, 30);
+    let rows = screen(&mut app, 100, 32);
     assert!(shows(&rows, "■ Oslo") && shows(&rows, "■ Kyoto"), "the series' colours: {rows:#?}");
     click_control(&mut app, &Command::ChartSeries(None));
     click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Line));
@@ -710,7 +710,7 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     let (at, _) = app.plot_at.expect("a plot");
     app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: at.x + at.width / 2, row: at.y + 1, modifiers: KeyModifiers::NONE }));
     let rows = screen(&mut app, 100, 30);
-    assert!(app.hover.is_some() && rows.last().is_some_and(|r| r.contains("· total ")), "{rows:#?}");
+    assert!(app.hover.is_some() && rows[28].contains("· total "), "{rows:#?}");
     // Enter lists the same settings for the keys; text as Y is refused there too.
     keys(&mut app, &[KeyCode::Enter]);
     let rows = screen(&mut app, 100, 30);
@@ -737,7 +737,7 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     keys(&mut app, &[KeyCode::Char('c')]);
     assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter, "the chart as it was left");
     keys(&mut app, &[KeyCode::Char('c')]);
-    // The CSV button opens the export with CSV and its path chosen: Enter saves.
+    // Export opens the export with CSV and its path chosen: Enter saves.
     screen(&mut app, 100, 30);
     click_control(&mut app, &Command::ExportResult);
     let rows = screen(&mut app, 100, 30);
@@ -832,7 +832,7 @@ fn a_duckdb_console_runs_and_stop_restarts_its_session() {
     keys(&mut app, &[KeyCode::F(9)]);
     settle(&mut app);
     let rows = screen(&mut app, 120, 30);
-    assert!(shows(&rows, "Events · DuckDB · read-only") && shows(&rows, "x INTEGER") && shows(&rows, "ok BOOLEAN") && shows(&rows, "true"), "{rows:#?}");
+    assert!(rows[0].contains("Events  DuckDB") && rows[0].contains("Read-only") && shows(&rows, "x INTEGER") && shows(&rows, "ok BOOLEAN") && shows(&rows, "true"), "{rows:#?}");
     caret(&mut app, text.find("sum(").unwrap());
     keys(&mut app, &[KeyCode::F(9)]);
     settle_until(&mut app, |app| states(app) == [State::Running]);
@@ -870,8 +870,10 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     let error = Color::from_u32(app.editor.session().state().palette().error);
     let buffer = terminal.backend().buffer().clone();
     let at = |text: &str| (0..30).find_map(|y| { let row: String = (0..100).map(|x| buffer[(x, y)].symbol()).collect(); row.find(text).map(|x| (row[..x].chars().count() as u16, y)) }).unwrap();
-    let (x, y) = at("Numbers");
-    assert_eq!(buffer[(x, y)].fg, error, "the Production connection's row");
+    let y = (1..30).find(|&y| (70..100).map(|x| buffer[(x, y)].symbol()).collect::<String>().contains("Numbers")).unwrap();
+    assert_eq!(buffer[(75, y)].fg, error, "the Production connection's row");
+    let (x, y) = at("Production");
+    assert_eq!((y, buffer[(x, y)].fg), (0, error), "and the top bar");
     keys(&mut app, &menu_row(&Command::AllowWrites));
     // The question holds every key: grid letters, Run, the panel's and Lenz Code's keys only type or do nothing.
     type_text(&mut app, "scef/");
@@ -900,22 +902,22 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     keys(&mut app, &[KeyCode::F(9)]);
     // A statement that may write on Production asks first; Enter runs it.
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Run on Numbers?") && shows(&rows, "[ Run ]"), "{rows:#?}");
+    assert!(shows(&rows, "Run on Numbers?") && shows(&rows, "›Run‹"), "{rows:#?}");
     keys(&mut app, &[KeyCode::Enter]);
     settle(&mut app);
     assert_eq!(states(&app), [State::Done]);
     assert_eq!(label(), "one");
     let rows = screen(&mut app, 100, 30);
     let bar = rows.iter().position(|r| r.contains("Transaction open on Numbers")).unwrap_or_else(|| panic!("{rows:#?}"));
-    assert!(rows[bar].contains("[ Rollback ]"));
+    assert!(rows[bar].contains(" Commit   Rollback "));
     // A narrow terminal keeps Rollback, giving the bar's text what room is left.
     for width in [60, 40, 30] {
         let rows = screen(&mut app, width, 12);
-        assert!(shows(&rows, "[ Rollback ]"), "{width} columns: {rows:#?}");
+        assert!(shows(&rows, " Rollback "), "{width} columns: {rows:#?}");
     }
     let rows = screen(&mut app, 100, 30);
     // A click on Rollback ends the transaction; the row is unchanged.
-    let column = rows[bar].find("[ Rollback ]").map(|x| rows[bar][..x].chars().count() as u16 + 2).unwrap();
+    let column = rows[bar].find(" Rollback ").map(|x| rows[bar][..x].chars().count() as u16 + 2).unwrap();
     click(&mut app, column, bar as u16);
     settle_until(&mut app, |app| app.sql.notice() == Some("Rolled back Numbers"));
     assert!(!shows(&screen(&mut app, 100, 30), "Transaction open"));
@@ -996,7 +998,7 @@ fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys() {
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer().clone();
     let text: Vec<String> = (0..30).map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect()).collect();
-    assert!(shows(&text, "[Allow Writes…]") && shows(&text, "[Discard]"), "read-only, the heading offers Allow Writes: {text:#?}");
+    assert!(shows(&text, " Discard   Allow Writes… "), "read-only, the heading offers Allow Writes: {text:#?}");
     let (x, y) = app.cells_at.iter().find(|(_, c)| *c == crate::Cell::Value(1, 1)).map(|(r, _)| (r.x, r.y)).expect("the cell is drawn");
     assert!(buffer[(x, y)].modifier.contains(ratatui::style::Modifier::CROSSED_OUT), "the row to delete is struck through");
     keys(&mut app, &[KeyCode::Delete]);
@@ -1005,7 +1007,7 @@ fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys() {
     keys(&mut app, &menu_row(&Command::AllowWrites));
     settle_until(&mut app, |app| app.sql.status(app.editor.session()).ends_with("writes allowed"));
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "[Apply 2]") && shows(&rows, "[Discard]"), "{rows:#?}");
+    assert!(shows(&rows, " Discard   Apply 2 "), "{rows:#?}");
     // F9 in the grid applies the edits.
     keys(&mut app, &[KeyCode::F(9)]);
     settle(&mut app);
@@ -1036,7 +1038,7 @@ fn find_and_bind_parameters_take_typing_and_clicks() {
     keys(&mut app, &menu_row(&Command::FindObject));
     type_text(&mut app, "do");
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Find Table or Column") && shows(&rows, "k.doc — Numbers · TEXT column"), "{rows:#?}");
+    assert!(shows(&rows, "Find Table or Column") && shows(&rows, "k.doc  Numbers · TEXT column"), "{rows:#?}");
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     let rows = screen(&mut app, 100, 30);
     let y = rows.iter().position(|r| r.contains("k.doc")).unwrap() as u16;
@@ -1047,7 +1049,7 @@ fn find_and_bind_parameters_take_typing_and_clicks() {
     settle_until(&mut app, |app| app.editor.session().state().active().is_some_and(|t| t.loaded()));
     keys(&mut app, &[KeyCode::Esc, KeyCode::F(9)]);
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Bind Parameters") && shows(&rows, ":id") && shows(&rows, "[ Run ]"), "{rows:#?}");
+    assert!(shows(&rows, "Bind Parameters") && shows(&rows, ":id") && shows(&rows, " Cancel   Run "), "{rows:#?}");
     type_text(&mut app, "2");
     keys(&mut app, &[KeyCode::Enter]);
     settle(&mut app);
@@ -1086,8 +1088,8 @@ fn the_panel_filter_narrows_the_rows_by_keys_and_the_pointer() {
     assert_eq!(panel_rows(&app), ["▾ Numbers", "  ▾ Schema", "    ▾ t", "      label"]);
     assert_eq!(selected_id(&app).as_deref(), Some("Numbers/schema/t/label"));
     let rows = screen(&mut app, 100, 30);
-    assert!(panel(&rows, 0).contains("/ + ×") && panel(&rows, 1).starts_with(" lab") && panel(&rows, 1).trim_end().ends_with('×')
-        && panel(&rows, 2).contains("Numbers") && panel(&rows, 5).contains("label"), "{rows:#?}");
+    assert!(panel(&rows, 1).contains("/ + ×") && panel(&rows, 2).starts_with(" lab") && panel(&rows, 2).trim_end().ends_with('×')
+        && panel(&rows, 3).contains("Numbers") && panel(&rows, 6).contains("label"), "{rows:#?}");
     // Left and Backspace edit the field, not the tree; Esc clears it, the panel keeping the keys.
     keys(&mut app, &[KeyCode::Left, KeyCode::Backspace]);
     assert_eq!(app.sql.panel().filter(), Some("lb"));
@@ -1096,14 +1098,14 @@ fn the_panel_filter_narrows_the_rows_by_keys_and_the_pointer() {
     // The title's / opens it empty, with its placeholder; a click on a shown row selects it, Up moves, and Enter ends
     // the filter on the row, shown in the tree.
     screen(&mut app, 100, 30);
-    click(&mut app, 94, 0);
+    click(&mut app, 94, 1);
     assert_eq!(app.sql.panel().filter(), Some(""));
     let rows = screen(&mut app, 100, 30);
-    assert!(panel(&rows, 1).contains(sql_core::panel::FILTER_PLACEHOLDER), "{rows:#?}");
+    assert!(panel(&rows, 2).contains(sql_core::panel::FILTER_PLACEHOLDER), "{rows:#?}");
     keys(&mut app, &[KeyCode::Char('x')]);
     assert_eq!(panel_rows(&app), ["▾ Numbers", "  ▾ Schema", "    ▾ t", "      x"]);
     screen(&mut app, 100, 30);
-    click(&mut app, 85, 5);
+    click(&mut app, 85, 6);
     assert_eq!(selected_id(&app).as_deref(), Some("Numbers/schema/t/x"));
     keys(&mut app, &[KeyCode::Up, KeyCode::Enter]);
     assert_eq!((app.sql.panel().filter(), selected_id(&app).as_deref()), (None, Some("Numbers/schema/t")));
@@ -1113,8 +1115,8 @@ fn the_panel_filter_narrows_the_rows_by_keys_and_the_pointer() {
     keys(&mut app, &[KeyCode::Char('z'), KeyCode::Char('z')]);
     assert_eq!(panel_rows(&app), [sql_core::panel::NO_MATCHES]);
     let rows = screen(&mut app, 100, 30);
-    assert!(panel(&rows, 2).contains(sql_core::panel::NO_MATCHES), "{rows:#?}");
-    click(&mut app, 98, 1);
+    assert!(panel(&rows, 3).contains(sql_core::panel::NO_MATCHES), "{rows:#?}");
+    click(&mut app, 98, 2);
     assert_eq!(app.sql.panel().filter(), None);
     // With the text holding the keys, a click on the open filter's row gives it the keys back.
     press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
@@ -1122,12 +1124,12 @@ fn the_panel_filter_narrows_the_rows_by_keys_and_the_pointer() {
     app.command(Command::SwitchArea);
     assert_eq!(app.sql.area(), Area::Editor);
     screen(&mut app, 100, 30);
-    click(&mut app, 80, 1);
+    click(&mut app, 80, 2);
     keys(&mut app, &[KeyCode::End, KeyCode::Char('w')]);
     assert_eq!((app.sql.area(), app.sql.panel().filter()), (Area::Panel, Some("qw")));
     // Once it has the keys, a click in it places the caret.
     screen(&mut app, 100, 30);
-    click(&mut app, 71, 1);
+    click(&mut app, 71, 2);
     keys(&mut app, &[KeyCode::Char('e')]);
     assert_eq!(app.sql.panel().filter(), Some("eqw"));
     for &(w, h) in SIZES { screen(&mut app, w, h); }

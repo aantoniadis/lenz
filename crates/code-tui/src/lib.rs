@@ -11,7 +11,7 @@ mod runtime;
 mod source;
 mod host;
 
-pub use host::Editor;
+pub use host::{Editor, Parts};
 pub use runtime::{Restore, main, pointer, run_in_terminal, take_terminal};
 
 #[cfg(all(test, feature = "gui-test"))]

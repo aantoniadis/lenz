@@ -41,6 +41,8 @@ pub(crate) struct Geometry {
     /// The top bar's `?`.
     pub help: Rect,
     pub command_menus: Vec<Rect>,
+    /// A host's buttons at the end of the tabs, as [`crate::host::Parts`] lists them.
+    pub host_tools: Vec<Rect>,
     pub tree: Rect,
     /// The file panes' area: split by the shared layout's share, dragged at the panes' boundary.
     pub reading: Rect,
@@ -575,13 +577,15 @@ impl App {
             return;
         }
         let area = self.draw_agents(frame, &mut geometry, screen, p);
-        self.draw_toolbar(frame, &mut geometry, row(area, 0), p);
-        let mut body = Rect::new(
+        // A host has its own two bars, across its whole window.
+        let bars = !self.session.state().plain();
+        if bars { self.draw_toolbar(frame, &mut geometry, row(area, 0), p); }
+        let mut body = if bars { Rect::new(
             area.x,
             area.y.saturating_add(1),
             area.width,
             area.height.saturating_sub(1 + u16::from(area.height >= 2)),
-        );
+        ) } else { area };
         self.draw_activity(frame, &mut geometry, &mut body, p);
         self.draw_terminals(frame, &mut geometry, &mut body, p);
         // A browser with no document uses the available cells; a focused virtual tree also remains
@@ -720,11 +724,17 @@ impl App {
                 self.session.dispatch(Command::Csv(code_core::csv::Command::Size { rows: area.height.saturating_sub(2) as usize, columns: usize::from(area.width / 18).max(1) }));
             }
             let mut pane = draw_pane(frame, self, pane as u8, rect, p);
+            let tools = self.host_tools_area(rect, screen);
+            if !tools.is_empty() { self.draw_host_tools(frame.buffer_mut(), &mut geometry, tools, p); }
             #[cfg(feature = "ai")]
             self.draw_walk(frame.buffer_mut(), &mut pane, rect, p);
             draw_file_toggle(frame, self, &mut pane, p);
             draw_scrollbar(frame.buffer_mut(), self, &pane, p);
             geometry.panes.push(pane);
+        }
+        if let Some(page) = &self.host.page {
+            let shown = page.area.intersection(screen);
+            for y in shown.top()..shown.bottom() { for x in shown.left()..shown.right() { frame.buffer_mut()[(x, y)] = page[(x, y)].clone(); } }
         }
         for pane in &geometry.panes {
             geometry.controls.extend(pane.controls.iter().copied());
@@ -751,7 +761,7 @@ impl App {
             .y
             .saturating_add(u16::from(geometry.results.height > 0));
         geometry.results.height = geometry.results.height.saturating_sub(1);
-        if area.height >= 2 {
+        if bars && area.height >= 2 {
             self.draw_status(frame, &mut geometry, row(area, area.height - 1), p);
         }
         if self.session.state().terminal().focused() && self.modal.is_none()
@@ -1331,7 +1341,7 @@ impl App {
                 .min(frame.area().width as usize) as u16;
             // Above the status bar; a long group scrolls.
             let height = (choices.len() as u16 + 3).min(frame.area().height.saturating_sub(2));
-            Rect::new(geometry.app_menu.x.min(frame.area().right().saturating_sub(width)), frame.area().y + 1.min(frame.area().height), width, height)
+            Rect::new(geometry.app_menu.x.min(frame.area().right().saturating_sub(width)), frame.area().y + u16::from(!self.session.state().plain()).min(frame.area().height), width, height)
         } else if let Prompt::Context { x, y, ref entries } = modal.kind {
             // Wide enough for each row's shortcut where the terminal leaves room around it; otherwise as wide as the
             // longest label, and rows whose shortcut no longer fits drop it rather than wrap.
@@ -2005,7 +2015,7 @@ fn draw_pane(
     }
     let active = state.shown(pane).map(Tab::id);
     fill(frame.buffer_mut(), row(area, 0), style(p.fg, p.header_bg));
-    let tab_end = area.right();
+    let tab_end = area.right() - app.host_tools_area(area, frame.area()).width;
     let mut x = area.x;
     let tab_width = tab_end.saturating_sub(x);
     geometry.tab_bar = Rect::new(x, area.y, tab_width, 1);

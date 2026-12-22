@@ -3,11 +3,20 @@
 //! [`code_core::session::Command::SetHost`]; the view's own state stays private.
 use std::{io, path::PathBuf, time::Instant};
 
-use code_core::session::{Command, Completion, Config, Session};
+use code_core::session::{Command, CommandId, Completion, Config, Session};
 use crossterm::event::Event;
-use ratatui::{Frame, layout::Rect};
+use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style};
 
-use crate::app::App;
+use crate::app::{App, Prompt};
+
+/// What a host puts into the view.
+#[derive(Default)]
+pub struct Parts {
+    /// Buttons for the end of the tabs.
+    pub tools: Vec<(String, Style)>,
+    /// A page of the view's size over its files, under its dialogs: the host's start screen.
+    pub page: Option<Buffer>,
+}
 
 pub struct Editor {
     app: App,
@@ -59,14 +68,33 @@ impl Editor {
     /// Starts the theme work a drawn view needs (as Lenz Code's runtime does after each draw).
     pub fn start_themes(&mut self) { self.app.session.start_themes(); }
 
-    /// Draws the view into `area` of `frame`; with `focused`, its cursor too.
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+    /// Draws the view into `area` of `frame`; with `focused`, its cursor too. Returns where the host's buttons
+    /// went, none where the tabs need the room.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool, parts: Parts) -> Vec<Rect> {
+        self.app.host = parts;
         if self.area.width != area.width || self.area.height != area.height {
             self.area = area;
             self.app.handle(Event::Resize(area.width, area.height));
         }
         self.area = area;
         crate::projects::draw_offscreen(frame, &mut self.app, area, focused);
+        self.app.layout.host_tools.iter().map(|r| Rect { x: r.x + area.x, y: r.y + area.y, ..*r }).collect()
+    }
+
+    /// Runs one of the view's commands, as its key does.
+    pub fn run(&mut self, id: CommandId) { self.app.run_command(id); }
+
+    /// Opens the view's menu at its top left, under the host's button for it.
+    pub fn open_menu(&mut self) { self.app.open_menu(None, 0); }
+
+    pub fn open_help(&mut self) { self.app.prompt(Prompt::Help); }
+
+    /// The caret's place, and the cells it keeps while it changes.
+    pub fn position(&self) -> (String, u16) { self.app.position() }
+
+    /// The view's dialog has dimmed the page behind it: the host dims the rest of its window.
+    pub fn dims(&self) -> bool {
+        self.app.modal.as_ref().is_some_and(|m| !matches!(m.kind, Prompt::Menu(_) | Prompt::Context { .. } | Prompt::Themes))
     }
 
     /// One of Lenz Code's dialogs holds the keys: the host's own keys wait.
@@ -120,7 +148,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use code_core::{actions::CommandGroup, host::Host, session::CommandId};
+    use code_core::{actions::CommandGroup, host::Host};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -144,16 +172,22 @@ mod tests {
         settle(&mut editor.app, |a| a.session.state().active().is_some_and(|t| t.loaded()));
         let area = Rect::new(6, 4, 90, 22);
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        terminal.draw(|frame| editor.draw(frame, area, true)).unwrap();
+        let mut tools = Vec::new();
+        terminal.draw(|frame| {
+            let parts = Parts { tools: vec![(" Stop ".into(), Style::default()), (" Run ".into(), Style::default())], page: None };
+            tools = editor.draw(frame, area, true, parts);
+        }).unwrap();
         let buffer = terminal.backend().buffer().clone();
         let text = |y: u16, xs: std::ops::Range<u16>| xs.map(|x| buffer[(x, y)].symbol()).collect::<String>();
         assert!((0..30).all(|y| text(y, 0..6).trim().is_empty() && text(y, 96..100).trim().is_empty()), "nothing left of or right of it");
         assert!((0..4).chain(26..30).all(|y| text(y, 0..100).trim().is_empty()), "nothing above or below it");
-        assert!((4..26).any(|y| text(y, 6..96).contains("Numbers · SQLite")), "the host's status item shows");
+        // The bars are the host's: the first row holds the tabs with the host's tools at its end, the last one text.
+        assert!(text(4, 6..96).contains("console.sql") && !(4..26).any(|y| text(y, 6..96).contains("Numbers · SQLite")));
+        assert_eq!(tools.iter().map(|r| (r.y, text(r.y, r.x..r.right()))).collect::<Vec<_>>(), [(4, " Stop ".to_owned()), (4, " Run ".to_owned())]);
         for hidden in ["LSP", "Logs (", code_core::start::TAGLINE] { assert!(!(4..26).any(|y| text(y, 6..96).contains(hidden)), "{hidden}"); }
         let host = sql_host();
         let controls = &editor.app.layout.controls;
-        assert!(!controls.is_empty() && controls.iter().all(|&(id, _)| !host.hides(id)), "{controls:?}");
+        assert!(controls.iter().all(|&(id, _)| !host.hides(id)), "{controls:?}");
         assert!(!controls.iter().any(|&(id, _)| id == CommandId::SqlDialect));
 
         // A click in the host's coordinates lands on the view's own row: the second line's start.

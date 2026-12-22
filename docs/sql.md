@@ -73,7 +73,7 @@ The **F7 menu** groups the commands under headings and narrows as you type; each
 
 The **results pane** has a tab per statement of the last run, named for its table or its statement, the shown one
 marked, with a × to close it, then Table | Chart, Filter, Export and Maximize. Run, Run File and Stop are at the end of the
-console's tabs (in the terminal, in the results heading). The pane's top edge drags its height and a double click there resets it; F7 has Taller, Shorter and
+console's tabs (in the terminal too; Stop shows while something runs). The pane's top edge drags its height and a double click there resets it; F7 has Taller, Shorter and
 Reset Results Pane Height too. Each
 tab is a table fetched 500 rows at a time (Fetch More, or moving past the last row), bounded at 200,000 rows or
 64 MiB, with view-only sort and filter and a value viewer.

@@ -68,7 +68,7 @@ impl SqlWindow {
         let named = width >= 420.0 * k;
         let wide = width >= 700.0 * k;
         let roomy = width >= 960.0 * k;
-        let title = place.as_ref().map_or_else(|| if self.sql.connections().is_empty() { "No connection" } else { sql_core::APP_NAME }.to_owned(), |p| p.name.clone());
+        let title = self.sql.place_title(self.session(cx));
         let access = place.as_ref().and_then(|p| Some((p.writes?, p.production))).filter(|_| wide).map(|(writes, production)| {
             let (icon, label, command) = if writes { (glyphs::UNLOCK, "Writes allowed", Command::ReadOnly) } else { (glyphs::LOCK, "Read-only", Command::AllowWrites) };
             // Writes on a Production connection are the one state that must not be missed.
@@ -85,6 +85,7 @@ impl SqlWindow {
                 .children(self.sql.active_color(self.session(cx)).map(|c| div().debug_selector(|| "connection-color".into()).flex_none().size(px(8.0 * k)).rounded_full().bg(color(c.rgb()))))
                 .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).text_color(color(chrome.ink.strong)).child(title))
                 .children(place.as_ref().filter(|_| roomy).map(|p| div().flex_none().text_color(color(chrome.ink.secondary)).child(p.kind)))
+                .children(place.as_ref().filter(|_| wide).and_then(|p| p.waits).map(|waits| div().flex_none().text_color(color(chrome.ink.secondary)).child(waits)))
                 .children(place.as_ref().filter(|p| p.production).map(|_| div().flex_none().text_color(color(palette.error)).child("Production")))
                 .children(access)));
         // The commands: their field in the middle, or its icon in a narrow window.
@@ -166,8 +167,8 @@ impl SqlWindow {
             .when(live, |d| d.on_click(cx.listener(|this, _, window, cx| this.code(CommandId::Open, window, cx))));
         div().id("start").absolute().inset_0().when(live, |d| d.occlude()).debug_selector(|| "start".into()).overflow_y_scroll().bg(color(palette.bg)).flex().justify_center().px(px(16.0 * k))
             .child(div().w_full().max_w(px(480.0 * k)).pt(px((self.window_h * 0.16).min(130.0 * k))).pb(px(16.0 * k)).flex().flex_col().flex_none()
-                .child(div().px(px(10.0 * k)).text_size(px(self.k(22.0))).line_height(px(self.k(30.0))).font_weight(FontWeight::SEMIBOLD).text_color(color(ink.strong)).child("Connect a database"))
-                .child(div().px(px(10.0 * k)).pt(px(4.0 * k)).pb(px(18.0 * k)).text_color(color(ink.secondary)).child("Lenz SQL opens every database read-only until you allow writes."))
+                .child(div().px(px(10.0 * k)).text_size(px(self.k(22.0))).line_height(px(self.k(30.0))).font_weight(FontWeight::SEMIBOLD).text_color(color(ink.strong)).child(sql_core::START.0))
+                .child(div().px(px(10.0 * k)).pt(px(4.0 * k)).pb(px(18.0 * k)).text_color(color(ink.secondary)).child(sql_core::START.1))
                 .children(kinds)
                 .child(div().pt(px(20.0 * k)).px(px(10.0 * k)).flex().child(open)))
     }

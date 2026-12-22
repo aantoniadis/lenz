@@ -101,10 +101,13 @@ pub fn keys(buf: &mut Buffer, row: Rect, keys: &[(&str, &str)], p: &Palette) -> 
 }
 
 /// The page behind a dialog, darker; a light page less so, which already contrasts with it.
-fn dim(buf: &mut Buffer, p: &Palette) {
+pub fn dim(buf: &mut Buffer, area: Rect, p: &Palette) {
     let keep = if p.bg >> 8 & 255 > 127 { 78 } else { 55 };
     let down = |c| match c { Color::Rgb(r, g, b) => { let d = |v: u8| (u16::from(v) * keep / 100) as u8; Color::Rgb(d(r), d(g), d(b)) } other => other };
-    for cell in &mut buf.content { cell.fg = down(cell.fg); cell.bg = down(cell.bg); }
+    let area = area.intersection(buf.area);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() { let cell = &mut buf[(x, y)]; cell.fg = down(cell.fg); cell.bg = down(cell.bg); }
+    }
 }
 
 /// An empty box over the page, for a menu or a dialog: a thin round border with `title` bold in it. The style of its text.
@@ -120,18 +123,25 @@ pub fn popup(buf: &mut Buffer, rect: Rect, title: &str, p: &Palette) -> Style {
 }
 
 /// [`popup`] over a dimmed page: a question or a form, which takes all input.
-pub fn dialog(buf: &mut Buffer, rect: Rect, title: &str, p: &Palette) -> Style { dim(buf, p); popup(buf, rect, title, p) }
+pub fn dialog(buf: &mut Buffer, rect: Rect, title: &str, p: &Palette) -> Style { dim(buf, buf.area, p); popup(buf, rect, title, p) }
 
 /// What a dialog's button does: something harmless, what the dialog is for, or something that cannot be undone.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Button { Plain, Main, Danger, /// Cannot run now.
     Off }
 
+/// A button's style on `bg`.
+pub fn look(kind: Button, bg: u32, p: &Palette) -> Style {
+    let fill = match kind { Button::Plain | Button::Off => blend(p.fg, bg, 16), Button::Main => p.accent, Button::Danger => p.error };
+    let style = ink(match kind { Button::Off => p.dim, Button::Plain => p.readable_on(p.fg, fill), _ => p.readable_on(p.bg, fill) }, fill);
+    if matches!(kind, Button::Plain | Button::Off) { style } else { style.add_modifier(Modifier::BOLD) }
+}
+
 /// A dialog's buttons at the right end of `row`, each with its key after it; without the keys where they do not fit, and
 /// where the buttons do not either, the keys and what they do from the last, cut at the end.
 /// The cells of each, empty where the row is too short.
 pub fn buttons(buf: &mut Buffer, row: Rect, buttons: &[(&str, &str, Button)], p: &Palette) -> Vec<Rect> {
-    let width = |keys: bool| buttons.iter().map(|(label, key, _)| (label.width() + 3 + if keys { key.width() + 3 } else { 0 }) as u16).sum::<u16>().saturating_sub(1);
+    let width = |keys: bool| buttons.iter().map(|(label, key, _)| (label.width() + 3 + if keys && !key.is_empty() { key.width() + 3 } else { 0 }) as u16).sum::<u16>().saturating_sub(1);
     let keys = width(true) <= row.width;
     if width(false) > row.width {
         let mut x = row.x;
@@ -148,10 +158,8 @@ pub fn buttons(buf: &mut Buffer, row: Rect, buttons: &[(&str, &str, Button)], p:
     let mut x = row.right().saturating_sub(width(keys)).max(row.x);
     buttons.iter().map(|(label, key, kind)| {
         let from = x;
-        let fill = match kind { Button::Plain | Button::Off => blend(p.fg, p.status_bg, 16), Button::Main => p.accent, Button::Danger => p.error };
-        let style = ink(match kind { Button::Off => p.dim, Button::Plain => p.readable_on(p.fg, fill), _ => p.readable_on(p.bg, fill) }, fill);
-        x = text(buf, x, row.y, row.right(), &format!(" {label} "), if matches!(kind, Button::Plain | Button::Off) { style } else { style.add_modifier(Modifier::BOLD) });
-        if keys { x = text(buf, x + 1, row.y, row.right(), key, ink(p.dim, p.status_bg)) + 1; }
+        x = text(buf, x, row.y, row.right(), &format!(" {label} "), look(*kind, p.status_bg, p));
+        if keys && !key.is_empty() { x = text(buf, x + 1, row.y, row.right(), key, ink(p.dim, p.status_bg)) + 1; }
         x = x.min(row.right());
         let cell = Rect::new(from, row.y, x.saturating_sub(from), u16::from(x > from));
         x = (x + 1).min(row.right());
