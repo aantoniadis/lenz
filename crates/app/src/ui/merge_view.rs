@@ -969,9 +969,7 @@ pub(crate) mod gui_tests {
             merge.current = None;
             assert_eq!(merge.m.unresolved(), 0);
         });
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone()))
-            .unwrap();
+        let window = lenz_gpui::testing::window(&cx, &viewer);
         let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
         let count = notifications.clone();
         let _subscription =

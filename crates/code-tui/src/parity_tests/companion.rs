@@ -42,7 +42,7 @@ fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], open: &str) -> Pair {
     };
     let ((gs, groot), (ts, troot)) = (make("gui"), make("tui"));
     let gui = cx.new(|cx| ReaderView::new(gs, None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(640.0)));
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());

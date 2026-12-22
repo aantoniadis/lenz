@@ -212,7 +212,7 @@ pub fn run() -> ExitCode {
             titlebar: Some(TitlebarOptions { title: Some("Lenz".into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
+        let opening = cx.open_window(options, move |window, cx| {
             dock_icon_after_first_frame(window);
             ui::themes::install(cx);
             let dark=matches!(window.appearance(),gpui::WindowAppearance::Dark|gpui::WindowAppearance::VibrantDark);
@@ -280,8 +280,8 @@ pub fn run() -> ExitCode {
             let focus = viewer.read(cx).focus_handle();
             window.focus(&focus, cx);
             viewer
-        })
-        .expect("open window");
+        });
+        cx.spawn(async move |_| { opening.await.expect("open window"); }).detach();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         finish_on_terminate(cx, ui::merge_view::exit_code);
         cx.activate(true);
@@ -330,7 +330,7 @@ fn choose_repository(args: &[String]) -> Option<ExitCode> {
             titlebar: Some(TitlebarOptions { title: Some("Lenz — open a comparison".into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
+        let opening = cx.open_window(options, move |window, cx| {
             dock_icon_after_first_frame(window);
             ui::themes::install(cx);
             let dark = matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
@@ -348,9 +348,11 @@ fn choose_repository(args: &[String]) -> Option<ExitCode> {
             let focus = chooser.read(cx).focus_handle();
             window.focus(&focus, cx);
             chooser
-        })
-        .map_err(|e| { crate::diagnostics::failure("Open window", &e.to_string(), "Check the display connection, then retry."); cx.quit(); })
-        .ok();
+        });
+        cx.spawn(async move |cx| if let Err(e) = opening.await {
+            crate::diagnostics::failure("Open window", &e.to_string(), "Check the display connection, then retry.");
+            cx.update(|cx| cx.quit());
+        }).detach();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         finish_on_terminate(cx, move || open_chosen(&owned_args));
         cx.activate(true);

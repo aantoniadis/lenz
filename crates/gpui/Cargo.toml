@@ -6,6 +6,10 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# Opening windows in tests (`testing`); never in a shipped build.
+test-support = ["gpui/test-support"]
+
 [dependencies]
 gpui.workspace = true
 lenz-content = { path = "../content" }

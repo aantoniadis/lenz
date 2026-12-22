@@ -607,9 +607,7 @@ mod gui_tests {
             v.start_conflicts(read(d, &[]).unwrap().unwrap(), Vec::new(), cx);
         });
         cx.executor().run_until_parked();
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone()))
-            .unwrap();
+        let window = lenz_gpui::testing::window(&cx, &viewer);
         let click = MouseDownEvent {
             button: MouseButton::Left,
             position: point(px(20.), px(10.)),
@@ -723,9 +721,7 @@ mod gui_tests {
             v.start_conflicts(read(d, &[]).unwrap().unwrap(), Vec::new(), cx);
         });
         cx.executor().run_until_parked();
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone()))
-            .unwrap();
+        let window = lenz_gpui::testing::window(&cx, &viewer);
         window
             .update(&mut cx, |v, w, cx| {
                 v.on_key(&event("2", false, false, false), w, cx)

@@ -84,11 +84,14 @@ pub fn run(path: Option<PathBuf>) {
     // Results and connection picks are kept by the file's path as Lenz Code reports it.
     let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
     gpui_platform::application().run(move |cx: &mut App| {
-        if let Err(e) = open_window(cx, Config::from_env, fonts, path) {
-            eprintln!("lenz-sql: cannot open a window: {e}");
-            cx.quit();
-            return;
-        }
+        let opening = open_window(cx, Config::from_env, fonts, path);
+        cx.spawn(async move |cx| {
+            if let Err(e) = opening.await {
+                eprintln!("lenz-sql: cannot open a window: {e}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -99,9 +102,14 @@ pub fn run(path: Option<PathBuf>) {
     });
 }
 
+/// Opening windows is asynchronous; tests wait with these.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use lenz_gpui::testing;
+
 /// Open Lenz SQL's window, with `path` open in Lenz Code's view; `make` builds its settings for the desktop's
 /// appearance.
-pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fonts: FontPreferences, path: Option<PathBuf>) -> Result<WindowHandle<SqlWindow>, String> {
+pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fonts: FontPreferences, path: Option<PathBuf>) -> gpui::Task<gpui::Result<WindowHandle<SqlWindow>>> {
     let options = WindowOptions {
         app_id: Some(sql_core::APP_ID.into()),
         focus: true,
@@ -181,7 +189,6 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
         focus.focus(window, cx);
         view
     })
-    .map_err(|e| e.to_string())
 }
 
 /// Database replies, applied as they come; Lenz Code's view takes its own session's. The test executor refuses

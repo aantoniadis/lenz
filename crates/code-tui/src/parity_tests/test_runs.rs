@@ -40,7 +40,7 @@ fn test_runs_from_the_run_menu_match_in_both_adapters(cx: &mut TestAppContext) {
     let mut session = Session::new(gc);
     session.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(session, Some(groot.join("spec/api_spec.rb")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(700.0)));
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());

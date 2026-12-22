@@ -134,11 +134,11 @@ fn fixture_trusting(cx: &mut TestAppContext, file: Option<(&str, &[u8])>, server
     });
     let (view,window)=if production {
         // The production window: a project host holding this one project.
-        let window=cx.update(|cx|open_projects_window(cx,make.clone(),path)).unwrap();
+        let window=lenz_gpui::testing::opened(cx,|cx|open_projects_window(cx,make.clone(),path));
         let view=window.update(cx,|host,_,_|host.active_view().cloned()).unwrap().unwrap();(view,window.into())
     } else {
         let view = cx.new(|cx| ReaderView::new(Session::new(config), path, cx).with_config(make.clone()));
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();(view,window.into())
+        let window = lenz_gpui::testing::window(cx, &view);(view,window.into())
     };
     Fixture { dir, view, window, make }
 }
@@ -880,7 +880,7 @@ fn an_empty_window_starts_on_open_file_open_folder_and_recents(cx: &mut TestAppC
     std::fs::write(recent.with_file_name("recent-files.json"), serde_json::to_string(&[&lone]).unwrap()).unwrap();
     // A window opened after the folder and the file were recent, with nothing to open.
     let view = cx.new(|cx| ReaderView::new(Session::new((f.make)(true)), None, cx).with_config(f.make.clone()));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &view);
     let f = Fixture { view, window: window.into(), ..f };
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(600.0)));
@@ -7764,7 +7764,7 @@ fn completion_popup_opens_by_typing_and_ctrl_space_and_takes_only_its_keys(cx: &
 /// A second window over the same private state: the next start of the reader.
 fn restart_window(cx: &mut TestAppContext, f: &Fixture) -> (Entity<ReaderView>, VisualTestContext) {
     let view = cx.new(|cx| ReaderView::new(Session::new((f.make)(true)), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &view);
     let mut v = VisualTestContext::from_window(window.into(), cx);
     let focus = view.read_with(&v, |view, _| view.focus_handle());
     v.update(|window, cx| focus.focus(window, cx));
@@ -7873,7 +7873,7 @@ fn later_keeps_the_offer_and_discard_removes_it_through_real_input(cx: &mut Test
 /// The next start of the reader on a project folder, over the same private state.
 fn restart_project(cx: &mut TestAppContext, f: &Fixture, root: &Path) -> (Entity<ReaderView>, VisualTestContext) {
     let view = cx.new(|cx| ReaderView::new(Session::new((f.make)(true)), Some(root.to_owned()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &view);
     let mut v = VisualTestContext::from_window(window.into(), cx);
     let focus = view.read_with(&v, |view, _| view.focus_handle());
     v.update(|window, cx| focus.focus(window, cx));

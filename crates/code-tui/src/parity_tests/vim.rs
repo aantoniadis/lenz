@@ -18,7 +18,7 @@ impl Pair {
         let mut gc = config(&dir.path().join("gui-config")); gc.dark = dark;
         let mut tc = config(&dir.path().join("tui-config")); tc.dark = dark;
         let gui = cx.new(|cx| ReaderView::new(Session::new(gc), Some(paths[0].clone()), cx));
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+        let window = code_gui::testing::window(cx, &gui);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let focus = gui.read_with(&visual, |view, _| view.focus_handle());
         visual.update(|window, cx| focus.focus(window, cx));

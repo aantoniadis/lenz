@@ -114,24 +114,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for label in ["a", "b"] {
             let state = root.join(format!("session-{label}"));
             let make = Rc::new(move |dark| config(&state, dark));
-            let (handle, view) = code_gui::open_acceptance_window_for_test(
+            let opening = code_gui::open_acceptance_window_for_test(
                 cx,
                 make,
                 Some(root.join(format!("{label}.txt"))),
-            )
-            .expect("production constructor must open the acceptance window");
-            handle
-                .update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| {
-                        view.start_native_updates_for_test(cx);
-                        if !default_input { view.enable_draft_input_for_test(); }
-                        view.focus_handle().focus(window, cx);
-                        cx.notify();
-                    });
-                    window.set_window_title(&format!("Lenz foundation {label}"));
-                })
-                .expect("new window is live");
-            observe(view, label.into(), trace.clone(), started, cx);
+            );
+            let trace = trace.clone();
+            cx.spawn(async move |cx| {
+                let (handle, view) = opening
+                    .await
+                    .expect("production constructor must open the acceptance window");
+                handle
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.start_native_updates_for_test(cx);
+                            if !default_input { view.enable_draft_input_for_test(); }
+                            view.focus_handle().focus(window, cx);
+                            cx.notify();
+                        });
+                        window.set_window_title(&format!("Lenz foundation {label}"));
+                    })
+                    .expect("new window is live");
+                cx.update(|cx| observe(view, label.into(), trace, started, cx));
+            })
+            .detach();
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -156,11 +162,9 @@ mod tests {
         prepare(&root).unwrap();
         let base = root.join("session-a");
         let make = Rc::new(move |dark| config(&base, dark));
-        let (window, view) = cx
-            .update(|cx| {
-                code_gui::open_acceptance_window_for_test(cx, make, Some(root.join("a.txt")))
-            })
-            .unwrap();
+        let (window, view) = code_gui::testing::opened(cx, |cx| {
+            code_gui::open_acceptance_window_for_test(cx, make, Some(root.join("a.txt")))
+        });
         let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
         let deadline = Instant::now() + Duration::from_secs(5);
         while view.read_with(&visual, |v, _| {

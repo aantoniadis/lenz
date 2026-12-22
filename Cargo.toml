@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/engine", "crates/content", "crates/archive", "crates/gpui", "crates/app", "crates/tui", "crates/code-core", "crates/code-gui", "crates/code-tui", "crates/launcher", "crates/terminal-ui", "crates/sql-core", "crates/sql-tui", "crates/sql-gui", "crates/agent"]
-exclude = ["vendor/gpui_linux"]
+exclude = ["vendor/gpui_platform_linux"]
 
 [workspace.package]
 edition = "2024"
@@ -21,24 +21,20 @@ lenz-archive = { path = "crates/archive" }
 lenz-content = { path = "crates/content" }
 lenz-gpui = { path = "crates/gpui" }
 gix-imara-diff = "0.3"
-# One tag for both so a bump moves every gpui reference together.
-gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.29.2" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.29.2" }
+# Exact and equal: GPUI is pre-1.0 and its crates go together (vendor/gpui_platform_linux is the same release).
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui_renderer_wgpu = "=0.3.0"
 
-# Zed's workspace patches don't propagate to dependents; mirror the ones gpui needs.
+# GPUI's dependency fixes that are in no release; its README lists them (Optional Dependency Patches).
 [patch.crates-io]
-async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
-# Keep GPUI's patched event-loop commit pinned alongside its tag.
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
-# Zed patches khronos-egl (wgpu's EGL loader) from v1.26.
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+# Keep XKB Escape cancellation from committing preedit before the application sees the key: the Linux crate of the
+# same GPUI release, with the small fix documented beside it.
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # The Ruby grammar's scanner fix for heredoc serialization (upstream master after 0.23.1, not yet on crates.io).
 tree-sitter-ruby = { git = "https://github.com/tree-sitter/tree-sitter-ruby", rev = "ad907a69da0c8a4f7a943a7fe012712208da6dee" }
-
-# Keep XKB Escape cancellation from committing preedit before the application sees the key.
-# This is the Linux crate from the same GPUI tag, with the small transport fix documented beside it.
-[patch."https://github.com/zed-industries/zed"]
-gpui_linux = { path = "vendor/gpui_linux" }
 
 # Dev and test builds keep line tables (backtraces still show file:line) and drop dependency debug info.
 # Full debug info made each test binary up to 813 MB, and the parallel relink after an edit to a core crate needed

@@ -920,7 +920,7 @@ mod refresh_gui_tests {
     #[gpui::test]
     fn gui_log_filter_field_owns_motions_clipboard_and_refilters(cx:&mut TestAppContext){
         let (_dir,viewer)=fixture(cx);
-        let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+        let window=lenz_gpui::testing::window(cx, &viewer);
         viewer.update(cx,|v,_|{let p=&mut v.repo.as_mut().unwrap().picker;p.focus=Pane::Log;p.filter_editing=true;p.set_filter("Refresh".into());});
         for (name,ctrl,shift) in [("home",false,false),("end",false,true),("c",true,false)]{
             window.update(cx,|v,w,cx|v.on_key(&event(name,ctrl,shift,false),w,cx)).unwrap();
@@ -1019,7 +1019,7 @@ mod refresh_gui_tests {
         let anchor=viewer.read_with(&cx,|v,_|v.comparison.view.anchor_line());
         std::fs::write(root.join("new-commit"),"commit\n").unwrap();git(root,&["add","new-commit"]);git(root,&["commit","-qm","Refresh third"]);git(root,&["tag","after-refresh"]);
         std::fs::write(root.join("a.txt"),"new tracked change\n").unwrap();std::fs::write(root.join("new-local"),"untracked\n").unwrap();
-        let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+        let window=lenz_gpui::testing::window(&cx, &viewer);
         window.update(&mut cx,|v,w,cx|v.on_key(&event("b",true,false,false),w,cx)).unwrap();
         viewer.read_with(&cx,|v,_|assert!(matches!(v.menu.as_ref().unwrap().items[0].1,MenuAction::RepositoryRefresh)));
         viewer.update(&mut cx,|v,_|v.repo.as_mut().map(|r| &mut r.picker).unwrap().focus=Pane::Sidebar);
@@ -1064,7 +1064,7 @@ mod refresh_gui_tests {
             let p=v.repo.as_ref().map(|r| &r.picker).unwrap();assert_eq!(p.file_paths.as_ref().unwrap().0,"z.txt");
             let Spec::Git{paths,..}=&v.spec else{panic!("followed comparison is Git");};assert_eq!(paths,&["z.txt"]);
         });
-        let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+        let window=lenz_gpui::testing::window(&cx, &viewer);
         viewer.update(&mut cx,|v,cx|{
             v.show_file_history("a.txt".into(),cx);
             let p=v.repo.as_mut().map(|r| &mut r.picker).unwrap();p.set_filter("Refresh base".into());p.filter_editing=true;
@@ -1076,7 +1076,7 @@ mod refresh_gui_tests {
     #[test]
     fn gui_empty_repository_refresh_renders_and_command_menu_can_refresh_new_changes(){
         let mut cx=TestAppContext::single();let (dir,viewer)=fixture(&mut cx);
-        let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+        let window=lenz_gpui::testing::window(&cx, &viewer);
         for name in ["m.txt","z.txt"]{std::fs::write(dir.path().join(name),"base\nkeep\nkeep\nkeep\nkeep\n").unwrap();}
         viewer.update(&mut cx,|v,cx|v.refresh_repository(cx));
         pump(&mut cx,&viewer,|v|v.repo.as_ref().map(|r| &r.picker).is_some_and(|p|!p.refreshing()&&!p.loading)&&v.set.comparisons.is_empty());
@@ -1091,7 +1091,7 @@ mod refresh_gui_tests {
     fn gui_repository_reload_refreshes_sources_and_retains_applied_file_for_safe_undo(){
         let mut cx=TestAppContext::single();let (dir,viewer)=fixture(&mut cx);
         viewer.update(&mut cx,|v,cx|v.open(1,Place::FirstChange,cx));pump(&mut cx,&viewer,|v|v.doc().is_some()&&v.comparison.current==1);
-        let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+        let window=lenz_gpui::testing::window(&cx, &viewer);
         window.update(&mut cx,|v,w,cx|{focus_diff(v,w,cx);v.on_key(&event("right",false,true,true),w,cx);}).unwrap();
         pump(&mut cx,&viewer,|v|v.doc().is_some()&&!v.edits.applied(v.comparison.current).is_empty());
         window.update(&mut cx,|v,w,cx|v.on_key(&event("s",true,false,false),w,cx)).unwrap();

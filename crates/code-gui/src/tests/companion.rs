@@ -443,7 +443,7 @@ fn gui_the_agent_panel_stands_where_it_stood_after_a_restart(cx: &mut TestAppCon
         session.set_claude_folders(ClaudeFolders { claude: None, runtime: root.with_file_name("run") });
         ReaderView::new(session, None, cx)
     });
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &view);
     let again = Fixture { view, window: window.into(), ..f };
     let mut v = visual(cx, &again);
     assert_eq!(place(&mut v, &again, CommandId::ShowAgentPanel), dragged);

@@ -11,7 +11,7 @@ fn project_replace_preview_input_selection_cancel_apply_and_undo_match_in_both_a
         let ((gc,gr),(tc,tr))=(make("gui"),make("tui"));
         let mut core=Session::with_text_input(gc,true);core.dispatch(Command::OpenRoot(gr.clone()));
         let gui=cx.new(|cx|ReaderView::new(core,Some(gr.join("a.txt")),cx));
-        let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|gui.clone())).unwrap();
+        let window=code_gui::testing::window(cx, &gui);
         let mut visual=VisualTestContext::from_window(window.into(),cx);
         let focus=gui.read_with(&visual,|v,_|v.focus_handle());
         visual.update(|w,cx|focus.focus(w,cx));
@@ -153,7 +153,7 @@ fn symbol_rename_prompt_and_multi_file_preview_match_in_both_adapters(cx: &mut T
     let ((gc,gr),(tc,tr))=(make("gui"),make("tui"));
     let mut core=Session::with_text_input(gc,true);core.dispatch(Command::OpenRoot(gr.clone()));
     let gui=cx.new(|cx|ReaderView::new(core,Some(gr.join("a.rs")),cx));
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|gui.clone())).unwrap();let mut visual=VisualTestContext::from_window(window.into(),cx);
+    let window=code_gui::testing::window(cx, &gui);let mut visual=VisualTestContext::from_window(window.into(),cx);
     let focus=gui.read_with(&visual,|v,_|v.focus_handle());visual.update(|w,cx|focus.focus(w,cx));
     let mut tui=App::new(tc,Some(tr.clone()));tui.enable_draft_input_for_test();tui.session.dispatch(Command::OpenRetained(tr.join("a.rs")));
     let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();

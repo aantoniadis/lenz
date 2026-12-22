@@ -33,7 +33,7 @@ fn hierarchy_markers_draw_open_and_list_alike_in_both_adapters(cx: &mut TestAppC
     let mut session = Session::new(gc);
     session.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(session, Some(groot.join("dog.rb")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(700.0)));
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
@@ -148,7 +148,7 @@ fn run_controls_and_hierarchy_markers_share_the_gutter_in_both_adapters(cx: &mut
     let mut session = Session::new(gc);
     session.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(session, Some(groot.join("test/dog_test.rb")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(700.0)));
     let mut tui = App::new(tc, Some(troot.clone()));

@@ -29,7 +29,7 @@ impl<'a> WrapLookup<'a> {
         let mut max_index = 0;
         let mut max_x = px(f32::NEG_INFINITY);
         let runs = line.runs.iter().filter(|r| !r.glyphs.is_empty()).map(|run| {
-            let glyphs = run.glyphs.as_slice();
+            let glyphs = &run.glyphs[..];
             let mut index_prefix = Vec::new();
             if glyphs.windows(2).any(|g| g[0].index > g[1].index) {
                 let mut maximum = 0;

@@ -712,11 +712,12 @@ mod gui_tests {
     fn native_chooser(cx: &mut TestAppContext, core: RepoPicker, width: f32, height: f32) -> (gpui::Entity<RepoChooser>, gpui::WindowHandle<RepoChooser>) {
         cx.update(themes::install);
         let chooser = cx.new(|cx| RepoChooser::new(core, gpui::font("monospace"), cx));
-        let window = cx.update(|cx| cx.open_window(gpui::WindowOptions {
+        let shown = chooser.clone();
+        let window = lenz_gpui::testing::opened(cx, |cx| cx.open_window(gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds {
                 origin: point(px(0.0), px(0.0)), size: size(px(width), px(height)),
             })), ..Default::default()
-        }, |_, _| chooser.clone())).unwrap();
+        }, |_, _| shown));
         window.update(cx, |c, w, cx| w.focus(&c.focus, cx)).unwrap();
         (chooser, window)
     }
@@ -942,9 +943,7 @@ mod gui_tests {
         cx.update(themes::install);
         let core = RepoPicker::with_recent(base.path().into(), vec![recent.path().into()]);
         let chooser = cx.new(|cx| RepoChooser::new(core, gpui::font("monospace"), cx));
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| chooser.clone()))
-            .unwrap();
+        let window = lenz_gpui::testing::window(cx, &chooser);
         let key = |cx: &mut TestAppContext, name: &str, ctrl: bool| {
             window
                 .update(cx, |c, w, cx| {
@@ -1010,9 +1009,7 @@ mod gui_tests {
         cx.update(themes::install);
         let picker = RepoPicker::with_recent(dir.path().into(), vec![]).with_comparisons(true);
         let chooser = cx.new(|cx| RepoChooser::new(picker, gpui::font("monospace"), cx));
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| chooser.clone()))
-            .unwrap();
+        let window = lenz_gpui::testing::window(cx, &chooser);
         // The native Browse result is dispatched through this command, then advances to Right.
         window.update(cx, |c, _, cx| {
             c.command(PickerCommand::Choose(dir.path().join("left ")), cx);
@@ -1042,9 +1039,7 @@ mod gui_tests {
         cx.update(themes::install);
         let picker = RepoPicker::with_recent(dir.path().into(), vec![]).with_comparisons(true);
         let chooser = cx.new(|cx| RepoChooser::new(picker, gpui::font("monospace"), cx));
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| chooser.clone()))
-            .unwrap();
+        let window = lenz_gpui::testing::window(cx, &chooser);
         let key = |cx: &mut TestAppContext, name: &str, ctrl: bool| {
             window
                 .update(cx, |c, w, cx| {

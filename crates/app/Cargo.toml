@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 default = ["gui"]
 gui = ["dep:gpui", "dep:lenz-gpui", "dep:gpui_platform", "dep:unicode-segmentation", "dep:x11rb", "dep:raw-window-handle", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "resvg/raster-images"]
-gui-test = ["gui", "gpui/test-support"]
+gui-test = ["gui", "gpui/test-support", "lenz-gpui/test-support"]
 # In-process memory probe for the benchmark and test targets of every frontend; never in shipping binaries.
 perf-probe = ["lenz-content/perf-probe"]
 

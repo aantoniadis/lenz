@@ -14,7 +14,7 @@ path = "src/main.rs"
 default = ["ai"]
 # AI Features: Claude Code in the terminal, the Walkthrough and canvases; off builds none of their code.
 ai = ["code-core/ai"]
-test-support = ["gpui/test-support", "code-core/test-support"]
+test-support = ["gpui/test-support", "lenz-gpui/test-support", "code-core/test-support"]
 # Benchmark markers on stderr; never in release builds that ship.
 perf-probe = []
 
@@ -34,6 +34,7 @@ gpui_platform = { workspace = true, features = ["font-kit"] }
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
+lenz-gpui = { workspace = true, features = ["test-support"] }
 lenz-archive = { path = "../archive", features = ["testing"] }
 # Throwaway git repositories for the blame tests.
 lenz-content = { workspace = true, features = ["git-testing", "write-testing"] }

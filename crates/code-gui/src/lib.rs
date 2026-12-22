@@ -619,11 +619,22 @@ impl SourceGeometry {
     }
 }
 
-/// Open a reader window with its own session; `path` opens a file in it.
-/// Open a window (its project tabs start with one project, on `path` when given).
-pub fn open_window(cx: &mut App, make_config: std::rc::Rc<dyn Fn(bool) -> Config>, path: Option<PathBuf>) -> Result<(), String> {
-    open_projects_window(cx, make_config, path).map(|_| ())
+/// Open a window with its own session (its project tabs start with one project, on `path` when given). A failure goes
+/// to stderr, and ends an app left with no window.
+pub fn open_window(cx: &mut App, make_config: std::rc::Rc<dyn Fn(bool) -> Config>, path: Option<PathBuf>) {
+    let opening = open_projects_window(cx, make_config, path);
+    cx.spawn(async move |cx| {
+        if let Err(e) = opening.await {
+            eprintln!("lenz-code: cannot open a window: {e}");
+            cx.update(|cx| if cx.windows().is_empty() { cx.quit() });
+        }
+    })
+    .detach();
 }
+/// Opening windows is asynchronous; tests wait with these.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use lenz_gpui::testing;
 /// Native acceptance tools use the installed production constructor (a project-tab window holding one project);
 /// opening does not opt into editing. Returns the window and its project's view.
 #[cfg(feature = "test-support")]
@@ -632,10 +643,13 @@ pub fn open_acceptance_window_for_test(
     cx: &mut App,
     make_config: std::rc::Rc<dyn Fn(bool) -> Config>,
     path: Option<PathBuf>,
-) -> Result<(gpui::WindowHandle<ProjectsWindow>, gpui::Entity<ReaderView>), String> {
-    let handle = open_projects_window(cx, make_config, path)?;
-    let view = handle.read(cx).map_err(|e| e.to_string())?.active_view().cloned().ok_or_else(|| "the window holds no project".to_owned())?;
-    Ok((handle, view))
+) -> gpui::Task<gpui::Result<(gpui::WindowHandle<ProjectsWindow>, gpui::Entity<ReaderView>)>> {
+    let opening = open_projects_window(cx, make_config, path);
+    cx.spawn(async move |cx| {
+        let handle = opening.await?;
+        let view = handle.read_with(cx, |host, _| host.active_view().cloned())?.expect("the window holds a project");
+        Ok((handle, view))
+    })
 }
 /// Native text input (typing and input methods through `EntityInputHandler`) on the verified backends: Linux X11 and
 /// Wayland, and macOS.
@@ -739,11 +753,7 @@ pub fn run(path: Option<PathBuf>) {
     // The argument, else the folder the reader was started in (not home or `/`).
     let path = code_core::session::launch_target(path, std::env::current_dir().ok(), lenz_content::dirs::home().map(PathBuf::from));
     gpui_platform::application().run(move |cx: &mut App| {
-        if let Err(e) = open_window(cx, std::rc::Rc::new(Config::from_env), path) {
-            eprintln!("lenz-code: cannot open a window: {e}");
-            cx.quit();
-            return;
-        }
+        open_window(cx, std::rc::Rc::new(Config::from_env), path);
         // Each window is its own session; the reader ends with the last one.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -1867,11 +1877,7 @@ impl ReaderView {
                 InterfaceAction::QuitAll => close::request(self.session.id(), true, cx),
                 InterfaceAction::NewWindow => {
                     let make_config = self.make_config.clone();
-                    cx.defer(move |cx| {
-                        if let Err(e) = open_window(cx, make_config, None) {
-                            eprintln!("lenz-code: cannot open a window: {e}");
-                        }
-                    });
+                    cx.defer(move |cx| open_window(cx, make_config, None));
                 }
                 InterfaceAction::ServerRuntime => {
                     self.dispatch(Command::OpenServerRuntime, cx);
@@ -3954,11 +3960,7 @@ impl ReaderView {
                 #[cfg(feature = "test-support")]
                 self.opened_windows.push(path.clone());
                 #[cfg(not(feature = "test-support"))]
-                cx.defer(move |cx| {
-                    if let Err(e) = open_window(cx, make_config, Some(path)) {
-                        eprintln!("lenz-code: cannot open a window: {e}");
-                    }
-                });
+                cx.defer(move |cx| open_window(cx, make_config, Some(path)));
                 #[cfg(feature = "test-support")]
                 let _ = make_config;
             }

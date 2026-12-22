@@ -162,7 +162,7 @@ fn every_icon_the_window_draws_is_in_the_embedded_font() {
 #[test]
 fn the_linux_text_system_shapes_every_icon_from_the_embedded_font() {
     use gpui::{FontRun, PlatformTextSystem};
-    let system = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
+    let system = gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
     let plex: &[u8] = include_bytes!("../../../../assets/fonts/IBMPlexSans-Regular.ttf");
     system.add_fonts(vec![plex.into(), LENZ_ICONS.into()]).expect("fonts added");
     let id = system.font_id(&gpui::font("Lenz Icons")).expect("Lenz Icons is a font of its own");

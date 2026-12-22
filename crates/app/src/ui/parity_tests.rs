@@ -47,9 +47,7 @@ fn gui_user_flow_discard_shorter_external_file_renders_before_diff_completes(
 #[gpui::test]
 fn gui_user_flow_merge_replay(cx: &mut TestAppContext) {
     let (dir, viewer) = merge_view::gui_tests::fixture(cx);
-    let window = cx
-        .update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone()))
-        .unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     let f = Fixture {
         dir,
         viewer,
@@ -109,7 +107,7 @@ fn gui_whitespace_keeps_repeated_conflict_choices_separate(cx: &mut TestAppConte
     }
     let opened=crate::merge_session::open_files(&dir.path().join("base"),&dir.path().join("ours"),&dir.path().join("theirs"),&dir.path().join("result"),dir.path()).unwrap();
     viewer.update(cx,|v,cx|v.start_merge(opened,false,cx));
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();let f=Fixture{dir,viewer,window};
+    let window=lenz_gpui::testing::window(cx, &viewer);let f=Fixture{dir,viewer,window};
     key(cx,&f,"right",false,true,true);
     key(cx,&f,"w",false,false,false);
     assert_eq!(f.viewer.read_with(cx,|v,_|v.merge.as_ref().unwrap().m.unresolved()),1);
@@ -131,7 +129,7 @@ fn gui_merge_opens_a_change_git_stops_on_as_a_conflict(cx: &mut TestAppContext) 
     let _=std::fs::remove_file(dir.path().join("result"));
     let opened=crate::merge_session::open_files(&dir.path().join("base"),&dir.path().join("ours"),&dir.path().join("theirs"),&dir.path().join("result"),dir.path()).unwrap();
     viewer.update(cx,|v,cx|v.start_merge(opened,false,cx));
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     window.update(cx,|v,w,cx|{let _=v.render(w,cx);}).unwrap();
     viewer.read_with(cx,|v,_|{let m=v.merge.as_ref().unwrap();assert_eq!(m.m.unresolved(),1);assert!(m.counters().starts_with("1 conflict left"),"{}",m.counters());});
     assert!(!dir.path().join("result").exists(),"opening writes nothing");
@@ -145,7 +143,7 @@ fn gui_whitespace_output_change_requires_save_before_close(cx: &mut TestAppConte
     }
     let opened=crate::merge_session::open_files(&dir.path().join("base"),&dir.path().join("ours"),&dir.path().join("theirs"),&dir.path().join("result"),dir.path()).unwrap();
     viewer.update(cx,|v,cx|v.start_merge(opened,false,cx));
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();let f=Fixture{dir,viewer,window};
+    let window=lenz_gpui::testing::window(cx, &viewer);let f=Fixture{dir,viewer,window};
     run(cx,&f,crate::catalog::Action::Merge(crate::merge_session::Act::AllFrom(crate::merge::Pick::Theirs)));
     key(cx,&f,"s",true,false,false);
     key(cx,&f,"w",false,false,false);
@@ -460,9 +458,7 @@ pub(super) fn fixture_named(cx: &mut TestAppContext, left: &str, right: &str, ex
             cx,
         )
     });
-    let window = cx
-        .update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone()))
-        .unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     Fixture {
         dir,
         viewer,
@@ -511,7 +507,7 @@ fn gui_find_command_follows_list_and_actual_diff_focus(cx:&mut TestAppContext) {
 fn gui_palette_lists_every_merge_and_version_action_at_small_sizes(cx:&mut TestAppContext) {
     use crate::catalog::Action;
     let (dir,viewer)=merge_view::gui_tests::fixture(cx);
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     for [width,height] in [[640.,480.],[400.,240.]] {
         cx.simulate_window_resize(window.into(),gpui::size(px(width),px(height)));cx.executor().run_until_parked();
         window.update(cx,|v,w,cx|{let _=v.render(w,cx);v.on_key(&event("f10",false,false,false),w,cx);}).unwrap();
@@ -536,7 +532,7 @@ fn gui_merge_toolbar_clicks_respect_about_and_preserve_dirty_result(cx:&mut Test
     viewer.update(cx,|v,cx|v.merge_control(Control::Accept(0,Pick::Theirs),cx));
     let draft=viewer.read_with(cx,|v,_|v.merge.as_ref().unwrap().text());
     assert_ne!(draft.as_bytes(),before);
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     viewer.update(cx,|v,cx|v.interaction(commands::Interaction::About,cx));
     let mut visual=gpui::VisualTestContext::from_window(window.into(),cx);
     visual.update(|w,cx|{let _=w.draw(cx);});
@@ -614,7 +610,7 @@ fn gui_help_scroll_keys_keep_modal_and_block_document_writes(cx: &mut TestAppCon
 #[gpui::test]
 fn gui_help_shift_slash_opens_before_merge_find(cx: &mut TestAppContext) {
     let (dir, viewer) = merge_view::gui_tests::fixture(cx);
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     let f = Fixture { dir, viewer, window };
     key(cx, &f, "/", false, true, false);
     f.viewer.read_with(cx, |v, _| {
@@ -631,7 +627,7 @@ fn gui_help_shift_slash_opens_before_merge_find(cx: &mut TestAppContext) {
 fn gui_help_wrapped_pages_render_in_all_themes_and_workflows(cx: &mut TestAppContext) {
     use unicode_width::UnicodeWidthStr;
     let (dir, viewer) = merge_view::gui_tests::fixture(cx);
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     let f = Fixture { dir, viewer, window };
     let disk = std::fs::read(f.dir.path().join("result")).unwrap();
     f.viewer.update(cx, |v, cx| v.merge_control(crate::merge_session::Control::Accept(0, crate::merge::Pick::Theirs), cx));
@@ -735,7 +731,7 @@ fn gui_a_merge_arrow_names_itself_and_takes_a_click_at_its_edge(cx: &mut TestApp
     use crate::merge::Pick;
     use crate::merge_session::Control;
     let (dir, viewer) = merge_view::gui_tests::fixture(cx);
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     let f = Fixture { dir, viewer, window };
     let (x, y) = f.window.update(cx, |v, w, cx| {
         let _ = v.render(w, cx);
@@ -760,7 +756,7 @@ fn gui_merge_question_consumes_choices_menus_and_mouse_until_dismissed(cx: &mut 
     use crate::merge::Pick;
     use crate::merge_session::{Ask, Control};
     let (dir, viewer) = merge_view::gui_tests::fixture(cx);
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     let f = Fixture { dir, viewer, window };
     let disk = std::fs::read(f.dir.path().join("result")).unwrap();
     let draft = f.viewer.read_with(cx, |v, _| v.merge.as_ref().unwrap().text());
@@ -800,7 +796,7 @@ fn gui_merge_disk_question_precedes_existing_find(cx: &mut TestAppContext) {
     use crate::merge_session::Ask;
     for action in ["r", "s", "escape"] {
         let (dir, viewer) = merge_view::gui_tests::fixture(cx);
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+        let window = lenz_gpui::testing::window(cx, &viewer);
         let f = Fixture { dir, viewer, window };
         key(cx, &f, "f", true, false, false);
         key(cx, &f, "n", false, false, false);
@@ -841,7 +837,7 @@ fn merge_dialog_fixture(cx: &mut TestAppContext, picker: bool) -> Fixture {
             &d.join("theirs"), &d.join("result"), d).unwrap().unwrap();
         viewer.update(cx, |v, cx| { v.merge = None; v.start_picker(opened, false, cx); });
     }
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     Fixture { dir, viewer, window }
 }
 
@@ -1008,7 +1004,7 @@ fn files_fixture(cx: &mut TestAppContext) -> Fixture {
     let view = doc.view(&doc.line_diff(&Options::default()), 10.);
     let viewer = cx.new(|cx| Viewer::new(set, spec, false, None, doc, view, false,
         Options::default(), gpui::font("monospace"), Instant::now(), false, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+    let window = lenz_gpui::testing::window(cx, &viewer);
     Fixture { dir, viewer, window }
 }
 
@@ -1930,7 +1926,7 @@ fn gui_theme_empty_constructor_and_merge_question_keep_documents_safe(cx:&mut Te
     f.viewer.update(cx,|v,cx|{let doc=Arc::new(Doc::new("","",Path::new(""),Path::new("")));let view=doc.view(&[],20.0);*v=Viewer::new(empty,Spec::Empty,false,None,doc,view,false,Options::default(),gpui::font("monospace"),Instant::now(),false,cx);});
     let last=theme::builtin_entries().last().unwrap().palette.bg;
     run(cx,&f,crate::catalog::Action::Interaction(commands::Interaction::ChangeTheme));key(cx,&f,"end",false,false,false);key(cx,&f,"enter",false,false,false);f.window.update(cx,|v,w,cx|{let _=v.render(w,cx);}).unwrap();assert!(f.viewer.read_with(cx,|v,_|v.doc().is_none()&&v.palette.bg==last));
-    let(dir,viewer)=merge_view::gui_tests::fixture(cx);let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let(dir,viewer)=merge_view::gui_tests::fixture(cx);let window=lenz_gpui::testing::window(cx, &viewer);
     window.update(cx,|v,w,cx|{v.open_themes(cx);v.on_key(&event("s",true,false,false),w,cx);v.on_key(&event("escape",false,false,false),w,cx);v.merge.as_mut().unwrap().ask=Some(merge_view::Ask::ChangedOnDisk);v.tool(Tool::Theme,0.0,w,cx);assert!(v.theme_chooser.is_none());}).unwrap();assert_eq!(std::fs::read(dir.path().join("result")).unwrap(),b"needle ours\n");
 }
 
@@ -2134,7 +2130,7 @@ fn gui_selected_conflict_reset_keeps_other_resolution_and_disk_bytes(cx:&mut Tes
         v.merge_control(Control::Accept(0,Pick::Ours),cx);v.merge_control(Control::Accept(1,Pick::Theirs),cx);
         v.merge.as_mut().unwrap().focus_block(0);
     });
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     // per-conflict choices live on the block: its right-click menu, opened from the keyboard with Shift-F10
     window.update(cx,|v,w,cx|{let _=v.render(w,cx);v.on_key(&event("f10",false,true,false),w,cx);}).unwrap();
     let row=viewer.read_with(cx,|v,_|v.menu.as_ref().expect("block menu").items.iter().position(|(_,a)|matches!(a,MenuAction::Merge(Control::Reopen(0)))).expect("reopen listed"));
@@ -2217,7 +2213,7 @@ fn gui_horizontal_merge_wheel_keyboard_and_modal_use_separate_panes(cx:&mut Test
     for name in ["base","ours","theirs","result"]{std::fs::write(dir.path().join(name),format!("{name}{}\n","界\tword ".repeat(100))).unwrap();}
     let opened=merge_view::open_files(&dir.path().join("base"),&dir.path().join("ours"),&dir.path().join("theirs"),&dir.path().join("result"),dir.path()).unwrap();
     viewer.update(cx,|v,cx|{v.start_merge(opened,false,cx);v.layout.set_files(false);});
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     let bytes=std::fs::read(dir.path().join("result")).unwrap();
     window.update(cx,|v,w,cx|{
         let _=v.render(w,cx);let pane_w=v.merge.as_ref().unwrap().pane_w;
@@ -2582,7 +2578,7 @@ fn gui_reopening_a_repository_returns_to_the_commit_file_and_line(cx:&mut TestAp
     assert!(matches!(request.launch,crate::cli::Launch::Log{..}),"a saved commit opens the log");
     let set=Arc::new(ChangeSet::load(&Spec::Empty,root).unwrap());let doc=Arc::new(Doc::new("","",Path::new(""),Path::new("")));let view=doc.view(&[],30.);
     let viewer=cx.new(|cx|Viewer::new(set,Spec::Empty,false,None,doc,view,false,Options::default(),gpui::font("monospace"),Instant::now(),false,cx));
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();let f=Fixture{dir,viewer,window};
+    let window=lenz_gpui::testing::window(cx, &viewer);let f=Fixture{dir,viewer,window};
     f.viewer.update(cx,|v,cx|{let session=crate::repository_session::RepositorySession::open_loaded(f.dir.path().into(),true,None,None,v.set.clone(),v.spec.clone());v.with_session(session,cx);v.restore_place(launch,cx);});
     // drawing is skipped in tests; render as the app does after each repository update
     let until=Instant::now()+std::time::Duration::from_secs(10);
@@ -2607,7 +2603,7 @@ fn repository_markdown_fixture(cx:&mut TestAppContext)->Fixture {
     workflow_git(root,&["add","-A"]);workflow_git(root,&["commit","-qm","After Markdown"]);
     let set=Arc::new(ChangeSet::load(&Spec::Empty,root).unwrap());let doc=Arc::new(Doc::new("","",Path::new(""),Path::new("")));let view=doc.view(&[],30.);
     let viewer=cx.new(|cx|Viewer::new(set,Spec::Empty,false,None,doc,view,false,Options::default(),gpui::font("monospace"),Instant::now(),false,cx));
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();let f=Fixture{dir,viewer,window};
+    let window=lenz_gpui::testing::window(cx, &viewer);let f=Fixture{dir,viewer,window};
     f.viewer.update(cx,|v,cx|{let session=crate::repository_session::RepositorySession::open_loaded(f.dir.path().into(),true,None,None,v.set.clone(),v.spec.clone());v.with_session(session,cx)});
     workflow_wait(cx,&f,|v|v.repo.as_ref().map(|r| &r.picker).is_some_and(|p|!p.loading&&p.rows()>=3));
     f.viewer.update(cx,|v,_|v.repo.as_mut().map(|r| &mut r.picker).unwrap().focus=Pane::Log);
@@ -2735,7 +2731,7 @@ fn gui_markdown_real_file_switch_reload_and_independent_close_release_resources(
     cx.skip_drawing();let dir=tempfile::tempdir().unwrap();let left=dir.path().join("left");let right=dir.path().join("right");std::fs::create_dir(&left).unwrap();std::fs::create_dir(&right).unwrap();
     for name in ["a.md","b.txt","c.md"] {std::fs::write(left.join(name),"# Old\n").unwrap();std::fs::write(right.join(name),"# New\n\n**words**\n".repeat(100)).unwrap();}
     let spec=Spec::Plain{left:left.clone(),right:right.clone()};let set=Arc::new(ChangeSet::load(&spec,dir.path()).unwrap());let doc=Arc::new(Doc::load(&set,0,&left.join("a.md"),&right.join("a.md"),false).unwrap());let view=doc.view(&doc.line_diff(&Options::default()),30.);
-    let viewer=cx.new(|cx|Viewer::new(set,spec,false,None,doc,view,false,Options::default(),gpui::font("monospace"),Instant::now(),false,cx));let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();let f=Fixture{dir,viewer,window};
+    let viewer=cx.new(|cx|Viewer::new(set,spec,false,None,doc,view,false,Options::default(),gpui::font("monospace"),Instant::now(),false,cx));let window=lenz_gpui::testing::window(cx, &viewer);let f=Fixture{dir,viewer,window};
     run(cx,&f,crate::catalog::Action::Comparison(Command::Preview(crate::markdown::MarkdownLayout::Inline)));markdown_ready(cx,&f);
     f.window.update(cx,|v,w,cx|{assert!(v.markdown_frame(w,cx).is_some());}).unwrap();
     let pair=f.viewer.read_with(cx,|v,_|Arc::downgrade(&v.comparison.markdown_projection().unwrap().pair));
@@ -3419,7 +3415,7 @@ fn gui_palette_closes_before_actions_that_replace_the_comparison(cx:&mut TestApp
 fn gui_new_modals_yield_to_questions(cx:&mut TestAppContext) {
     use crate::merge_session::Ask;
     let (dir,viewer)=merge_view::gui_tests::fixture(cx);
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     let f=Fixture{dir,viewer,window};
     key(cx,&f,"enter",true,false,false);
     assert_eq!(f.viewer.read_with(cx,|v,_|v.merge.as_ref().unwrap().ask),Some(Ask::DoneWithConflicts));
@@ -3457,7 +3453,7 @@ fn gui_editable_toolbar_hides_edit_buttons_even_with_a_dirty_draft(cx:&mut TestA
 #[gpui::test]
 fn gui_merge_and_picker_toolbars_have_no_find_and_no_palette_button(cx:&mut TestAppContext) {
     let (dir,viewer)=merge_view::gui_tests::fixture(cx);
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     let f=Fixture{dir,viewer,window};
     let ids=toolbar_ids(cx,&f,1200.);
     assert!(!ids.iter().any(|id|id.contains("find")),"{ids:?}");
@@ -4490,7 +4486,7 @@ fn gui_palette_keys_work_while_a_list_searches(cx:&mut TestAppContext) {
 fn gui_the_top_bar_opens_the_palette_at_every_width(cx:&mut TestAppContext) {
     // this fixture draws, so the controls are clicked where they are
     let (dir,viewer)=merge_view::gui_tests::fixture(cx);
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let window=lenz_gpui::testing::window(cx, &viewer);
     let f=Fixture{dir,viewer,window};
     for (width,control) in [(1200.,"command-field"),(900.,"command-field"),(700.,"commands"),(400.,"commands")] {
         assert_eq!(toolbar_ids(cx,&f,width).contains(&"commands"),control=="commands","a button stands in for the field where it does not fit: {width}");

@@ -11,7 +11,7 @@
 A native code editor, diff viewer, git client and merge tool, built in Rust.
 **Lenz Code** reads and edits code; **Lenz Diff** compares and merges; **Lenz SQL** runs SQL against
 databases in Lenz Code's editor. All have native
-windows and terminal adapters. The desktop apps use [GPUI](https://github.com/zed-industries/zed);
+windows and terminal adapters. The desktop apps use [GPUI](https://github.com/zed-industries/gpui);
 the terminal uses [Ratatui](https://ratatui.rs) and has no GUI dependencies.
 
 Lenz Code includes optional Vim editing and relative line numbers, offline JSON and XML formatting (Ctrl+Alt+L formats

@@ -384,7 +384,7 @@ mod gui_tests {
             versions:crate::version_session::versions(vec![("Ours".into(),Some(b"ours".to_vec())),("Theirs".into(),Some(b"theirs".to_vec()))]),
             why:"binary".into(),large_text:false,files:None,info:vec!["info 1".into(),"info 2".into(),"info 3".into()]};
         viewer.update(cx,|v,cx|{v.merge=None;v.start_picker(opened,false,cx);});
-        let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+        let window=lenz_gpui::testing::window(cx, &viewer);
         window.update(cx,|v,w,cx| {
             let _=v.render(w,cx);let initial=v.picker_v_height();let x=v.diff_x()+40.;let top=v.panes.viewport[1]-v.panel_h()-initial;
             v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(x),px(top)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx);
@@ -429,9 +429,7 @@ mod gui_tests {
             v.merge = None;
             v.start_picker(opened, false, cx);
         });
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone()))
-            .unwrap();
+        let window = lenz_gpui::testing::window(&cx, &viewer);
         let key = |cx: &mut gpui::TestAppContext, name: &str, ctrl: bool| {
             window
                 .update(cx, |v, w, cx| {

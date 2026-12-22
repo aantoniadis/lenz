@@ -94,7 +94,7 @@ fn a_console_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     // Both open the console as their command line does.
     let base = _gui_dir.path().to_owned();
     let path = gui_console.clone();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -220,7 +220,7 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         std::fs::write(dir.join("config/lenz-sql/e.duckdb"), "").unwrap();
     }
     let base = gui_dir.path().to_owned();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -306,7 +306,7 @@ fn a_click_in_the_forms_second_field_types_there_in_both_adapters(cx: &mut TestA
     let ((gui_dir, gui_console), (tui_dir, _)) = (workspace(""), workspace(""));
     for dir in [gui_dir.path(), tui_dir.path()] { rusqlite::Connection::open(dir.join("config/lenz-sql/b.db")).unwrap().execute_batch(NUMBERS).unwrap(); }
     let base = gui_dir.path().to_owned();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -356,7 +356,7 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
     let base = gui_dir.path().to_owned();
     let path = gui_console.clone();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -462,7 +462,7 @@ fn panel_seen(sql: &Sql, session: &Session) -> PanelSeen {
 fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(""), workspace(""));
     let base = gui_dir.path().to_owned();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -548,7 +548,7 @@ fn write_mode_on_a_production_connection_ends_alike_in_both_adapters(cx: &mut Te
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
     let base = gui_dir.path().to_owned();
     let path = gui_console.clone();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -622,7 +622,7 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     }
     let base = gui_dir.path().to_owned();
     let path = gui_console.clone();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| sql_core::Config { terminal: false, ..config(&base) }, Default::default(), Some(path))).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| sql_core::Config { terminal: false, ..config(&base) }, Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -684,7 +684,7 @@ fn editing_a_table_view_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     };
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
     let base = gui_dir.path().to_owned();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -747,7 +747,7 @@ fn adding_rows_previewing_filtering_and_the_diagram_end_alike_in_both_adapters(c
     };
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
     let base = gui_dir.path().to_owned();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -831,7 +831,7 @@ fn decimals_sort_by_value_and_chart_alike_in_both_adapters(cx: &mut TestAppConte
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
     let base = gui_dir.path().to_owned();
     let path = gui_console.clone();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -884,7 +884,7 @@ fn the_pane_and_chart_bar_menu_commands_end_alike_in_both_adapters(cx: &mut Test
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(text), workspace(text));
     let base = gui_dir.path().to_owned();
     let path = gui_console.clone();
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
     gui.v.simulate_resize(size(px(900.0), px(700.0)));

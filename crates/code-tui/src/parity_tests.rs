@@ -120,7 +120,7 @@ fn snapshot(s: &State) -> Snapshot {
 fn editor_input_printables_paste_read_only_and_modal_precedence_match(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("input.txt"); let original = "seed\r\n"; std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx); let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
     let mut tui = App::new(config(&dir.path().join("tui")), Some(path.clone()));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -157,7 +157,7 @@ fn several_cursors_replay_the_same_text_and_selections_in_both_adapters(cx: &mut
     let original = "aa bb aa\none\n";
     std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -209,7 +209,7 @@ fn search_everywhere_edits_its_query_at_the_caret_in_both_adapters(cx: &mut Test
     let path = dir.path().join("main.rs");
     std::fs::write(&path, "fn main() {}\n").unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -272,7 +272,7 @@ fn search_in_project_edits_its_fields_at_the_caret_in_both_adapters(cx: &mut Tes
     let path = project.join("main.rs");
     std::fs::write(&path, "fn main() {}\n").unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(project.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -359,7 +359,7 @@ fn word_and_document_motions_select_the_same_text_in_both_adapters(cx: &mut Test
     let original = "    let foo = 1;\nend\n";
     std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -424,7 +424,7 @@ fn mac_word_motion_moves_by_word_with_option_arrows_in_both_adapters(cx: &mut Te
     let original = "    let foo = 1;\nend\n";
     std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -471,7 +471,7 @@ fn gated_drafts_share_split_history_and_keep_views_and_sessions_independent(cx: 
     let pasted = "éλ👩🏽‍💻\r\nfirst\r\nsecond\r\nthird\r\n";
     std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -569,7 +569,7 @@ fn project_name_navigation_reads_shifted_drafts_and_refuses_stale_disk_symbols_i
 fn new_scratch_file_kinds_show_their_icons_in_both_adapters(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(700.0)));
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
@@ -631,7 +631,7 @@ fn delete_line_block_enter_and_copy_reference_alike_in_both_adapters(cx: &mut Te
     let mut core = Session::new(config(&dir.path().join("gui")));
     core.dispatch(Command::OpenRoot(root.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(600.0)));
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
@@ -718,7 +718,7 @@ fn ignored_env_files_show_in_the_explorer_finder_and_project_search_of_both_adap
         std::fs::write(path, text).unwrap();
     }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(700.0)));
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
@@ -788,7 +788,7 @@ fn replay_draft_project_query(cx: &mut TestAppContext, mode: DraftQuery) {
     let draft_b = "\r\n\r\n// 界\r\nfn DraftOnlyB() {}\r\n";
     for (name, text) in [("a.rs", saved_a), ("b.rs", saved_b), ("c.rs", saved_c)] { std::fs::write(root.join(name), text).unwrap(); }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(700.0)));
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
@@ -997,7 +997,7 @@ fn markdown_header_buttons_target_their_own_pane_and_respect_modals(cx: &mut Tes
             let mut gc = config(&dir.path().join("gui")); gc.dark = dark;
             let mut tc = config(&dir.path().join("tui")); tc.dark = dark;
             let gui = cx.new(|cx| ReaderView::new(Session::new(gc), Some(path.clone()), cx));
-            let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+            let window = code_gui::testing::window(cx, &gui);
             let mut visual = VisualTestContext::from_window(window.into(), cx);
             let focus = gui.read_with(&visual, |v, _| v.focus_handle());
             visual.update(|w, cx| focus.focus(w, cx));
@@ -1100,7 +1100,7 @@ fn gui_and_terminal_project_lsp_actions_save_and_reset_the_same_scope(cx: &mut T
         let gui_file = gc.providers.clone();
         let tui_file = tc.providers.clone();
         let gui = cx.new(|cx| ReaderView::new(Session::new(gc), Some(path.clone()), cx));
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+        let window = code_gui::testing::window(cx, &gui);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let focus = gui.read_with(&visual, |v, _| v.focus_handle());
         visual.update(|w, cx| focus.focus(w, cx));
@@ -1188,7 +1188,7 @@ fn gui_and_terminal_index_settings_and_rebuild_are_accessible_through_f2(cx: &mu
         let gs = gc.settings.clone(); let ts = tc.settings.clone();
         let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(root.clone()));
         let gui = cx.new(|cx| ReaderView::new(core, Some(path.clone()), cx));
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+        let window = code_gui::testing::window(cx, &gui);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
         let mut tui = App::new(tc, Some(root.clone()));
@@ -1250,9 +1250,7 @@ fn gui_and_terminal_keys_share_selection_find_split_reload_and_modal_outcomes(
             cx,
         )
     });
-    let window = cx
-        .update(|cx| cx.open_window(Default::default(), |_, _| gui.clone()))
-        .unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -1526,9 +1524,7 @@ fn gui_and_tui_server_runtime_repairs_produce_the_same_settings(cx: &mut TestApp
         let gui_config = config(&scratch.path().join("gui"));
         let gui_settings = gui_config.providers.clone();
         let gui = cx.new(|cx| ReaderView::new(Session::new(gui_config), Some(path.clone()), cx));
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, _| gui.clone()))
-            .unwrap();
+        let window = code_gui::testing::window(cx, &gui);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let focus = gui.read_with(&visual, |v, _| v.focus_handle());
         visual.update(|w, cx| focus.focus(w, cx));
@@ -1682,9 +1678,7 @@ fn workspace_reopens_from_tui_to_gui_and_back_with_real_input(cx: &mut TestAppCo
     assert!(!tui.tree_shown);
     drop(tui);
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&base)), Some(root.clone()), cx));
-    let window = cx
-        .update(|cx| cx.open_window(Default::default(), |_, _| gui.clone()))
-        .unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
@@ -1773,9 +1767,7 @@ fn unified_name_search_replays_files_symbols_actions_caret_and_recents_in_both_a
             cx,
         )
     });
-    let window = cx
-        .update(|cx| cx.open_window(Default::default(), |_, _| gui.clone()))
-        .unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -2029,7 +2021,7 @@ fn dependency_definitions_reveal_browsable_libraries_in_both_explorers(cx: &mut 
             };
             let path = if folder { root.clone() } else { main.clone() };
             let gui = cx.new(|cx| ReaderView::new(Session::new(make("gui")), Some(path.clone()), cx));
-            let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+            let window = code_gui::testing::window(cx, &gui);
             let mut visual = VisualTestContext::from_window(window.into(), cx);
             let focus = gui.read_with(&visual, |v, _| v.focus_handle());
             visual.update(|w, cx| focus.focus(w, cx));
@@ -2117,7 +2109,7 @@ fn gui_and_terminal_double_and_triple_clicks_select_the_same_word_and_group(cx: 
     let src = "fn f() { g(\"hello world\", 1); }\n";
     std::fs::write(&path, src).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let mut tui = App::new(config(&dir.path().join("tui")), Some(path.clone()));
     visual.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(400.0)));
@@ -2164,7 +2156,7 @@ fn gui_and_terminal_blame_through_their_menus_show_the_same_commit(cx: &mut Test
     let path = r.path().join("a.txt");
     let state = tempfile::tempdir().unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&state.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -2248,7 +2240,7 @@ fn gui_and_terminal_git_branches_list_the_same_rows_and_check_out_the_same_way(c
     let (gr, tr) = (make(), make());
     let state = tempfile::tempdir().unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&state.path().join("gui"))), Some(gr.path().to_path_buf()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -2308,7 +2300,7 @@ fn gui_and_terminal_git_comparisons_start_the_same_lenz_diff(cx: &mut TestAppCon
     }
     let state = tempfile::tempdir().unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&state.path().join("gui"))), Some(r.path().to_path_buf()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -2373,7 +2365,7 @@ fn draft_bookmarks_and_back_follow_unicode_edits_in_both_adapters(cx: &mut TestA
         let mut gc = config(&dir.path().join("gui")); gc.dark = dark;
         let mut tc = config(&dir.path().join("tui")); tc.dark = dark;
         let gui = cx.new(|cx| ReaderView::new(Session::new(gc), Some(path.clone()), cx));
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+        let window = code_gui::testing::window(cx, &gui);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let focus = gui.read_with(&visual, |view, _| view.focus_handle());
         visual.update(|window, cx| focus.focus(window, cx));
@@ -2457,7 +2449,7 @@ fn semantic_draft_targets_keep_peek_and_activation_consistent_in_both_adapters(c
     };
     let mut core = Session::new(make("gui")); core.dispatch(Command::OpenRoot(root.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(a.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(make("tui"), Some(root.clone())); tui.session.dispatch(Command::Open(a.clone()));
@@ -2553,7 +2545,7 @@ fn long_line_split_edits_keep_absolute_unicode_coordinates_in_both_adapters(cx: 
     let mut gc = config(&dir.path().join("gui")); gc.dark = dark;
     let mut tc = config(&dir.path().join("tui")); tc.dark = dark;
     let gui = cx.new(|cx| ReaderView::new(Session::new(gc), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(path.clone()));
@@ -2636,7 +2628,7 @@ fn new_file_save_as_and_replace_decisions_match_in_both_adapters(cx: &mut TestAp
     let dir = tempfile::tempdir().unwrap();
     let targets = [dir.path().join("gui"), dir.path().join("tui")].map(|d| { std::fs::create_dir_all(&d).unwrap(); let t = d.join("note.txt"); std::fs::write(&t, b"keep\n").unwrap(); t });
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui-state"))), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx); let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
     let mut tui = App::new(config(&dir.path().join("tui-state")), None);
     gui.update(&mut visual, |v, _| v.enable_draft_input_for_test()); tui.enable_draft_input_for_test();
@@ -2688,7 +2680,7 @@ fn completion_typing_acceptance_and_dismissal_match_in_both_adapters(cx: &mut Te
         std::fs::write(&c.providers, settings.to_string()).unwrap(); c
     };
     let gui = cx.new(|cx| ReaderView::new(Session::new(make("gui")), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(make("tui"), Some(root.clone())); tui.session.dispatch(Command::Open(path.clone()));
@@ -2787,7 +2779,7 @@ fn problems_and_quick_fixes_show_navigate_and_apply_alike_in_both_adapters(cx: &
         std::fs::write(&c.providers, settings.to_string()).unwrap(); c
     };
     let gui = cx.new(|cx| ReaderView::new(Session::new(make("gui")), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(make("tui"), Some(root.clone())); tui.session.dispatch(Command::Open(path.clone()));
@@ -2909,7 +2901,7 @@ fn enter_takes_the_language_servers_end_once_alike_in_both_adapters(cx: &mut Tes
     let ((gc, groot), (tc, troot)) = (make("gui"), make("tui"));
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(groot.join("a.rb")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(troot.join("a.rb")));
@@ -2989,7 +2981,7 @@ fn template_assistance_routes_through_its_projections_alike_in_both_adapters(cx:
     let file = |root: &std::path::Path| root.join("app/views/page.html.erb");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3151,7 +3143,7 @@ fn real_erb_template_assistance_matches_in_both_adapters(cx: &mut TestAppContext
     let file = |root: &std::path::Path| root.join("app/views/greet.html.erb");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3289,7 +3281,7 @@ fn formatting_organize_imports_and_format_on_save_match_in_both_adapters(cx: &mu
     let ((gc, groot), (tc, troot)) = (make("gui", text), make("tui", text));
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(groot.join("main.rs")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(troot.join("main.rs")));
@@ -3369,7 +3361,7 @@ fn server_details_explain_missing_assistance_alike_and_hide_environment_values(c
         std::fs::write(&c.providers, settings.to_string()).unwrap(); c
     };
     let gui = cx.new(|cx| ReaderView::new(Session::new(make("gui")), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(make("tui"), Some(root.clone())); tui.session.dispatch(Command::Open(path.clone()));
@@ -3435,7 +3427,7 @@ fn real_jdtls_import_fix_and_format_match_in_both_adapters(cx: &mut TestAppConte
     let file = |root: &std::path::Path| root.join("src/main/java/demo/App.java");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3501,7 +3493,7 @@ fn server_command_fixes_and_completion_apply_alike_in_both_adapters(cx: &mut Tes
     let file = |root: &std::path::Path| root.join("src/main/kotlin/a/A.kt");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3577,7 +3569,7 @@ fn real_rust_analyzer_fix_and_format_match_in_both_adapters(cx: &mut TestAppCont
     let file = |root: &std::path::Path| root.join("src/main.rs");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3649,7 +3641,7 @@ fn real_gopls_organize_and_format_match_in_both_adapters(cx: &mut TestAppContext
     let file = |root: &std::path::Path| root.join("main.go");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3720,7 +3712,7 @@ fn real_typescript_fix_and_format_match_in_both_adapters(cx: &mut TestAppContext
     let file = |root: &std::path::Path| root.join("src/app.ts");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3791,7 +3783,7 @@ fn real_ruby_lsp_fix_and_format_match_in_both_adapters(cx: &mut TestAppContext) 
     let file = |root: &std::path::Path| root.join("lib/app.rb");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -3893,7 +3885,7 @@ fn real_rails_assistance_matches_in_both_adapters(cx: &mut TestAppContext) {
     let file = |root: &std::path::Path| root.join("app/controllers/posts_controller.rb");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -4080,7 +4072,7 @@ fn real_rails_view_assistance_matches_in_both_adapters(cx: &mut TestAppContext) 
     let file = |root: &std::path::Path| root.join("app/views/posts/index.html.erb");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -4230,7 +4222,7 @@ fn real_html_assistance_matches_in_both_adapters(cx: &mut TestAppContext) {
     let file = |root: &std::path::Path| root.join("index.html");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -4357,7 +4349,7 @@ fn yaml_enter_and_tab_indent_alike_in_both_adapters(cx: &mut TestAppContext) {
     let file = |root: &Path| root.join("app.yaml");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -4433,7 +4425,7 @@ fn real_yaml_schema_assistance_matches_in_both_adapters(cx: &mut TestAppContext)
     let file = |root: &Path| root.join("config/app.yaml");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -4552,7 +4544,7 @@ fn python_environment_state_and_a_missing_environment_match_in_both_adapters(cx:
     let file = |root: &Path| root.join("app.py");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -4663,7 +4655,7 @@ fn real_pyright_environment_and_ruff_match_in_both_adapters(cx: &mut TestAppCont
     let file = |root: &std::path::Path| root.join("app.py");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -4759,7 +4751,7 @@ fn gui_and_terminal_choose_and_show_project_editing_preferences_through_find_act
     let (gs, ts) = (gc.settings.clone(), tc.settings.clone());
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(root.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
     let mut tui = App::new(tc, Some(root.clone()));
@@ -4839,7 +4831,7 @@ fn gui_and_terminal_choose_and_show_the_sql_dialect_through_find_action_and_its_
     let mut core = Session::new(gc);
     core.dispatch(Command::OpenRoot(root.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -4963,7 +4955,7 @@ fn gui_and_terminal_show_the_same_git_status_and_dirty_marks_through_edit_and_sa
     let mut core = Session::new(config(&state.path().join("gui")));
     core.dispatch(Command::OpenRoot(gr.path().to_path_buf()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(gr.path().join("clean.txt")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5018,7 +5010,7 @@ fn keymap_presets_overrides_and_unsupported_delivery_match_across_adapters(cx: &
     let original = "one\ntwo\nthree\n";
     std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5107,7 +5099,7 @@ fn find_and_replace_replay_the_same_text_results_and_undo_in_both_adapters(cx: &
     let original = "Foo foo\nfood foo\n";
     std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -5203,7 +5195,7 @@ fn explorer_creation_of_a_file_and_a_folder_matches_in_both_adapters(cx: &mut Te
         std::fs::write(root.join("src/a.txt"), b"keep\n").unwrap();
     }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui-state"))), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5286,7 +5278,7 @@ fn explorer_rename_and_move_carry_the_draft_identically_in_both_adapters(cx: &mu
         std::fs::write(root.join("lib/keep.txt"), b"keep\n").unwrap();
     }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui-state"))), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5403,7 +5395,7 @@ fn explorer_delete_refuses_drafts_trashes_restores_and_deletes_permanently_alike
         std::fs::write(root.join("lib/keep.txt"), b"keep\n").unwrap();
     }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui-state"))), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5511,7 +5503,7 @@ fn gui_and_terminal_mark_the_same_changes_against_head_through_edit_save_and_und
     let mut core = Session::new(config(&state.path().join("gui")));
     core.dispatch(Command::OpenRoot(gr.path().to_path_buf()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(gr.path().join("a.txt")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5586,7 +5578,7 @@ fn structural_edits_replay_the_same_text_and_selections_in_both_adapters(cx: &mu
     let original = "é😀\r\nλ two\n三 three\r\nfour";
     std::fs::write(&path, original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -5661,7 +5653,7 @@ fn gui_and_terminal_announce_an_external_change_and_save_opens_the_dialog(cx: &m
     let path = dir.path().join("conflict.txt");
     std::fs::write(&path, "saved\r\n").unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5700,7 +5692,7 @@ fn gui_and_terminal_reconcile_the_same_external_change_through_their_dialogs(cx:
     let path = dir.path().join("conflict.txt");
     std::fs::write(&path, "saved\r\n").unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -5811,7 +5803,7 @@ fn shellcheck_problems_fixes_and_a_missing_shfmt_match_in_both_adapters(cx: &mut
     let file = |root: &Path| root.join("run.sh");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -5922,7 +5914,7 @@ fn real_shell_assistance_matches_in_both_adapters(cx: &mut TestAppContext) {
     let file = |root: &Path| root.join("deploy.sh");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -6051,7 +6043,7 @@ fn environment_files_highlight_edit_and_save_alike_in_both_adapters(cx: &mut Tes
     let file = |root: &Path| root.join(".env");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(file(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(file(&troot)));
@@ -6174,7 +6166,7 @@ fn markdown_lists_link_completion_and_a_live_preview_match_in_both_adapters(cx: 
     let notes = |root: &Path| root.join("notes.md");
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(notes(&groot)), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(700.0)));
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
@@ -6413,7 +6405,7 @@ fn haml_replay(cx: &mut TestAppContext, real: bool) {
     let ((gc, groot), (tc, troot)) = (make("gui"), make("tui"));
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(groot.join("page.html.haml")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle()); visual.update(|window, cx| focus.focus(window, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(troot.join("page.html.haml")));
@@ -6540,7 +6532,7 @@ fn sql_offline_replay(cx: &mut TestAppContext, duck: bool) {
     let ((gc, groot), (tc, troot)) = (make("gui"), make("tui"));
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core, Some(groot.join("query.sql")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
     let mut tui = App::new(tc, Some(troot.clone())); tui.session.dispatch(Command::Open(troot.join("query.sql")));
@@ -6636,7 +6628,7 @@ fn metadata_replay(cx: &mut TestAppContext, duck: bool) {
     let ((gc,groot),(tc,troot)) = (make("gui"),make("tui"));
     let mut core = Session::new(gc); core.dispatch(Command::OpenRoot(groot.clone()));
     let gui = cx.new(|cx| ReaderView::new(core,Some(groot.join("query.sql")),cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(),|_,_|gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(),cx);
     let focus = gui.read_with(&visual, |v,_|v.focus_handle()); visual.update(|w,cx|focus.focus(w,cx));
     let mut tui = App::new(tc,Some(troot.clone())); tui.session.dispatch(Command::Open(troot.join("query.sql")));
@@ -6726,7 +6718,7 @@ fn change_inspector_replay(cx:&mut TestAppContext,tracked:bool){
     let ((gc,groot),(tc,troot))=(make("gui"),make("tui"));
     let index=|root:&Path|std::fs::read(root.join(".git/index")).ok();let gi=index(&groot);let ti=index(&troot);
     let mut core=Session::new(gc);core.dispatch(Command::OpenRoot(groot.clone()));
-    let gui=cx.new(|cx|ReaderView::new(core,Some(groot.join("a.txt")),cx));let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|gui.clone())).unwrap();let mut visual=VisualTestContext::from_window(window.into(),cx);
+    let gui=cx.new(|cx|ReaderView::new(core,Some(groot.join("a.txt")),cx));let window=code_gui::testing::window(cx, &gui);let mut visual=VisualTestContext::from_window(window.into(),cx);
     let focus=gui.read_with(&visual,|v,_|v.focus_handle());visual.update(|w,cx|focus.focus(w,cx));
     let mut tui=App::new(tc,Some(troot.clone()));tui.session.dispatch(Command::OpenRetained(troot.join("a.txt")));
     let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(110,32)).unwrap();
@@ -6784,7 +6776,7 @@ fn home_end_and_document_bounds_edit_and_select_alike_in_both_adapters(cx:&mut T
     let dir=tempfile::tempdir().unwrap();let text="α😀 first\r\n  λ second\nlast";
     let gp=dir.path().join("gui.txt");let tp=dir.path().join("tui.txt");for p in [&gp,&tp]{std::fs::write(p,text).unwrap();}
     let gui=cx.new(|cx|ReaderView::new(Session::new(config(&dir.path().join("g"))),Some(gp.clone()),cx));
-    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|gui.clone())).unwrap();let mut visual=VisualTestContext::from_window(window.into(),cx);
+    let window=code_gui::testing::window(cx, &gui);let mut visual=VisualTestContext::from_window(window.into(),cx);
     let focus=gui.read_with(&visual,|v,_|v.focus_handle());visual.update(|w,cx|focus.focus(w,cx));
     let mut tui=App::new(config(&dir.path().join("t")),None);tui.session.dispatch(Command::OpenRetained(tp.clone()));
     let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(90,24)).unwrap();
@@ -6815,7 +6807,7 @@ fn home_end_and_document_bounds_edit_and_select_alike_in_both_adapters(cx:&mut T
 fn bulk_tab_closure_cancel_and_discard_match_in_both_adapters(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -6862,7 +6854,7 @@ fn panels_resize_from_stretch_keys_and_menus_in_both_adapters(cx: &mut TestAppCo
     std::fs::create_dir_all(root.join("src")).unwrap();
     for (name, text) in [("src/a.rs", "needle\nx\n"), ("b.rs", "needle\n")] { std::fs::write(root.join(name), text).unwrap(); }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx); let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
     let mut tui = App::new(config(&dir.path().join("tui")), Some(root.clone()));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 32)).unwrap();
@@ -6944,7 +6936,7 @@ fn results_panel_hide_show_stepping_and_history_match_through_keys(cx: &mut Test
     std::fs::create_dir_all(root.join("src")).unwrap();
     for (name, text) in [("src/a.rs", "needle\n"), ("src/b.rs", "x\nneedle\n"), ("c.rs", "x\n")] { std::fs::write(root.join(name), text).unwrap(); }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx); let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
     let mut tui = App::new(config(&dir.path().join("tui")), Some(root.clone()));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
@@ -7004,7 +6996,7 @@ fn scrollbars_replay_the_same_drag_page_and_mark_outcomes_in_both_adapters(cx: &
     let original: String = (0..300).map(|i| if i == 100 || i == 150 { format!("needle {i}\n") } else { format!("line {i}\n") }).collect();
     std::fs::write(&path, &original).unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));
@@ -7144,7 +7136,7 @@ fn back_returns_to_each_definition_asked_in_the_same_file_in_both_adapters(cx: &
         c
     };
     let gui = cx.new(|cx| ReaderView::new(Session::new(make("gui")), Some(main.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -7222,7 +7214,7 @@ fn a_definition_in_nested_modules_lands_below_the_sticky_headers_in_both_adapter
         c
     };
     let gui = cx.new(|cx| ReaderView::new(Session::new(make("gui")), Some(main.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -7284,7 +7276,7 @@ fn always_select_opened_file_follows_the_active_file_in_both_explorers(cx: &mut 
         std::fs::write(&path, "x\n").unwrap();
     }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -7348,7 +7340,7 @@ fn a_pasted_path_in_search_everywhere_opens_a_file_outside_the_project_in_both_a
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     std::fs::write(&outside, "one\ntwo\nthree\n").unwrap();
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -7391,7 +7383,7 @@ fn save_when_leaving_a_file_writes_it_on_a_tab_switch_in_both_adapters(cx: &mut 
     }
     let (gui_a, tui_a) = (dir.path().join("gui/a.txt"), dir.path().join("tui/a.txt"));
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui-state"))), Some(dir.path().join("gui")), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |v, _| v.focus_handle());
     visual.update(|w, cx| focus.focus(w, cx));
@@ -7457,7 +7449,7 @@ fn ctrl_u_goes_to_super_from_the_symbol_index_in_both_adapters(cx: &mut TestAppC
     let files = [("animal.rb", "class Animal\n  def speak\n  end\nend\n"), ("loud.rb", "module Loud\nend\n"), ("dog.rb", dog)];
     for (name, text) in files { std::fs::write(root.join(name), text).unwrap(); }
     let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));

@@ -25,7 +25,7 @@ impl Pair {
         let ((gc, gr), (tc, tr)) = (make("gui"), make("tui"));
         let mut session = Session::with_text_input(gc, true); session.dispatch(Command::OpenRoot(gr.clone()));
         let gui = cx.new(|cx| ReaderView::new(session, Some(gr.join(name)), cx));
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+        let window = code_gui::testing::window(cx, &gui);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let focus = gui.read_with(&visual, |v, _| v.focus_handle()); visual.update(|w, cx| focus.focus(w, cx));
         visual.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));

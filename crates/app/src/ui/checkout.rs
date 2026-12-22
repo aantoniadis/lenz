@@ -234,7 +234,7 @@ mod gui_tests {
             v.repo = Some(crate::repository_session::RepositorySession::with_picker(picker));
             v
         });
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+        let window = lenz_gpui::testing::window(cx, &viewer);
         (dir, viewer, window)
     }
     fn pump(cx: &mut TestAppContext, viewer: &Entity<Viewer>, done: impl Fn(&Viewer) -> bool) {

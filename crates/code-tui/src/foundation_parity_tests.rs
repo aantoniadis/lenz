@@ -80,13 +80,12 @@ struct Replay {
 impl Replay {
     fn new(cx: &mut TestAppContext, base: &Path, dark: bool) -> (Self, VisualTestContext) {
         let root = base.join("gui");
-        let (window, gui) = cx.update(|cx| {
+        let (window, gui) = code_gui::testing::opened(cx, |cx| {
             code_gui::open_acceptance_window_for_test(
                 cx,
                 Rc::new(move |_| config(&root, dark)),
                 None,
             )
-            .unwrap()
         });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let focus = gui.read_with(&visual, |v, _| v.focus_handle());

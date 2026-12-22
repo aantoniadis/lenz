@@ -220,7 +220,7 @@ impl Render for ProjectsWindow {
 }
 
 /// Open a window with one project tab, on `path` when given.
-pub fn open_projects_window(cx: &mut App, make_config: std::rc::Rc<dyn Fn(bool) -> Config>, path: Option<PathBuf>) -> Result<gpui::WindowHandle<ProjectsWindow>, String> {
+pub fn open_projects_window(cx: &mut App, make_config: std::rc::Rc<dyn Fn(bool) -> Config>, path: Option<PathBuf>) -> gpui::Task<gpui::Result<gpui::WindowHandle<ProjectsWindow>>> {
     let options = WindowOptions {
         app_id: Some(code_core::chrome::APP_ID.into()),
         focus: true,
@@ -229,14 +229,13 @@ pub fn open_projects_window(cx: &mut App, make_config: std::rc::Rc<dyn Fn(bool) 
     };
     let (code, _) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
     lenz_gpui::ui::prewarm(cx, &code);
-    cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
         let text_input = text_input_supported(cx.compositor_name());
         let host = cx.new(|cx| ProjectsWindow::new(make_config, text_input, path, window, cx));
         let closing = host.downgrade();
         window.on_window_should_close(cx, move |window, cx| closing.update(cx, |h, cx| h.window_should_close(window, cx)).unwrap_or(true));
         host
     })
-    .map_err(|e| e.to_string())
 }
 
 impl ReaderView {

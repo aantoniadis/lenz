@@ -45,7 +45,7 @@ fn launch(cx: &mut TestAppContext, setup: Option<&str>, file: Option<(&str, &str
         std::fs::write(dir.path().join("config/lenz-sql/connections.toml"), format!("[[connection]]\nname = \"Numbers\"\nkind = \"sqlite\"\npath = {:?}\n", db.display().to_string())).unwrap();
     }
     let base = dir.path().to_owned();
-    let window = cx.update(|cx| open_window(cx, move |dark| config(&base, dark), Default::default(), path)).unwrap();
+    let window = lenz_gpui::testing::opened(cx, |cx| open_window(cx, move |dark| config(&base, dark), Default::default(), path));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut f = Fixture { _dir: dir, window, v };
     f.v.simulate_resize(size(px(900.0), px(700.0)));

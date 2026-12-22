@@ -24,7 +24,7 @@ fn blank_lines_complete_only_on_ctrl_space_in_both_adapters(cx: &mut TestAppCont
         c
     };
     let gui = cx.new(|cx| ReaderView::new(Session::new(make("gui")), Some(path.clone()), cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let window = code_gui::testing::window(cx, &gui);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let focus = gui.read_with(&visual, |view, _| view.focus_handle());
     visual.update(|window, cx| focus.focus(window, cx));

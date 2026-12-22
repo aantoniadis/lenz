@@ -6,7 +6,7 @@
 
 // Exercise the actual vendored transport policy in the ordinary workspace test gate.
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
-#[path = "../../../vendor/gpui_linux/src/linux/x11/compose.rs"]
+#[path = "../../../vendor/gpui_platform_linux/src/linux/x11/compose.rs"]
 mod xkb_compose_test;
 
 pub mod find;
@@ -16,6 +16,8 @@ pub mod image;
 pub mod markdown;
 pub mod popup;
 pub mod scroll;
+#[cfg(feature = "test-support")]
+pub mod testing;
 pub mod tree;
 pub mod ui;
 
