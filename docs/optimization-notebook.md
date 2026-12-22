@@ -32,6 +32,28 @@ font. Release builds against 0.0.33 on one Linux machine, private X display, sof
   measured again.
 - Not measured: GPU rendering and macOS.
 
+## The terminal apps' new frame — 2026-12-22
+
+The three terminal apps got one top bar, headings without boxes, one status bar and one look for dialogs. Release builds against the commit
+before the change, on one Linux machine in an owned PTY, times to the PTY's bytes; medians.
+
+| Workload | Before | Now |
+| --- | ---: | ---: |
+| Lenz Diff, a repository, launch to first comparison text (4 launches) | 8.5 ms | 9.2 ms |
+| the same, memory | 12.8 MiB | 13.0 MiB |
+| Lenz Diff, two texts of 100,000 lines all different, peak | 398.7 MiB | 397.3 MiB |
+| Lenz Code, launch to first text (3 and 5 launches) | 13.1 ms | 14.2 ms |
+| Lenz Code, key to first byte | 0.61 ms | 0.65 ms |
+| Lenz Code, peak | 65.3 MiB | 62.3 MiB |
+| Lenz SQL, launch to first text (5 launches) | 6.2 ms | 6.8 ms |
+| Lenz SQL, key to first byte, editor and grid | 0.76, 0.72 ms | 0.92, 0.78 ms |
+| Lenz SQL, memory after a run | 42.9 MiB | 43.7 MiB |
+
+- The differences are at most about a millisecond and a mebibyte, and the ranges of the runs overlap for every time.
+- **Memory a few seconds after the 100,000-line comparison** was about 52 MiB in two of the old build's four runs and about 400 MiB in the
+  other two, and 51–55 MiB in the new build's four. Four runs are too few to call that an improvement; the peaks agree.
+- Not measured: a long stress of Lenz SQL's new frame, a terminal's own painting, macOS and Windows.
+
 ## Now and After, the map and the way between them — 2026-12-20
 
 Lenz Code at `08abf8b8` against `b5792d12`, the commit before a canvas had states, maps and a key to its signs. Release test builds on one

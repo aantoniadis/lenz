@@ -4,7 +4,7 @@
 Builds a disposable demo repository, opens GUI windows and the TUI inside Alacritty on a
 private Xvfb, and writes PNGs to docs/images/. Never touches the user's desktop or repositories.
 """
-import argparse, os, shutil, subprocess, tempfile, time
+import argparse, json, os, shutil, sqlite3, subprocess, tempfile, time
 from pathlib import Path
 from perf_support import read_display_number
 from PIL import Image
@@ -16,6 +16,9 @@ cli = argparse.ArgumentParser(description=__doc__)
 cli.add_argument('--gui', type=Path, default=ROOT/'target/release/lenz')
 cli.add_argument('--tui', type=Path, default=ROOT/'target/release/lenz-tui')
 cli.add_argument('--code', type=Path, help='Also capture Lenz Code with this executable')
+cli.add_argument('--code-tui', type=Path, help='Also capture the terminal Lenz Code with this executable')
+cli.add_argument('--sql', type=Path, help='Also capture Lenz SQL with this executable')
+cli.add_argument('--sql-tui', type=Path, help='Also capture the terminal Lenz SQL with this executable')
 cli.add_argument('--output', type=Path, default=ROOT/'docs/images')
 cli.add_argument('--xvfb', default=shutil.which('Xvfb'))
 cli.add_argument('--theme', default='catppuccin')
@@ -144,6 +147,21 @@ Settings live in `ledger.toml`:
 - `workers`: number of worker threads
 '''
 
+QUERIES = '''-- Revenue by country, best first
+select c.country, count(*) as orders, round(sum(o.total), 2) as revenue
+from orders o
+join customers c on c.id = o.customer_id
+where o.status <> 'refunded'
+group by c.country
+order by revenue desc;
+
+select id, customer_id, placed_at, status, total
+from orders
+where total > 100
+order by placed_at desc
+limit 200;
+'''
+
 
 def git(repo, *args, date=None):
     env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
@@ -207,6 +225,27 @@ def merge_inputs(folder):
     return [str(folder/n) for n in ('base.rs', 'ours.rs', 'theirs.rs', 'config.rs')]
 
 
+def sql_console(scratch):
+    """A SQLite shop, its connection and its console, under the display's own config and data folders."""
+    db = sqlite3.connect(scratch/'shop.db')
+    db.executescript('''
+        create table customers(id integer primary key, name text not null, country text);
+        create table orders(id integer primary key, customer_id integer references customers(id), placed_at datetime, status text, total real);
+        create view revenue_by_country as select country, sum(total) revenue from orders join customers c on c.id=customer_id group by 1;''')
+    people = [('Ada Park', 'Greece'), ('Lin Ortega', 'Spain'), ('Sam Rivera', 'Germany'), ('Mei Tanaka', 'Japan'), ('Eva Lindqvist', 'Sweden')]
+    db.executemany('insert into customers values(?,?,?)', [(i + 1, *people[i % 5]) for i in range(240)])
+    db.executemany('insert into orders values(?,?,?,?,?)', [(i + 1, i * 7 % 240 + 1, f'2026-{i % 9 + 1:02}-{i % 27 + 1:02} 10:{i % 60:02}:00',
+        ('paid', 'shipped', 'refunded', 'pending', 'paid')[i * 3 % 5], round(12.5 + i * 37 % 900 / 3, 2)) for i in range(900)])
+    db.commit()
+    db.close()
+    config, console = scratch/'config/lenz-sql', scratch/'data/lenz-sql/consoles/shop/console.sql'
+    config.mkdir(parents=True)
+    console.parent.mkdir(parents=True)
+    (config/'connections.toml').write_text(f'[[connection]]\nid = "shop"\nname = "Shop"\nkind = "sqlite"\npath = "{scratch}/shop.db"\n')
+    console.write_text(QUERIES)
+    return console
+
+
 class Display:
     def __init__(self, scratch):
         r, w = os.pipe()
@@ -220,7 +259,7 @@ class Display:
         self.name = ':' + number
         self.d = display.Display(self.name)
         self.env = dict(os.environ, DISPLAY=self.name, XDG_RUNTIME_DIR=str(scratch), XDG_CONFIG_HOME=str(scratch/'config'),
-                        XDG_CACHE_HOME=str(scratch/'cache'), XDG_STATE_HOME=str(scratch/'state'), GIT_CONFIG_GLOBAL='/dev/null',
+                        XDG_CACHE_HOME=str(scratch/'cache'), XDG_DATA_HOME=str(scratch/'data'), XDG_STATE_HOME=str(scratch/'state'), GIT_CONFIG_GLOBAL='/dev/null',
                         GIT_CONFIG_NOSYSTEM='1', LENZ_THEME=opt.theme, LENZ_ICONS='nerd', COLORTERM='truecolor', LENZ_TIMINGS='1')
         self.env.pop('WAYLAND_DISPLAY', None)
 
@@ -309,6 +348,9 @@ def main():
         scratch = Path(scratch)
         repo = scratch/'ledger'
         demo_repository(repo)
+        # Answered already, so Lenz Code neither asks whether to trust the demo nor runs rust-analyzer in it.
+        (scratch/'config/lenz-code').mkdir(parents=True)
+        (scratch/'config/lenz-code/providers.json').write_text(json.dumps({'providers': {}, 'trusted': [], 'declined': [str(repo.resolve())]}))
         merge = merge_inputs(scratch/'merge')
         (scratch/'docs').mkdir()
         (scratch/'docs/old/').mkdir()
@@ -321,8 +363,8 @@ def main():
         markdown = ['--no-index', 'old/README.md', 'new/README.md']
         screen = Display(scratch)
 
-        def gui(name, args, cwd, actions=()):
-            proc, win, log = screen.launch([str(opt.gui.resolve()), *args], cwd, lambda text: 'first paint' in text)
+        def gui(name, args, cwd, actions=(), binary=None):
+            proc, win, log = screen.launch([str((binary or opt.gui).resolve()), *args], cwd, lambda text: bool(binary) or 'first paint' in text)
             try:
                 win.configure(width=GUI_SIZE[0], height=GUI_SIZE[1])
                 screen.d.sync()
@@ -335,16 +377,16 @@ def main():
             finally:
                 stop(proc, log)
 
-        def tui(name, args, cwd, keys=()):
+        def tui(name, args, cwd, keys=(), binary=None):
             cols, lines = TUI_GRID
             command = ['alacritty', '--config-file', '/dev/null', '-o', f'font.normal.family="{opt.font}"', '-o', 'font.size=11',
                        '-o', f'window.dimensions.columns={cols}', '-o', f'window.dimensions.lines={lines}',
-                       '-e', str(opt.tui.resolve()), *args]
+                       '-e', str((binary or opt.tui).resolve()), *args]
             proc, win, log = screen.launch(command, cwd, lambda text: True)
             try:
                 time.sleep(2.5)
                 for key in keys:
-                    screen.key(win, *key)
+                    key(win) if callable(key) else screen.key(win, *key)
                 time.sleep(.8)
                 screen.image(win).save(out/f'{name}.png', optimize=True)
                 print(out/f'{name}.png')
@@ -367,7 +409,7 @@ def main():
                     screen.key(win, 'period' if c == '.' else c)
                 screen.key(win, 'Return')
                 time.sleep(2)
-                screen.click(win, 266, 38)  # Reveal the opened file in the explorer (its button, right of the explorer title).
+                screen.click(win, 256, 56)  # Reveal the opened file in the explorer (its button, right of the explorer title).
                 for key in keys:
                     screen.key(win, *key)
                 screen.click_away(win)
@@ -393,6 +435,19 @@ def main():
                 'code-markdown': lambda: code('code-markdown', scratch/'docs/new', 'README.md',
                                                   [('v', 'Control_L', 'Shift_L')]),
             })
+        if opt.code_tui:
+            shots['code-tui'] = lambda: tui('code-tui', [str(repo)], repo, [('p', 'Control_L'),
+                *[('period' if c == '.' else c,) for c in 'config.rs'], ('Return',),
+                lambda win: time.sleep(1), lambda win: screen.click(win, 264, 30)], opt.code_tui)  # As in the window: reveal the file.
+        # The second statement run, its rows holding the keys.
+        def run(*key):
+            return [('End', 'Control_L'), ('Up',), key, ('F6',), ('Down',)]
+        if opt.sql or opt.sql_tui:
+            console = sql_console(scratch)
+        if opt.sql:
+            shots['sql-editor'] = lambda: gui('sql-editor', [str(console)], scratch, [lambda win, k=k: screen.key(win, *k) for k in run('Return', 'Control_L')] + [screen.click_away], opt.sql)
+        if opt.sql_tui:
+            shots['sql-tui'] = lambda: tui('sql-tui', [str(console)], scratch, run('F9'), opt.sql_tui)
         try:
             for name, take in shots.items():
                 if not opt.only or name in opt.only:
@@ -401,6 +456,8 @@ def main():
             screen.close()
         assert (scratch/'merge/config.rs').read_text() == CONFIG_OLD, 'merge result must stay unsaved'
         assert (repo/'src/config.rs').read_text() == CONFIG_NEW, 'Reader must preserve source bytes'
+        if opt.sql or opt.sql_tui:
+            assert console.read_text() == QUERIES, 'Lenz SQL must preserve the console'
         assert (scratch/'docs/new/README.md').read_bytes() == (fixtures/'reading-view-new.md').read_bytes()
 
 
