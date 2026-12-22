@@ -204,6 +204,7 @@ pub fn run() -> ExitCode {
     let start_rendered = request.markdown == crate::markdown::PresentationMode::Rendered && merging.is_none() && picking.is_none();
     gpui_platform::application().run(move |cx: &mut App| {
         let (font, font_notice) = ui::pick_mono(cx);
+        lenz_gpui::ui::prewarm(cx, &font);
         if let Some(notice) = font_notice { crate::settings::stash_notices(vec![notice]); }
         let options = WindowOptions {
             app_id:Some("lenz".into()),
@@ -322,6 +323,7 @@ fn choose_repository(args: &[String]) -> Option<ExitCode> {
     let new = request.launch == cli::Launch::Choose;
     gpui_platform::application().run(move |cx: &mut App| {
         let (font, _) = ui::pick_mono(cx);
+        lenz_gpui::ui::prewarm(cx, &font);
         let options = WindowOptions {
             app_id: Some("lenz".into()),
             focus: true,

@@ -170,14 +170,7 @@ impl Form {
 
     /// The line under the title.
     pub fn note(&self) -> &'static str {
-        match (self.kind.file(), self.editing.is_some()) {
-            (true, _) => "Lenz SQL opens databases read-only until Allow Writes. A relative path starts in connections.toml's folder; the folder id \
-                names the consoles folder (the name when left empty).",
-            (false, false) => "Lenz SQL opens databases read-only until Allow Writes. The password goes to the OS keyring or secrets.toml, never to \
-                connections.toml; the folder id names the consoles folder (the name when left empty).",
-            (false, true) => "Lenz SQL opens databases read-only until Allow Writes. Leave Password empty to keep the one stored; the password goes \
-                to the OS keyring or secrets.toml, never to connections.toml.",
-        }
+        "Lenz SQL opens databases read-only until Allow Writes."
     }
 
     /// A field's values to choose from, when it has a fixed set: Left, Right and Space step through them.
@@ -219,6 +212,10 @@ impl Form {
     /// A line under the field about the value chosen.
     pub fn hint(&self, field: Field) -> Option<&'static str> {
         match (field, self.value(field)) {
+            (Field::Path, "") => Some("A relative path starts in connections.toml's folder"),
+            (Field::Id, "") => Some("Names the consoles folder; empty: the connection's name"),
+            (Field::Password, "") if self.editing.is_some() && self.field_ready(field).is_ok() => Some("Empty keeps the one stored"),
+            (Field::Secret, "keyring") => Some("The OS keyring; never written to connections.toml"),
             (Field::Secret, "plaintext") => Some(crate::secrets::PLAINTEXT),
             (Field::Tls, "require") => Some("Encrypts without checking the server's certificate"),
             (Field::Tls, "disable") => Some("Sends everything, the password too, unencrypted"),

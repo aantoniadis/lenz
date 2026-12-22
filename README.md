@@ -322,6 +322,7 @@ An optional `~/.config/lenz/settings.toml` (or `$XDG_CONFIG_HOME/lenz/settings.t
 [gui]
 font_family = "JetBrains Mono"   # default: first installed of a built-in monospace list
 font_size = 13                   # 8–32
+ui_font_size = 13                # menus, lists and bars, 8–32; default: font_size
 
 [view]                           # starting options of each new comparison
 whitespace = "default"           # default | trim | ignore | ignore-chunks

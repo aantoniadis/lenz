@@ -101,9 +101,9 @@ inside Lenz Code's whole view:
   `'text'`, `NULL`) and offered again next time; the statement runs with them in its text, as its tab and history
   show it. Statements that may write on a **Production** connection allowing writes ask before they run. **Run File** (Ctrl+Shift+Enter, Shift+F9) runs
   every statement top to bottom and stops at the first error; **Stop** (Ctrl+F2) ends the running statement and
-  skips the rest, or ends a Fetch More (the pages before it stay). Lenz Code's status bar shows the connection, or
-  the statement and time while one runs, and the running statement is marked in the editor until it ends or the
-  file is edited.
+  skips the rest, or ends a Fetch More (the pages before it stay). The status bar shows the statement and time while
+  one runs; the connection and its access are in the GUI's top bar and the terminal's status bar. The running statement
+  is marked in the editor until it ends or the file is edited.
 - The run gutter, in Lenz Code's test-run column of each open `.sql` file, puts a control on each statement's first
   line: ▶ until it ran, then its last run's outcome as the results tabs show it (● running, ✓ done, ✗ failed, ○
   stopped or skipped; pointing at it in the GUI says which). Clicking ▶ runs that statement alone without moving the
@@ -113,14 +113,16 @@ inside Lenz Code's whole view:
   one marked (the GUI lights it in the window's background with an accent bar; each tab names its outcome and its
   table for a table's rows, else its statement cut short, the statement in full under the pointer; a failed one in
   the error colour). **Close Result** drops a tab, closing its cursor: its × (on the shown tab, and in the GUI on
-  another under the pointer). With no connection yet, the empty pane offers an **Add Connection…** button. And a
-  toolbar (GUI: raised buttons with icons from the embedded Lenz Icons font,
-  so no Nerd Font is needed, words dropped in a narrow pane, each naming its command, key or reason under the pointer;
-  terminal: the heading's marks and words): Run, Run File, Stop, Table | Chart, Filter, Export, Apply (while the
-  result's connection is read-only, **Allow Writes…** in its place), Preview and Discard while edits wait, then
-  Maximize, the Panel and the command menu. **Maximize / Restore Results** (F7, or the toolbar's button) gives the
+  another under the pointer). With no connection yet, the GUI opens on a start screen that lists
+  the kinds of database to connect and offers to open a file; the terminal's empty pane offers an **Add Connection…** button.
+  And its controls: Table | Chart, Filter, Export and Maximize, then Apply (while the result's connection is read-only,
+  **Allow Writes…** in its place), Preview and Discard while edits wait. The GUI draws them as icons from the embedded
+  Lenz Icons font, so no Nerd Font is needed, with words where the pane has room, each naming its command, key or reason
+  under the pointer; Run, Run File and Stop are at the end of the console's tabs, the filter being typed, Fetch More and the
+  waiting edits' buttons have a row under the grid, the Panel's switch starts the status bar and the commands' field is in
+  the top bar. The terminal keeps them all in the heading, as marks and words. **Maximize / Restore Results** (F7, or its button) gives the
   pane all the room Lenz Code's view leaves it and back; a drag, a step or a reset ends it. Each result is a table (names with
-  dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
+  dimmed types, row numbers; lines between columns in the terminal, under rows in the GUI; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
   view-only sort and filter; NULL dimmed and distinct from empty text; a header marks a primary-key column (a key in the
   GUI, `PK` in the terminal), a reference (a link, `FK`; its table under the pointer in the GUI), a column filter (a
   funnel, `▿`) and a computed column (its name in italics); a value viewer (`v`, Enter on a result that
@@ -307,6 +309,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   from there selects), a click on another row focuses it, a click on the focused Kind or choice row takes its next
   value, and a click on Test, Save or Cancel presses it. A terminal box too narrow for the 15-column labels narrows
   them, then leaves them out, so the focused field keeps at least its value's cells.
+- Lenz SQL's connection form is the same form in both: the GUI shows a field's fixed choices side by side, folds the consoles
+  folder until it is chosen, and has **Browse…** beside a file field, which opens the desktop's file dialog; the terminal
+  steps choices with Left and Right and takes a path by typing or pasting.
 - Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
   CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
   settings, recent folders and drafts for Lenz SQL are kept under Lenz SQL's own folders.

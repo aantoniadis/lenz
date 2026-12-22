@@ -43,7 +43,7 @@ impl Viewer {
     /// The log's height, header included (0 in Focus Mode or when hidden).
     pub(super) fn log_h(&self) -> f32 {
         match self.repo.as_ref().map(|r| &r.picker) {
-            Some(p) if p.shown && p.log_shown => crate::pane_layout::clamp_size((self.panes.viewport[1]-toolbar_h()).max(0.0),self.panes.log,2.0*line_h(),hdr_h()+4.0*line_h()),
+            Some(p) if p.shown && p.log_shown => crate::pane_layout::clamp_size((self.panes.viewport[1]-toolbar_h()).max(0.0),self.panes.log,hdr_h()+list_h(),hdr_h()+4.0*line_h()),
             _ => 0.0,
         }
     }
@@ -272,12 +272,12 @@ impl Viewer {
             ),
         ];
         items.extend(p.sources.branches.iter().take(20).map(|b| {
-            (format!("⎇ {}", b.name), MenuAction::Walk(Branches::One(format!("refs/heads/{}", b.name))),
+            (b.name.clone(), MenuAction::Walk(Branches::One(format!("refs/heads/{}", b.name))),
             )
         }));
         self.show_menu(Menu {
             x,
-            y: toolbar_h() + line_h(),
+            y: toolbar_h() + hdr_h(),
             items,
             hover: None,
         });
@@ -295,7 +295,7 @@ impl Viewer {
         };
         let mut items = Vec::new();
         if x < pw {
-            let row = ((y - toolbar_h()) / line_h() - 1.0 + p.sources.scroll).floor();
+            let row = ((y - toolbar_h() - hdr_h()) / list_h() + p.sources.scroll).floor();
             let rows = p.sources.rows(&self.palette, &p.branches);
             // the core lists each row's entries (branches, tags, worktrees, the open PR)
             if row >= 0.0 && (row as usize) < rows.len() && let Some(r) = self.repo.as_ref() {
@@ -304,8 +304,8 @@ impl Viewer {
                     (why.map_or_else(|| label.to_string(), |why| format!("{label} ({why})")), MenuAction::Source(entry))
                 }));
             }
-        } else if y >= toolbar_h() + line_h() && y < toolbar_h() + lh {
-            let row = ((y - toolbar_h()) / line_h() - 1.0 + p.scroll).floor();
+        } else if y >= toolbar_h() + hdr_h() && y < toolbar_h() + lh {
+            let row = ((y - toolbar_h() - hdr_h()) / list_h() + p.scroll).floor();
             if row < 1.0 || row as u32 >= p.rows() {
                 return true;
             }
@@ -523,7 +523,7 @@ impl Viewer {
         let Some(p) = self.repo.as_mut().map(|r| &mut r.picker) else { return false;
         };
         if x < pw {
-            let row = ((y - toolbar_h()) / line_h() - 1.0 + p.sources.scroll).floor();
+            let row = ((y - toolbar_h() - hdr_h()) / list_h() + p.sources.scroll).floor();
             let listed = p.sources.rows(&self.palette, &p.branches).len();
             let command = if row >= 0.0 && (row as usize) < listed { crate::repository_session::RepositoryCommand::SourceSelect(row as usize) } else { crate::repository_session::RepositoryCommand::Focus(Pane::Sidebar) };
             self.repository_command(command, cx);
@@ -536,15 +536,8 @@ impl Viewer {
         }
         r.execute(crate::repository_session::RepositoryCommand::Focus(Pane::Log));
         let p = &r.picker;
-        if y < toolbar_h() + line_h() {
-            // the header's "vs parent" switch
-            if p.merge_parents() > 1 {
-                let next = p.merge_parent + 1;
-                self.repository_command(crate::repository_session::RepositoryCommand::Parent(next), cx);
-            }
-            return true;
-        }
-        let row = ((y - toolbar_h()) / line_h() - 1.0 + p.scroll).floor();
+        if y < toolbar_h() + hdr_h() { return true; }
+        let row = ((y - toolbar_h() - hdr_h()) / list_h() + p.scroll).floor();
         if row < 0.0 || row as u32 >= p.rows() {
             return true;
         }
@@ -591,6 +584,37 @@ impl Viewer {
         let frame = self.log_frame();
         self.held_log = frame.clone();
         frame
+    }
+
+    /// The History header: what the log lists, and how much of it.
+    pub(super) fn log_title(&self, p: &Picker) -> (String, String) {
+        let commits = |n: u32| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+        if p.pane_search.active() {
+            let mut status = p.pane_search.status();
+            if p.pane_search.searching(p.rows() as usize) || p.loading {
+                status = status.replace("No matches", "0 matches so far") + " · searching…";
+            }
+            return ("History".into(), status);
+        }
+        let (name, mut about) = if p.filter_editing || !p.filter.is_empty() {
+            let shown = p.matches.as_ref().map_or(p.log.len() as usize, Vec::len);
+            ("History".into(), format!("{shown} of {} match “{}”  ·  Esc clears", commits(p.log.len()), p.filter))
+        } else if let Some(pr) = self.pr_status().filter(|_| p.compare.is_none() && p.file_paths.is_none()) {
+            ("Pull request".into(), pr)
+        } else if let Some(c) = &p.compare {
+            let how = if c.since { "Ctrl/Cmd+T compares the tips" } else { "Ctrl/Cmd+T counts from the split" };
+            (c.title(), format!("{}  ·  {how}  ·  Esc leaves", commits(p.rows() - 1)))
+        } else if let Some(path) = p.history_path_label() {
+            (format!("History of {path}"), commits(p.rows() - 1) + if p.file_paths.is_some() { "  ·  Esc leaves" } else { "" })
+        } else {
+            ("History".into(), match (&p.error, p.loading) {
+                (Some(e), _) => e.clone(),
+                (None, true) => format!("{}, loading…", commits(p.log.len())),
+                (None, false) => p.more_label().map_or_else(|| commits(p.log.len()), |more| more.to_string()),
+            })
+        };
+        if p.graph_notice { about += "  ·  slow without a commit-graph file: Ctrl/Cmd+G writes one"; }
+        (name, about)
     }
 
     /// What the log looks like now, for painting.
@@ -647,51 +671,7 @@ impl Viewer {
         } else {
             p.log.edges(first.saturating_sub(1)..end.saturating_sub(1)).into_iter().map(|e| (e, 1.0)).collect()
         };
-        let mut status = match (&p.error, p.loading) {
-            (Some(e), _) => e.clone(),
-            (None, true) => format!("History — {} commits, loading…", p.log.len()),
-            (None, false) => match p.more_label() {
-                Some(more) => format!("History — {more}"),
-                None => format!("History — {} commits", p.log.len()),
-            },
-        };
-        if let Some(path) = p.history_path_label() {
-            status = format!("History of {path} — {} commits{}", p.rows() - 1, if p.file_paths.is_some() { "   (Esc to leave)" } else { "" });
-        }
-        if let Some(c) = &p.compare {
-            let how = if c.since { "Ctrl/Cmd+T: tip ⟷ tip" } else { "Ctrl/Cmd+T: since the split" };
-            status = format!("{}   ({how}, Esc to leave)   ·   {} commits", c.title(), p.rows() - 1);
-        }
-        if let Some(pr) = self.pr_status().filter(|_| p.compare.is_none() && p.file_paths.is_none()) {
-            status = pr;
-        }
-        if p.filter_editing || !p.filter.is_empty() {
-            let shown = p.matches.as_ref().map_or(p.log.len() as usize, Vec::len);
-            let cursor = if p.filter_editing { "▏" } else { "" };
-            status = format!("Filter: {}{cursor}   {shown} of {} commits   (author: path: after: before:, Enter searches messages, Esc clears)", p.filter, p.log.len());
-        }
-        if p.graph_notice {
-            status += "   ·   slow without a commit-graph file — Ctrl/Cmd+G: Speed up history (git commit-graph write)";
-        }
-        let walking = match &p.branches {
-            Branches::All => "all".to_string(),
-            Branches::Current => "current".to_string(),
-            Branches::One(r) => r.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/").to_string(),
-        };
-        if let Some(t) = self.repo.as_ref().and_then(|r| r.selection_title()) { status += &format!("   ·   {}", t.text); }
-        status += &format!("   ·   branches: {walking} (Ctrl/Cmd+B)");
-        if p.merge_parents() > 1 {
-            status += &format!("   ·   merge: vs parent {} of {} (Ctrl/Cmd+M or click to switch)", p.merge_parent + 1, p.merge_parents());
-        }
-        if p.pane_search.active() {
-            status=p.pane_search.status();
-            if p.pane_search.searching(p.rows() as usize) || p.loading {
-                status=status.replace("No matches","0 matches so far");
-                status.push_str(" · searching…");
-            }
-        }
-        let focused = p.focus == Pane::Log;
-        Some(LogFrame { filter_input:p.filter_editing.then(||self.projected_field(u64::MAX,&p.filter,self.field_inputs.cursor(u64::MAX,0).unwrap_or_default(),(self.panes.viewport[0]/self.char_w.max(1.0)) as usize)),height:self.log_h(), rows, edges, status, focused, scroll: p.scroll, char_w: self.char_w, query:p.pane_search.query().to_owned(),
+        Some(LogFrame { filter_input:p.filter_editing.then(||self.projected_field(u64::MAX,&p.filter,self.field_inputs.cursor(u64::MAX,0).unwrap_or_default(),(self.panes.viewport[0]/ui_char_w(self.char_w).max(1.0)) as usize)),height:self.log_h(), rows, edges, scroll: p.scroll, char_w: self.char_w, query:p.pane_search.query().to_owned(),
         })
     }
 }
@@ -719,8 +699,6 @@ pub(super) struct LogFrame {
     pub(super) rows: Vec<LogRow>,
     /// Edges, and the offset (in rows) from a log row to its display position.
     edges: Vec<(history::Edge, f32)>,
-    pub(super) status: String,
-    focused: bool,
     scroll: f32,
     char_w: f32,
 }
@@ -740,38 +718,38 @@ fn narrow_log_reserves_room_for_the_subject() {
 
 /// Paint the log at `(x0, y0)`, `w` wide: header, graph, ref labels, subject, author, date.
 #[allow(clippy::too_many_arguments)] // Palette plus adapter layout inputs.
-pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut App, font: &Font, x0: f32, y0: f32, w: f32, frame: &LogFrame,
+pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut App, font: &Font, ui: &Ui, x0: f32, y0: f32, w: f32, frame: &LogFrame,
 ) {
-    let char_w = frame.char_w;
+    let (k, row_h) = (ui_scale(1.0), list_h());
+    let m = lenz_gpui::Metrics { font: &ui.font, font_size: ui_size(), line_h: row_h, num_w: 0.0 };
     let h = frame.height;
     let p = palette;
     fill(window, x0, y0, w, h, p.bg);
-    fill(window, x0, y0, w, line_h(), p.header_bg);
+    header_strip(window, p, x0, y0, w);
+    // the header's text and buttons are elements over this, but for the filter while it is typed
     if let Some(field)=&frame.filter_input {
-        text(window,cx,font,x0+8.0,y0,"Filter: ",p.dim);
-        lenz_gpui::field::paint(lenz_gpui::field::View{text:&field.text,cursor:field.cursor,bounds:Bounds{origin:point(px(x0+8.0+8.0*frame.char_w),px(y0)),size:size(px((w-16.0-8.0*frame.char_w).max(0.0)),px(line_h()))},char_w:frame.char_w,active:frame.focused},window,cx,metrics(font),p);
-    }else{
-    text(window, cx, font, x0 + 8.0, y0, &frame.status, if frame.focused { p.fg } else { p.dim },
-    );
+        let y = y0 + (hdr_h() - ui_line_h()) / 2.0;
+        let cell = ui_char_w(frame.char_w);
+        ui.text(window, cx, x0 + 12.0 * k, y, ui_line_h(), "Filter", ui_size(), false, p.ink(p.header_bg).secondary);
+        lenz_gpui::field::paint(lenz_gpui::field::View{text:&field.text,cursor:field.cursor,bounds:Bounds{origin:point(px(x0+8.0+8.0*cell),px(y)),size:size(px((w-16.0-8.0*cell).max(0.0)),px(ui_line_h()))},char_w:cell,active:true},window,cx,ui_metrics(font),palette);
     }
-    let body = Bounds { origin: point(px(x0), px(y0 + line_h())), size: size(px(w), px(h - line_h())),
-    };
-    let top = y0 + line_h();
+    let body = Bounds { origin: point(px(x0), px(y0 + hdr_h())), size: size(px(w), px((h - hdr_h()).max(0.0))) };
+    let top = y0 + hdr_h();
     let first = frame.scroll.floor();
-    let row_y = |display: f32| top + (display - frame.scroll) * line_h();
+    let row_y = |display: f32| top + (display - frame.scroll) * row_h;
     let lanes = frame.rows.iter().filter_map(|r| r.col).max().unwrap_or(0).max(frame.edges.iter().map(|(e, _)| e.lane).max().unwrap_or(0));
     let graph_w = ((lanes + 1) as f32 * LANE_W + 12.0).min(w / 3.0);
     window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
         for (k, row) in frame.rows.iter().enumerate() {
             let y = row_y(first + k as f32);
             if row.selected {
-                fill(window, x0, y, w, line_h(), p.selected_bg);
+                fill(window, x0, y, w, row_h, p.selected_bg);
             }
         }
         // graph
         let lx = |lane: u32| x0 + 10.0 + lane as f32 * LANE_W;
-        let mid = |log_row: u32, off: f32| row_y(log_row as f32 + off) + line_h() / 2.0;
-        window.with_content_mask(Some(ContentMask { bounds: Bounds { origin: point(px(x0), px(top)), size: size(px(graph_w), px(h - line_h())),
+        let mid = |log_row: u32, off: f32| row_y(log_row as f32 + off) + row_h / 2.0;
+        window.with_content_mask(Some(ContentMask { bounds: Bounds { origin: point(px(x0), px(top)), size: size(px(graph_w), px((h - hdr_h()).max(0.0))),
                 },
             }), |window| {
             for (e, off) in &frame.edges {
@@ -782,10 +760,10 @@ pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut 
                 if e.stub {
                     // long edges: a short arrow at each end
                     path.move_to(point(px(cx0), px(cy)));
-                    path.line_to(point(px(lx(e.lane)), px(cy + line_h() * 0.8)));
+                    path.line_to(point(px(lx(e.lane)), px(cy + row_h * 0.8)));
                     if let Some(pr) = e.parent {
                         let py = mid(pr, *off);
-                        path.move_to(point(px(lx(e.lane)), px(py - line_h() * 0.8)));
+                        path.move_to(point(px(lx(e.lane)), px(py - row_h * 0.8)));
                         path.line_to(point(px(lx(e.parent_col)), px(py)));
                     }
                 } else {
@@ -796,12 +774,12 @@ pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut 
                             }
                             Some(pr) => {
                             let py = mid(pr, *off);
-                            path.line_to(point(px(lx(e.lane)), px(cy + line_h())));
-                            path.line_to(point(px(lx(e.lane)), px(py - line_h())));
+                            path.line_to(point(px(lx(e.lane)), px(cy + row_h)));
+                            path.line_to(point(px(lx(e.lane)), px(py - row_h)));
                             path.line_to(point(px(lx(e.parent_col)), px(py)));
                         }
                         None => {
-                            path.line_to(point(px(lx(e.lane)), px(cy + line_h())));
+                            path.line_to(point(px(lx(e.lane)), px(cy + row_h)));
                             path.line_to(point(px(lx(e.lane)), px(top + h)));
                         }
                     }
@@ -812,7 +790,7 @@ pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut 
             }
             for (k, row) in frame.rows.iter().enumerate() {
                 if let Some(col) = row.col {
-                    let (cx0, cy) = (lx(col), row_y(first + k as f32) + line_h() / 2.0);
+                    let (cx0, cy) = (lx(col), row_y(first + k as f32) + row_h / 2.0);
                     window.paint_quad(quad(
                         Bounds { origin: point(px(cx0 - 4.5), px(cy - 4.5)), size: size(px(9.0), px(9.0)),
                             },
@@ -827,8 +805,8 @@ pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut 
         },
         );
         // labels, subject, author, date
-        for (k, row) in frame.rows.iter().enumerate() {
-            let y = row_y(first + k as f32);
+        for (n, row) in frame.rows.iter().enumerate() {
+            let y = row_y(first + n as f32);
             let mut tx = x0 + graph_w;
             if row.col.is_none() {
                 tx = x0 + 10.0;
@@ -836,26 +814,30 @@ pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut 
             if row.lane_free {
                 tx = x0 + 10.0;
             }
-            let (author_x,sha_x,date_x)=log_metadata_columns(w);
+            let (author_x,sha_x,date_x)=log_metadata_columns(w/k);
+            let [author_x,sha_x,date_x]=[author_x,sha_x,date_x].map(|x|x.map(|x|x*k));
             let subject_end=x0+author_x.or(sha_x).or(date_x).unwrap_or(w);
+            let ground = if row.selected { p.selected_bg } else { p.bg };
+            let ink = p.ink(ground);
             for (name, color) in &row.labels {
-                let lw = name.chars().count() as f32 * char_w + 10.0;
-                if tx+lw+4.0>subject_end-120.0 {break;}
-                fill(window, tx, y + 3.0, lw, line_h() - 6.0, p.header_bg);
-                text(window, cx, font, tx + 5.0, y, name, *color);
-                tx += lw + 4.0;
+                let lw = ui.width(name, 12.0 * k, false) + 14.0 * k;
+                if tx+lw+6.0*k>subject_end-120.0 {break;}
+                lenz_gpui::ui::round(window, tx, y + 3.0 * k, lw, row_h - 6.0 * k, 4.0, p.header_bg);
+                ui.text(window, cx, tx + 7.0 * k, y, row_h, name, 12.0 * k, false, p.readable_on(*color, p.header_bg));
+                tx += lw + 6.0 * k;
             }
+            // the message leads; who, what and when step back
             window.with_content_mask(Some(clip(body, tx, (subject_end - tx - 8.0).max(0.0))), |window| {
                 let found:Vec<_>=crate::pane_search::ranges(&row.subject,&frame.query).into_iter().map(|r|(r,p.found_bg)).collect();
-                colored_text(p,window,cx,font,tx,y,&row.subject,&[(0..row.subject.len(),if row.col.is_none() && !row.lane_free {p.status[2]} else {p.fg})],&found);
+                lenz_gpui::colored_text(window,cx,m,ink.strong,tx,y,&row.subject,&[],&found);
                 },
             );
-            if let Some(author_x)=author_x.map(|x|x0+x) {window.with_content_mask(Some(clip(body, author_x, 162.0)), |window| {
+            if let Some(author_x)=author_x.map(|x|x0+x) {window.with_content_mask(Some(clip(body, author_x, 162.0 * k)), |window| {
                 let found:Vec<_>=crate::pane_search::ranges(&row.author,&frame.query).into_iter().map(|r|(r,p.found_bg)).collect();
-                colored_text(p,window,cx,font,author_x,y,&row.author,&[(0..row.author.len(),p.dim)],&found);
+                lenz_gpui::colored_text(window,cx,m,ink.secondary,author_x,y,&row.author,&[],&found);
             });}
-            if let Some(sha_x)=sha_x {text(window, cx, font, x0+sha_x, y, &row.sha, p.dim);}
-            if let Some(date_x)=date_x {text(window, cx, font, x0+date_x, y, &row.date, p.dim);}
+            if let Some(sha_x)=sha_x {lenz_gpui::text(window, cx, lenz_gpui::Metrics { font, font_size: 12.0 * k, ..m }, x0+sha_x, y, &row.sha, ink.secondary);}
+            if let Some(date_x)=date_x {ui.text(window, cx, x0+date_x, y, row_h, &row.date, 12.0 * k, false, ink.secondary);}
         }
     });
     fill(window, x0, y0 + h - 1.0, w, 1.0, p.border);
@@ -863,51 +845,79 @@ pub(super) fn paint_log(palette: &theme::Palette, window: &mut Window, cx: &mut 
 
 use crate::repository_session::github_url;
 
-/// The sidebar as painted: its rows, scroll, selection, filter and whether it has the keyboard.
+/// The Branches panel as painted: its rows, scroll, selection and whether it has the keyboard.
 pub(super) struct SidebarFrame {
     rows: Vec<SourceRow>,
     scroll: f32,
     selected: usize,
-    filter: String,
     focused: bool,
 }
 
 impl Viewer {
     pub(super) fn sidebar_frame(&mut self, h: f32) -> Option<SidebarFrame> {
         let p = self.repo.as_mut().map(|r| &mut r.picker).filter(|p| p.shown && p.sidebar)?;
-        p.sources_visible_rows = (h / line_h() - 1.0).max(1.0);
+        p.sources_visible_rows = ((h - hdr_h()) / list_h()).max(1.0);
         Some(SidebarFrame {
             rows: p.sources.rows(&self.palette, &p.branches),
             scroll: p.sources.scroll,
             selected: p.sources.selected,
-            filter: p.sources.filter.clone(),
             focused: p.focus == Pane::Sidebar,
         })
     }
 }
 
-/// Paint the picker sidebar: a header (with the filter while typing), then sections and sources.
+/// A Branches row for this window: its icon, label and the count at its end. The shared text carries the terminal's
+/// one-cell marks, which are left out here.
+fn source_look(row: &SourceRow) -> (Option<char>, String, String) {
+    let text = row.text.trim_start_matches(['▾', '▸', '●', '⎇', '◆', '⧉', '±', '⚠', ' ']).trim_end_matches([' ', '⧉']);
+    let counted = |text: &str| text.rsplit_once("  ").map_or((text.to_string(), String::new()), |(a, b)| (a.trim_end().to_string(), b.to_string()));
+    let marked = row.text.starts_with('●');
+    match &row.action {
+        Some(SourceAction::Toggle(title)) => (Some(if row.text.starts_with('▾') { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }), title.to_string(), counted(text).1),
+        Some(SourceAction::Local) => { let (label, n) = counted(text); (Some(icons::DIFF), label, n) }
+        Some(SourceAction::Branch(..)) if marked => (Some(icons::CHECK), text.to_string(), String::new()),
+        Some(SourceAction::AllBranches | SourceAction::Branch(..)) => (Some(icons::GIT_BRANCH), text.to_string(), String::new()),
+        Some(SourceAction::Tag(_)) => (Some(icons::TAG), text.to_string(), String::new()),
+        Some(SourceAction::Worktree(_)) => (Some(if marked { icons::CHECK } else { icons::FOLDER }), text.to_string(), String::new()),
+        Some(SourceAction::Pr(_)) => (Some(icons::GIT_PULL_REQUEST), text.to_string(), String::new()),
+        Some(SourceAction::Conflicts) if row.text.starts_with('⚠') => (Some(icons::WARNING), text.to_string(), String::new()),
+        _ => (None, text.to_string(), String::new()),
+    }
+}
+
+/// The Branches panel under its header, which is an element of its own: sections and sources.
 #[allow(clippy::too_many_arguments)] // Palette plus adapter layout inputs.
-pub(super) fn paint_picker_sidebar(palette: &theme::Palette, window: &mut Window, cx: &mut App, font: &Font, x0: f32, y0: f32, h: f32, picker_w: f32, f: &SidebarFrame,
+pub(super) fn paint_picker_sidebar(palette: &theme::Palette, window: &mut Window, cx: &mut App, ui: &Ui, x0: f32, y0: f32, h: f32, picker_w: f32, f: &SidebarFrame,
 ) {
     let p = palette;
+    let k = ui_scale(1.0);
     fill(window, x0, y0, picker_w, h, p.sidebar_bg);
-    fill(window, x0, y0, picker_w, line_h(), p.header_bg);
-    let title = if f.filter.is_empty() { "Repository — type to filter".to_string() } else { format!("Filter: {}▏", f.filter) };
-    window.with_content_mask(Some(ContentMask{bounds:Bounds{origin:point(px(x0),px(y0)),size:size(px(picker_w),px(line_h()))}}),|window| {
-        text(window, cx, font, x0 + 8.0, y0, &title, if f.focused { p.fg } else { p.dim });
-    });
-    let list = Bounds { origin: point(px(x0), px(y0 + line_h())), size: size(px((picker_w - 1.0).max(0.0)), px((h - line_h()).max(0.0))),
-    };
+    header_strip(window, p, x0, y0, picker_w);
+    let list = Bounds { origin: point(px(x0), px(y0 + hdr_h())), size: size(px((picker_w - 1.0).max(0.0)), px((h - hdr_h()).max(0.0))) };
     window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
         let first = f.scroll.floor() as usize;
-        for (i, row) in f.rows.iter().enumerate().skip(first).take((h / line_h()) as usize + 1) {
-            let y = y0 + line_h() + (i as f32 - f.scroll) * line_h();
-            if row.current || (f.focused && i == f.selected) {
-                fill(window, x0, y, picker_w, line_h(), p.selected_bg);
+        for (i, row) in f.rows.iter().enumerate().skip(first).take(((h - hdr_h()) / list_h()) as usize + 2) {
+            let y = y0 + hdr_h() + (i as f32 - f.scroll) * list_h();
+            let selected = row.current || (f.focused && i == f.selected);
+            let ground = if selected { p.selected_bg } else { p.sidebar_bg };
+            if selected { fill(window, x0, y, picker_w, list_h(), ground); }
+            let ink = p.ink(ground);
+            let (icon, label, count) = source_look(row);
+            let heading = matches!(row.action, Some(SourceAction::Toggle(_)));
+            let mut x = x0 + 12.0 * k;
+            if let Some(icon) = icon {
+                let c = match icon { icons::CHECK => p.readable_on(p.status[0], ground), icons::WARNING => p.readable_on(row.color, ground), _ => ink.secondary };
+                ui.icon(window, cx, if heading { x - 2.0 * k } else { x }, y, list_h(), icon, 14.0 * k, c);
             }
-            text(window, cx, font, x0 + 8.0 + row.indent, y, &row.text, row.color,
-            );
+            x += 20.0 * k;
+            let mut right = x0 + picker_w - 12.0 * k;
+            if !count.is_empty() {
+                right -= ui.width(&count, 12.0 * k, false);
+                ui.text(window, cx, right, y, list_h(), &count, 12.0 * k, false, ink.secondary);
+                right -= 8.0 * k;
+            }
+            let c = if heading || row.action.is_none() || matches!(row.action, Some(SourceAction::ShowAllBranches | SourceAction::MoreRemotes | SourceAction::MorePrs)) { ink.secondary } else { ink.normal };
+            ui.text(window, cx, x, y, list_h(), &ui.fit(&label, ui_size(), icon == Some(icons::CHECK), right - x), ui_size(), icon == Some(icons::CHECK), c);
         }
     });
     fill(window, x0 + picker_w - 1.0, y0, 1.0, h, p.border);
@@ -1030,7 +1040,7 @@ mod refresh_gui_tests {
         pump(&mut cx,&viewer,|v|v.repo.as_ref().is_some_and(|r|!r.busy())&&v.doc().is_some());
         viewer.read_with(&cx,|v,_|{
             let p=&v.repo.as_ref().unwrap().picker;assert_eq!(p.log.len(),1);assert_eq!(p.log.subject(0),"Inside directory");
-            assert!(v.log_frame().unwrap().status.starts_with("History of dir space — 1 commits"));
+            assert!(v.log_title(&v.repo.as_ref().unwrap().picker)==("History of dir space".into(),"1 commit".into()));
             assert_eq!(v.set.comparisons.len(),1);assert_eq!(v.set.comparisons[0].path,"dir space/a.txt");
         });
     }

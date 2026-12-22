@@ -2056,7 +2056,7 @@ fn wait_file_action(cx:&mut TestAppContext,f:&Fixture){let until=Instant::now()+
 fn gui_file_context_discard_confirmation_preserves_staging_and_exposes_undo(cx:&mut TestAppContext){
     use crate::file_actions::FileAction;
     let f=discard_fixture(cx);
-    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index:0,..})).unwrap()as f32*line_h()+2.);
+    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index:0,..})).unwrap()as f32*list_h()+2.);
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{position:point(px(10.),px(y)),button:MouseButton::Right,..Default::default()},w,cx)).unwrap();
     let row=f.viewer.read_with(cx,|v,_|v.menu.as_ref().unwrap().items.iter().position(|(_,a)|matches!(a,MenuAction::File(FileAction::Discard,0,_))).unwrap());
     key(cx,&f,"home",false,false,false);for _ in 0..row{key(cx,&f,"down",false,false,false);}key(cx,&f,"enter",false,false,false);wait_file_action(cx,&f);
@@ -2144,7 +2144,7 @@ fn gui_file_menu_undo_targets_the_clicked_file_and_keeps_the_other_file(cx:&mut 
     key(cx,&f,"s",true,false,false);
     let path=f.viewer.read_with(cx,|v,_|match &v.set.comparisons[0].right{Source::File(p)=>p.clone(),_=>panic!()});let changed=std::fs::read_to_string(&path).unwrap();
     f.viewer.update(cx,|v,cx|v.open(1,Place::Top,cx));cx.executor().run_until_parked();
-    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index:0,..})).unwrap()as f32*line_h()+2.);
+    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index:0,..})).unwrap()as f32*list_h()+2.);
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{position:point(px(10.),px(y)),button:MouseButton::Right,..Default::default()},w,cx)).unwrap();
     let row=f.viewer.read_with(cx,|v,_|v.menu.as_ref().unwrap().items.iter().position(|(_,a)|matches!(a,MenuAction::File(crate::file_actions::FileAction::UndoLenz,0,_))).unwrap());key(cx,&f,"home",false,false,false);for _ in 0..row{key(cx,&f,"down",false,false,false);}key(cx,&f,"enter",false,false,false);cx.executor().run_until_parked();assert_eq!(std::fs::read_to_string(&path).unwrap(),changed);assert_eq!(f.viewer.read_with(cx,|v,_|v.comparison.current),1);
     f.viewer.update(cx,|v,cx|v.open(0,Place::Top,cx));cx.executor().run_until_parked();key(cx,&f,"s",true,false,false);
@@ -2595,7 +2595,7 @@ fn gui_markdown_repository_added_deleted_commits_keep_authoritative_hunks(cx:&mu
     let f=repository_markdown_fixture(cx);let before=std::fs::read(f.dir.path().join("ref.md")).unwrap();let source_hash_before=workflow_source_hash(f.dir.path());
     assert_eq!(f.viewer.read_with(cx,|v,_|v.comparison.markdown_mode()),PresentationMode::Source);
     for name in ["gone.md","new.md","ref.md"] {
-        let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index,..}if v.set.comparisons[*index].path==name)).unwrap()as f32*line_h()+2.);
+        let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index,..}if v.set.comparisons[*index].path==name)).unwrap()as f32*list_h()+2.);
         click(cx,&f,f.viewer.read_with(cx,|v,_|v.picker_w()+80.),y);
         workflow_wait(cx,&f,|v|v.set.comparisons.get(v.current).is_some_and(|c|c.path==name)&&v.doc().is_some()&&v.comparison.diffed==v.comparison.generation);
         run(cx,&f,crate::catalog::Action::Comparison(Command::Preview(crate::markdown::MarkdownLayout::Inline)));markdown_ready(cx,&f);run(cx,&f,crate::catalog::Action::Comparison(Command::Preview(crate::markdown::MarkdownLayout::SideBySide)));markdown_ready(cx,&f);
@@ -2625,7 +2625,7 @@ fn gui_source_load_more_branches_click_reads_the_next_page(cx: &mut TestAppConte
         assert_eq!(p.sources.branches.len(), 20);
         p.sources.rows(&v.palette, &p.branches).iter().position(|r| matches!(r.action, Some(crate::repository_session::SourceAction::ShowAllBranches))).unwrap()
     });
-    let y = f.viewer.read_with(cx, |v, _| toolbar_h() + (row as f32 - v.repo.as_ref().unwrap().picker.sources.scroll + 1.5) * line_h());
+    let y = f.viewer.read_with(cx, |v, _| toolbar_h() + hdr_h() + (row as f32 - v.repo.as_ref().unwrap().picker.sources.scroll + 0.5) * list_h());
     click(cx, &f, 30., y);
     workflow_wait(cx, &f, |v| v.repo.as_ref().unwrap().picker.sources.branches.len() == 40);
 }
@@ -2645,7 +2645,7 @@ fn gui_pr_click_keeps_a_loader_after_the_toast_and_clears_on_completion(cx: &mut
         p.sources.rows(&v.palette, &p.branches).iter().position(|r| matches!(r.action, Some(crate::repository_session::SourceAction::Pr(9)))).unwrap()
     });
     let old = f.viewer.read_with(cx, |v, _| v.doc().unwrap().text_right.clone());
-    let y = f.viewer.read_with(cx, |v, _| toolbar_h() + (row as f32 - v.repo.as_ref().unwrap().picker.sources.scroll + 1.5) * line_h());
+    let y = f.viewer.read_with(cx, |v, _| toolbar_h() + hdr_h() + (row as f32 - v.repo.as_ref().unwrap().picker.sources.scroll + 0.5) * list_h());
     click(cx, &f, 30., y);
     f.viewer.update(cx, |v, _| v.toast = None);
     for (width, height, theme) in [(1200., 800., "darcula"), (320., 160., "light")] {
@@ -2658,7 +2658,7 @@ fn gui_pr_click_keeps_a_loader_after_the_toast_and_clears_on_completion(cx: &mut
             assert_eq!(v.doc().unwrap().text_right, old, "keep the previous comparison while fetching");
         }).unwrap();
     }
-    click(cx, &f, 30., toolbar_h() + 1.5 * line_h());
+    click(cx, &f, 30., toolbar_h() + hdr_h() + 0.5 * list_h());
     assert!(f.viewer.read_with(cx, |v, _| v.banner().is_none_or(|b| !b.contains("Loading pull request"))), "another source cancels PR feedback immediately");
     workflow_wait(cx, &f, |v| !v.repo.as_ref().unwrap().busy());
     assert!(f.viewer.read_with(cx, |v, _| v.repo.as_ref().unwrap().pr.is_none()), "a stale PR completion must stay cancelled");
@@ -2685,7 +2685,7 @@ fn gui_markdown_offline_pr_sidebar_opens_real_comparison_and_modal(cx:&mut TestA
     f.viewer.update(cx,|v,_|v.repo.as_mut().map(|r| &mut r.picker).unwrap().focus=Pane::Sidebar);key(cx,&f,"home",false,false,false);for _ in 0..at{key(cx,&f,"down",false,false,false);}key(cx,&f,"enter",false,false,false);
     workflow_wait(cx,&f,|v|v.repo.as_ref().and_then(|r| r.pr.as_ref()).is_some_and(|s|s.pr.number==9&&!s.review_loading())&&v.doc().is_some()&&v.comparison.generation==v.comparison.diffed);
     f.viewer.update(cx,|v,_|{let s=v.repo.as_mut().and_then(|r| r.pr.as_mut()).unwrap();s.execute(crate::pr_session::PrCommand::Show(crate::pr_session::DetailsTab::Conversation));assert!(s.review.is_some());s.execute(crate::pr_session::PrCommand::Close);});
-    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index,..}if v.set.comparisons[*index].path=="ref.md")).unwrap()as f32*line_h()+2.);
+    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index,..}if v.set.comparisons[*index].path=="ref.md")).unwrap()as f32*list_h()+2.);
     click(cx,&f,f.viewer.read_with(cx,|v,_|v.picker_w()+80.),y);
     workflow_wait(cx,&f,|v|v.set.comparisons[v.current].path=="ref.md"&&v.comparison.generation==v.comparison.diffed);
     run(cx,&f,crate::catalog::Action::Comparison(Command::Preview(crate::markdown::MarkdownLayout::Inline)));markdown_ready(cx,&f);run(cx,&f,crate::catalog::Action::Comparison(Command::Preview(crate::markdown::MarkdownLayout::SideBySide)));markdown_ready(cx,&f);
@@ -3139,7 +3139,7 @@ fn gui_log_context_menu_and_index_run_the_shared_commands(cx: &mut TestAppContex
     let before = selection(cx);
     // the older commit: log row 2 (row 0 is Uncommitted changes)
     let row = f.viewer.read_with(cx, |v, _| { let p = &v.repo.as_ref().unwrap().picker; p.display_row(p.log.row_of(&first).unwrap()).unwrap() });
-    let (x, y) = f.viewer.read_with(cx, |v, _| (v.picker_w() + 60.0, toolbar_h() + (row as f32 + 1.5) * line_h()));
+    let (x, y) = f.viewer.read_with(cx, |v, _| (v.picker_w() + 60.0, toolbar_h() + hdr_h() + (row as f32 + 0.5) * list_h()));
     f.window.update(cx, |v, w, cx| v.on_right_down(&MouseDownEvent { position: point(px(x), px(y)), button: MouseButton::Right, ..Default::default() }, w, cx)).unwrap();
     let file = f.viewer.read_with(cx, |v, _| v.set.comparisons[v.comparison.current].path.clone());
     let items = f.viewer.read_with(cx, |v, _| v.menu.as_ref().unwrap().items.iter().map(|(label, action)| (label.clone(), matches!(action, MenuAction::RepositoryRow { .. }))).collect::<Vec<_>>());
@@ -3203,7 +3203,7 @@ fn gui_log_clicks_and_pane_keys_run_the_shared_commands(cx: &mut TestAppContext)
     });
     workflow_wait(cx, &f, |v| v.repo.as_ref().is_some_and(|r| !r.busy() && r.picker.log.len() == 2));
     let row = f.viewer.read_with(cx, |v, _| { let p = &v.repo.as_ref().unwrap().picker; p.display_row(p.log.row_of(&first).unwrap()).unwrap() });
-    let (x, y) = f.viewer.read_with(cx, |v, _| (v.picker_w() + 60.0, toolbar_h() + (row as f32 + 1.5) * line_h()));
+    let (x, y) = f.viewer.read_with(cx, |v, _| (v.picker_w() + 60.0, toolbar_h() + hdr_h() + (row as f32 + 0.5) * list_h()));
     click(cx, &f, x, y);
     workflow_wait(cx, &f, |v| matches!(&v.spec, Spec::Git { revs, .. } if revs.last() == Some(&first)) && v.repo.as_ref().is_some_and(|r| !r.busy()));
     f.window.update(cx, |v, w, cx| v.on_mouse_down(&MouseDownEvent { button: MouseButton::Left, position: point(px(x), px(y)), modifiers: Default::default(), click_count: 2, first_mouse: false }, w, cx)).unwrap();
@@ -3372,7 +3372,7 @@ fn gui_palette_clamps_in_tiny_windows(cx:&mut TestAppContext) {
         f.window.update(cx,|v,w,cx|{let _=v.render(w,cx);}).unwrap();
         f.viewer.update(cx,|v,_|{
             let (x,y,w,rows)=v.palette_layout();
-            assert!(x>=0.&&y>=0.&&x+w<=width&&y+(rows+1) as f32*line_h()+8.<=height,"{width}x{height}");
+            assert!(x>=0.&&y>=0.&&x+w<=width&&y+(rows+1) as f32*list_h()+8.<=height,"{width}x{height}");
             let p=v.command_palette.as_mut().unwrap();let sel=p.selected().unwrap();assert!(p.window(rows).contains(&sel),"{width}x{height}");
         });
         key(cx,&f,"escape",false,false,false);assert_eq!(text(&f),"right\n");
@@ -3411,18 +3411,17 @@ fn toolbar_ids(cx:&mut TestAppContext,f:&Fixture,width:f32)->Vec<&'static str>{
 #[gpui::test]
 fn gui_toolbar_shows_frequent_actions_and_collapses_by_width(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
-    // Focus is leftmost, where Focus's Overview is
-    assert_eq!(toolbar_ids(cx,&f,1200.),["app-menu","focus","nav-back","nav-forward","prev-change","next-change","prev-file","next-file","diff-options","help"]);
-    assert_eq!(toolbar_ids(cx,&f,800.),["app-menu","focus","nav-back","nav-forward","prev-change","next-change","prev-file","next-file","diff-options","help"]);
-    assert_eq!(toolbar_ids(cx,&f,500.),["app-menu","focus","nav-back","nav-forward","prev-change","next-change","help"]);
-    assert_eq!(toolbar_ids(cx,&f,350.),["app-menu","focus","nav-back","nav-forward","prev-change","next-change","help"]);
+    // the top bar, then the History, Changes and comparison headers
+    assert_eq!(toolbar_ids(cx,&f,1200.),["app-menu","nav-back","nav-forward","overview","focus","diff-options","help","log-branches","log-filter","prev-file","next-file","prev-change","next-change"]);
+    assert_eq!(toolbar_ids(cx,&f,800.),["app-menu","nav-back","nav-forward","commands","overview","focus","diff-options","help","log-branches","log-filter","prev-file","next-file","prev-change","next-change"]);
+    for width in [500.,350.] {assert_eq!(toolbar_ids(cx,&f,width),["app-menu","nav-back","nav-forward","commands","overview","focus","help","log-branches","log-filter","prev-change","next-change"]);}
 }
 
 #[gpui::test]
 fn gui_editable_toolbar_hides_edit_buttons_even_with_a_dirty_draft(cx:&mut TestAppContext) {
     let f=fixture(cx,"old\n","new\n");
-    assert_eq!(toolbar_ids(cx,&f,1200.),["app-menu","prev-change","next-change","prev-file","next-file","diff-options","help"]);
-    assert_eq!(toolbar_ids(cx,&f,500.),["app-menu","prev-change","next-change","help"]);
+    assert_eq!(toolbar_ids(cx,&f,1200.),["app-menu","diff-options","help","prev-file","next-file","prev-change","next-change"]);
+    assert_eq!(toolbar_ids(cx,&f,500.),["app-menu","commands","help","prev-change","next-change"]);
     key(cx,&f,"right",false,true,true);
     assert!(f.viewer.read_with(cx,|v,_|v.edits.dirty(v.comparison.current)));
     for width in [1200.,500.] {assert!(!toolbar_ids(cx,&f,width).iter().any(|id|id.starts_with("edit-")));}
@@ -3435,14 +3434,13 @@ fn gui_merge_and_picker_toolbars_have_no_find_and_no_palette_button(cx:&mut Test
     let f=Fixture{dir,viewer,window};
     let ids=toolbar_ids(cx,&f,1200.);
     assert!(!ids.iter().any(|id|id.contains("find")),"{ids:?}");
-    for (id,label) in [("m-undo","↶"),("m-redo","↷"),("m-save","⤓")] {assert!(toolbar_labels(cx,&f,1200.).contains(&(id,label.to_string())));}
     assert_eq!(ids.first(),Some(&"app-menu"));
     assert!(!ids.contains(&"palette"),"no ⋯ button: the palette is on Ctrl/Cmd+Shift+P, F10 and :");
     let picker=merge_dialog_fixture(cx,true);
     for width in [1200.,400.] {
         for (f,prefix) in [(&f,"m"),(&picker,"p")] {
             let labels=toolbar_labels(cx,f,width);
-            for (suffix,label) in [("undo","↶"),("redo","↷"),("save","⤓")] {
+            for (suffix,label) in [("undo",""),("redo",""),("cancel","Cancel"),("save","Save"),("done","Done")] {
                 assert!(labels.iter().any(|(id,text)|*id==format!("{prefix}-{suffix}")&&text==label),"{labels:?}");
             }
         }
@@ -3455,14 +3453,14 @@ fn enter_focus(cx:&mut TestAppContext,f:&Fixture){
 
 fn toolbar_labels(cx:&mut TestAppContext,f:&Fixture,width:f32)->Vec<(&'static str,String)>{
     toolbar_ids(cx,f,width);
-    f.viewer.read_with(cx,|v,_|v.toolbar_slots().into_iter().map(|s|(s.id,s.label.into_owned())).collect())
+    f.viewer.read_with(cx,|v,_|v.slots().into_iter().map(|s|(s.id,s.label.into_owned())).collect())
 }
 
 #[gpui::test]
 fn gui_focus_toolbar_slots(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
     enter_focus(cx,&f);
-    assert_eq!(toolbar_ids(cx,&f,1200.),["app-menu","overview","nav-back","nav-forward","prev-change","next-change","prev-file","next-file","diff-options","help"]);
+    assert_eq!(toolbar_ids(cx,&f,1200.),["app-menu","nav-back","nav-forward","overview","focus","diff-options","help","prev-file","next-file","prev-change","next-change"]);
     assert!(f.viewer.read_with(cx,|v,_|v.focus_title()).is_some_and(|t|!t.text.is_empty()));
 }
 
@@ -3471,8 +3469,8 @@ fn gui_focus_toolbar_widths(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
     enter_focus(cx,&f);
     let labels=toolbar_labels(cx,&f,1200.);
-    assert!(labels.contains(&("diff-options","⚙".to_string()))&&!labels.iter().any(|l|l.0=="unchanged"),"no ≡ Unchanged: the Diff menu has it: {labels:?}");
-    assert_eq!(toolbar_ids(cx,&f,400.),["app-menu","overview","nav-back","nav-forward","prev-change","next-change","help"]);
+    assert!(labels.contains(&("diff-options","View".to_string()))&&!labels.iter().any(|l|l.0=="unchanged"),"no ≡ Unchanged: the Diff menu has it: {labels:?}");
+    assert_eq!(toolbar_ids(cx,&f,400.),["app-menu","nav-back","nav-forward","commands","overview","focus","help","prev-change","next-change"]);
 }
 
 #[gpui::test]
@@ -3798,7 +3796,7 @@ fn gui_app_menu_lists_settings_theme_keys_about_and_report(cx:&mut TestAppContex
     f.window.update(cx,|v,w,cx|v.tool(Tool::AppMenu,900.,w,cx)).unwrap();
     let labels=f.viewer.read_with(cx,|v,_|v.menu.as_ref().unwrap().items.iter().map(|(l,_)|l.clone()).collect::<Vec<_>>());
     assert_eq!(labels,["New Comparison…","Settings…",commands::Interaction::ChangeTheme.label(),"Keyboard shortcuts",commands::Interaction::About.label(),commands::Interaction::ReportLastError.label()]);
-    assert!(f.viewer.read_with(cx,|v,_|v.toolbar_slots().iter().any(|s|s.id=="app-menu"&&s.active)),"the open menu marks its button");
+    assert!(f.viewer.read_with(cx,|v,_|v.slots().iter().any(|s|s.id=="app-menu"&&s.active)),"the open menu marks its button");
     key(cx,&f,"home",false,false,false);key(cx,&f,"down",false,false,false);key(cx,&f,"down",false,false,false);key(cx,&f,"down",false,false,false);key(cx,&f,"enter",false,false,false);
     assert!(f.viewer.read_with(cx,|v,_|v.help),"Keyboard shortcuts opens help");
     key(cx,&f,"escape",false,false,false);
@@ -3882,7 +3880,7 @@ fn gui_unavailable_toolbar_buttons_look_it_and_do_nothing(cx:&mut TestAppContext
     let f=fixture(cx,"a\n","b\n");
     f.window.update(cx,|v,w,cx|{let _=v.render(w,cx);}).unwrap();
     f.viewer.read_with(cx,|v,_|{
-        let slots=v.toolbar_slots();let dim=|id:&str|slots.iter().find(|s|s.id==id).unwrap().dim;
+        let slots=v.slots();let dim=|id:&str|slots.iter().find(|s|s.id==id).unwrap().dim;
         assert!(dim("prev-file")&&dim("next-file"),"one file: no previous or next file");
         assert!(!dim("help"));
     });
@@ -3908,7 +3906,7 @@ fn gui_pr_has_no_toolbar_menu_and_refreshes_from_its_sidebar_row(cx:&mut TestApp
     let (x,y)=f.viewer.read_with(cx,|v,_|{
         let p=&v.repo.as_ref().unwrap().picker;
         let row=p.sources.rows(&v.palette,&p.branches).iter().position(|r|matches!(r.action,Some(crate::repository_session::SourceAction::Pr(_)))).expect("a PR row");
-        (v.picker_w()/2.,toolbar_h()+(row as f32+1.5-p.sources.scroll)*line_h())
+        (v.picker_w()/2.,toolbar_h()+hdr_h()+(row as f32+0.5-p.sources.scroll)*list_h())
     });
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{position:point(px(x),px(y)),button:MouseButton::Right,..Default::default()},w,cx)).unwrap();
     let labels=f.viewer.read_with(cx,|v,_|v.menu.as_ref().map_or_else(Vec::new,|m|m.items.iter().map(|(l,_)|l.clone()).collect::<Vec<_>>()));
@@ -3919,8 +3917,8 @@ fn gui_pr_has_no_toolbar_menu_and_refreshes_from_its_sidebar_row(cx:&mut TestApp
 fn gui_back_returns_from_file_history_and_forward_goes_again(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
     let ids=toolbar_ids(cx,&f,1200.);
-    assert_eq!(ids[..4],["app-menu","focus","nav-back","nav-forward"]);
-    assert!(f.viewer.read_with(cx,|v,_|v.toolbar_slots().iter().filter(|s|s.id.starts_with("nav-")).all(|s|s.dim)),"nowhere to go yet");
+    assert_eq!(ids[..3],["app-menu","nav-back","nav-forward"]);
+    assert!(f.viewer.read_with(cx,|v,_|v.slots().iter().filter(|s|s.id.starts_with("nav-")).all(|s|s.dim)),"nowhere to go yet");
     f.viewer.update(cx,|v,cx|v.repository_command(crate::repository_session::RepositoryCommand::FileHistory("a.txt".into()),cx));
     workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()&&r.picker.file_paths.is_some()));
     key(cx,&f,"left",false,false,true);
@@ -3961,7 +3959,7 @@ fn gui_history_filter_from_focus_restores_the_panels_focus_hid(cx:&mut TestAppCo
 fn nav_file_point(cx:&mut TestAppContext,f:&Fixture)->(f32,f32){
     f.viewer.read_with(cx,|v,_|{
         let row=v.nav.iter().position(|r|matches!(r,NavRow::File{..})).expect("a file row");
-        (v.nav_x()+40.,v.top()+(row as f32-v.nav_scroll+0.5)*line_h())
+        (v.nav_x()+40.,v.top()+(row as f32-v.nav_scroll+0.5)*list_h())
     })
 }
 
@@ -4007,9 +4005,9 @@ fn gui_leaving_focus_keeps_file_and_selection(cx:&mut TestAppContext) {
 fn gui_titles_name_the_selection(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
     workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|r.picker.refs.is_some()));
-    let (window,header,sel)=f.viewer.read_with(cx,|v,_|(v.title(),v.log_frame().unwrap().status,v.repo.as_ref().unwrap().selection_title().unwrap().text));
+    let (window,header,sel)=f.viewer.read_with(cx,|v,_|(v.title(),v.place().1.unwrap().1,v.repo.as_ref().unwrap().selection_title().unwrap().text));
     assert!(window.starts_with(&sel),"{window}");
-    assert!(header.contains(&sel),"{header}");
+    assert_eq!(header,sel,"the top bar names it");
 }
 
 #[gpui::test]
@@ -4056,7 +4054,7 @@ fn gui_pr_tabs_show_in_focus_without_a_modal(cx:&mut TestAppContext) {
     f.viewer.read_with(cx,|v,_|{
         assert!(v.layout.focused(v.repo.as_ref()),"details enter Focus");
         assert_eq!(v.modal(),None,"the tab is not a modal");
-        let tabs:Vec<String>=v.toolbar_slots().into_iter().filter(|s|s.center).map(|s|s.label.into_owned()).collect();
+        let tabs:Vec<String>=v.slots().into_iter().filter(|s|s.at==toolbar::At::Tabs).map(|s|s.label.into_owned()).collect();
         assert_eq!(tabs,["Conversation","Commits","Files changed"],"the PR's tabs are the toolbar's middle");
         assert!(v.header_switch_labels().is_empty(),"not in the diff header");
         assert!(!v.toolbar_ids().contains(&"pr-menu"),"tabs replace PR ▾ in Focus");
@@ -4068,10 +4066,10 @@ fn gui_pr_tabs_show_in_focus_without_a_modal(cx:&mut TestAppContext) {
     key(cx,&f,"escape",false,false,false);
     assert_eq!(pr_tab(cx,&f),Some(DetailsTab::Conversation));
     // a toolbar tab switches tabs
-    let tool=f.viewer.read_with(cx,|v,_|v.toolbar_slots().into_iter().find(|s|s.id=="pr-tab-commits").unwrap().tool);
+    let tool=f.viewer.read_with(cx,|v,_|v.slots().into_iter().find(|s|s.id=="pr-tab-commits").unwrap().tool);
     f.window.update(cx,|v,w,cx|v.toolbar_click(tool,600.,w,cx)).unwrap();
     assert_eq!(pr_tab(cx,&f),Some(DetailsTab::Commits));
-    assert!(f.viewer.read_with(cx,|v,_|v.toolbar_slots().into_iter().any(|s|s.id=="pr-tab-commits"&&s.active)),"the open tab shows as current");
+    assert!(f.viewer.read_with(cx,|v,_|v.slots().into_iter().any(|s|s.id=="pr-tab-commits"&&s.active)),"the open tab shows as current");
     // Esc returns to the diff and stays in Focus
     key(cx,&f,"escape",false,false,false);
     f.viewer.read_with(cx,|v,_|{assert!(!v.pr_details_shown());assert!(v.layout.focused(v.repo.as_ref()));});
@@ -4108,7 +4106,7 @@ fn gui_pr_tab_lets_palette_rows_be_clicked_over_it(cx:&mut TestAppContext) {
     open_description(cx,&f);
     key(cx,&f,"f10",false,false,false);
     for c in "overview".chars() {key(cx,&f,&c.to_string(),false,false,false);}
-    let (x,y)=f.viewer.read_with(cx,|v,_|{let (px_,py,w,_)=v.palette_layout();(px_+w/2.,py+4.+1.5*line_h())});
+    let (x,y)=f.viewer.read_with(cx,|v,_|{let (px_,py,w,_)=v.palette_layout();(px_+w/2.,py+4.+1.5*list_h())});
     assert!(f.viewer.read_with(cx,|v,_|{let (_,py,_,ph)=v.pr_pane();y>=py&&y<py+ph}),"the row lies over the details");
     f.window.update(cx,|v,w,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(x),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
     assert!(f.viewer.read_with(cx,|v,_|!v.layout.focused(v.repo.as_ref())),"the palette row ran");
@@ -4172,7 +4170,7 @@ fn gui_unified_is_one_read_only_column(cx:&mut TestAppContext) {
     f.viewer.read_with(cx,|v,_|{
         assert!(v.comparison.view.unified());
         assert_eq!(v.comparison_widths(1000.)[0],0.,"one full-width pane");
-        let slots=v.toolbar_slots();
+        let slots=v.slots();
         assert!(slots.iter().any(|s|s.id=="diff-options"));
         assert!(!slots.iter().any(|s|s.id=="edit-undo"),"no edit controls in Unified");
     });
@@ -4256,24 +4254,22 @@ fn gui_focus_names_the_selection_above_files(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
     workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|r.picker.refs.is_some()));
     let title=f.viewer.read_with(cx,|v,_|v.repo.as_ref().unwrap().selection_title().unwrap().text);
-    assert!(f.viewer.read_with(cx,|v,_|v.nav_header()).ends_with("changed files"),"the Overview counts files");
     if !f.viewer.read_with(cx,|v,_|v.layout.files()){f.window.update(cx,|v,w,cx|v.tool(Tool::Layout(crate::layout::LayoutCommand::ToggleFiles),0.,w,cx)).unwrap();}
     enter_focus(cx,&f);
-    f.viewer.read_with(cx,|v,_|{assert_eq!(v.nav_header(),title,"Focus names the selection above Files");assert!(v.focus_title().is_none(),"not again in the toolbar");});
+    f.viewer.read_with(cx,|v,_|{assert_eq!(v.nav_header(),("Changes".to_string(),v.set.comparisons.len().to_string()));assert_eq!(v.place().1.unwrap().1,title,"the top bar names the selection");});
     f.window.update(cx,|v,w,cx|v.tool(Tool::Layout(crate::layout::LayoutCommand::ToggleFiles),0.,w,cx)).unwrap();
-    assert_eq!(f.viewer.read_with(cx,|v,_|v.focus_title().map(|t|t.text)),Some(title),"Files hidden: the toolbar keeps it");
+    assert_eq!(f.viewer.read_with(cx,|v,_|v.focus_title().map(|t|t.text)),Some(title),"Files hidden: it stays");
 }
 
 #[gpui::test]
-fn gui_focus_and_overview_buttons_match_and_back_forward_stay(cx:&mut TestAppContext) {
+fn gui_overview_and_focus_are_one_switch_and_back_forward_stay(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
-    let width=|cx:&mut TestAppContext,id:&str|{toolbar_ids(cx,&f,1200.);f.viewer.read_with(cx,|v,_|v.toolbar_slots().into_iter().find(|s|s.id==id).and_then(|s|s.width))};
-    let focus=width(cx,"focus");
-    assert_eq!(toolbar_ids(cx,&f,1200.)[..4],["app-menu","focus","nav-back","nav-forward"]);
+    let switch=|cx:&mut TestAppContext|{toolbar_ids(cx,&f,1200.);f.viewer.read_with(cx,|v,_|v.slots().into_iter().filter(|s|s.at==toolbar::At::Switch).map(|s|(s.id,s.current)).collect::<Vec<_>>())};
+    assert_eq!(switch(cx),[("overview",true),("focus",false)]);
+    assert_eq!(toolbar_ids(cx,&f,1200.)[..3],["app-menu","nav-back","nav-forward"]);
     enter_focus(cx,&f);
-    assert_eq!(toolbar_ids(cx,&f,1200.)[..4],["app-menu","overview","nav-back","nav-forward"],"Back and Forward in Focus too");
-    let overview=width(cx,"overview");
-    assert!(focus.is_some()&&focus==overview,"Focus and Overview are one size, so ◀ stays put: {focus:?} {overview:?}");
+    assert_eq!(switch(cx),[("overview",false),("focus",true)],"one switch, showing where you are");
+    assert_eq!(toolbar_ids(cx,&f,1200.)[..3],["app-menu","nav-back","nav-forward"],"Back and Forward in Focus too");
 }
 
 #[gpui::test]
@@ -4282,10 +4278,11 @@ fn gui_panel_switches_sit_glued_at_the_bottom(cx:&mut TestAppContext) {
     let (f,_repo)=repository_fixture(cx);
     let ids=toolbar_ids(cx,&f,1200.);
     assert!(!ids.iter().any(|id|id.starts_with("panel-")),"panels toggle at the bottom: {ids:?}");
-    assert_eq!(ids.last(),Some(&"help"),"? at the top right");
+    let last=|cx:&mut TestAppContext|f.viewer.read_with(cx,|v,_|v.slots().into_iter().rfind(|s|s.at==toolbar::At::End).map(|s|s.id));
+    assert_eq!(last(cx),Some("help"),"? at the top right");
     let cells=f.viewer.read_with(cx,|v,_|v.panel_switch());
     assert_eq!(cells.iter().map(|c|c.label).collect::<Vec<_>>(),["Branches","History","Files"]);
-    assert!(cells.windows(2).all(|w|(w[0].x+w[0].w-w[1].x).abs()<0.5),"glued together");
+    assert!(cells.windows(2).all(|w|(w[1].x-w[0].x-w[0].w).abs()<=2.5),"side by side");
     let (bottom,history)=f.viewer.read_with(cx,|v,_|(v.panes.viewport[1],v.layout.panels(v.repo.as_ref()).history));
     assert!(cells.iter().all(|c|c.y>=bottom),"below the content");
     let at=&cells[1];
@@ -4293,7 +4290,7 @@ fn gui_panel_switches_sit_glued_at_the_bottom(cx:&mut TestAppContext) {
     assert_eq!(f.viewer.read_with(cx,|v,_|v.layout.panels(v.repo.as_ref()).history),!history,"a click toggles History");
     enter_focus(cx,&f);
     let ids=toolbar_ids(cx,&f,1200.);
-    assert!(!ids.contains(&"unchanged")&&ids.last()==Some(&"help"),"{ids:?}");
+    assert!(!ids.contains(&"unchanged")&&last(cx)==Some("help"),"{ids:?}");
     let cells=f.viewer.read_with(cx,|v,_|v.panel_switch());
     assert_eq!(cells.iter().map(|c|(c.label,c.enabled)).collect::<Vec<_>>(),[("Branches",false),("History",false),("Files",true),("Commit",true)],"Focus refuses Branches and History");
     assert_eq!(cells[2].command,crate::catalog::Action::Layout(L::ToggleFiles));
@@ -4341,7 +4338,7 @@ fn gui_branch_menu_compares_with_current(cx:&mut TestAppContext) {
         let p=&v.repo.as_ref().unwrap().picker;
         let rows=p.sources.rows(&v.palette,&p.branches);
         let i=rows.iter().position(|r|matches!(&r.action,Some(crate::repository_session::SourceAction::Branch(name,_)) if name.ends_with("side"))).expect("side listed");
-        (20.,toolbar_h()+(i as f32+1.5-p.sources.scroll)*line_h())
+        (20.,toolbar_h()+hdr_h()+(i as f32+0.5-p.sources.scroll)*list_h())
     });
     // a click on the branch shows its log; the menu only adds the comparison
     let (x,y)=row(cx);
@@ -4355,7 +4352,7 @@ fn gui_branch_menu_compares_with_current(cx:&mut TestAppContext) {
     let items=f.viewer.read_with(cx,|v,_|v.menu.as_ref().map(|m|m.items.iter().map(|i|i.0.clone()).collect::<Vec<_>>()));
     assert_eq!(items.as_ref().and_then(|i|i.get(n)).map(String::as_str),Some(label),"{items:?}");
     // click the entry, as a person would
-    let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();let (x,y,_,_)=m.layout(v.panes.viewport,v.char_w);(x+30.,y+4.+(n as f32+0.5)*line_h())});
+    let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();let (x,y,_,_)=m.layout(v.panes.viewport,&v.ui);(x+30.,y+4.+(n as f32+0.5)*list_h())});
     f.window.update(cx,|v,w,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(mx),px(my)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
     assert!(f.viewer.read_with(cx,|v,_|v.menu.is_none()),"the click chose an entry");
     workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
@@ -4385,7 +4382,7 @@ fn gui_branch_rows_show_changes_and_pick_a_branch(cx:&mut TestAppContext) {
             (20.,toolbar_ids_y(v,i))
         });
         f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{button:MouseButton::Right,position:point(px(x),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
-        let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();let n=m.items.iter().position(|i|i.0==label).expect(label);let (x,y,_,_)=m.layout(v.panes.viewport,v.char_w);(x+30.,y+4.+(n as f32+0.5)*line_h())});
+        let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();let n=m.items.iter().position(|i|i.0==label).expect(label);let (x,y,_,_)=m.layout(v.panes.viewport,&v.ui);(x+30.,y+4.+(n as f32+0.5)*list_h())});
         f.window.update(cx,|v,w,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(mx),px(my)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
         workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
     };
@@ -4432,13 +4429,13 @@ fn gui_menu_entries_over_a_pane_divider_still_run(cx:&mut TestAppContext) {
     });
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{button:MouseButton::Right,position:point(px(150.),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
     // Compare with Current (the fifth entry), clicked right where the sidebar's divider runs under the menu
-    let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();assert_eq!(m.items[4].0,"Compare with Current");let (_,my,_,_)=m.layout(v.panes.viewport,v.char_w);(v.picker_w(),my+4.+4.5*line_h())});
+    let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();assert_eq!(m.items[4].0,"Compare with Current");let (_,my,_,_)=m.layout(v.panes.viewport,&v.ui);(v.picker_w(),my+4.+4.5*list_h())});
     f.window.update(cx,|v,w,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(mx),px(my)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
     workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
     f.viewer.read_with(cx,|v,_|{assert!(v.menu.is_none());assert!(v.panes.drag.is_none(),"no resize starts under a menu");assert!(v.repo.as_ref().unwrap().picker.compare.is_some(),"Compare with Current ran");});
 }
 
-fn toolbar_ids_y(v:&Viewer,row:usize)->f32{toolbar_h()+(row as f32+1.5-v.repo.as_ref().unwrap().picker.sources.scroll)*line_h()}
+fn toolbar_ids_y(v:&Viewer,row:usize)->f32{toolbar_h()+hdr_h()+(row as f32+0.5-v.repo.as_ref().unwrap().picker.sources.scroll)*list_h()}
 
 #[gpui::test]
 fn gui_palette_keys_work_while_a_list_searches(cx:&mut TestAppContext) {
@@ -4463,15 +4460,21 @@ fn gui_palette_keys_work_while_a_list_searches(cx:&mut TestAppContext) {
 }
 
 #[gpui::test]
-fn gui_bottom_bar_names_the_palette_key_and_opens_it(cx:&mut TestAppContext) {
-    let (f,_repo)=repository_fixture(cx);
-    toolbar_ids(cx,&f,1200.);
-    let (x,w,label)=f.viewer.read_with(cx,|v,_|v.palette_hint());
-    assert!(label.contains(if cfg!(target_os="macos") {"Cmd+Shift+P"} else {"Ctrl+Shift+P"}),"{label}");
-    assert!(x+w<=1200.&&x>600.,"at the right end: {x} {w}");
-    let y=f.viewer.read_with(cx,|v,_|v.panes.viewport[1]+footer_h()/2.);
-    f.window.update(cx,|v,w_,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(x+w/2.),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w_,cx)).unwrap();
-    assert!(f.viewer.read_with(cx,|v,_|v.command_palette.is_some()),"a click opens the palette");
+fn gui_the_top_bar_opens_the_palette_at_every_width(cx:&mut TestAppContext) {
+    // this fixture draws, so the controls are clicked where they are
+    let (dir,viewer)=merge_view::gui_tests::fixture(cx);
+    let window=cx.update(|cx|cx.open_window(Default::default(),|_,_|viewer.clone())).unwrap();
+    let f=Fixture{dir,viewer,window};
+    for (width,control) in [(1200.,"command-field"),(900.,"command-field"),(700.,"commands"),(400.,"commands")] {
+        assert_eq!(toolbar_ids(cx,&f,width).contains(&"commands"),control=="commands","a button stands in for the field where it does not fit: {width}");
+        let mut visual=gpui::VisualTestContext::from_window(f.window.into(),cx);
+        visual.update(|w,cx|{let _=w.draw(cx);});
+        let bounds=visual.debug_bounds(control).expect(control);
+        assert!(bounds.left()>=px(0.)&&bounds.right()<=px(width),"{width}: {bounds:?}");
+        visual.simulate_click(bounds.center(),Default::default());
+        assert!(f.viewer.read_with(cx,|v,_|v.command_palette.is_some()),"a click opens the palette: {width}");
+        key(cx,&f,"escape",false,false,false);
+    }
 }
 
 #[gpui::test]
@@ -4537,7 +4540,7 @@ fn gui_a_click_on_history_closes_find(cx:&mut TestAppContext) {
     f.viewer.update(cx,|v,_|{v.nav_focused=false;if let Some(r)=v.repo.as_mut(){r.picker.focus=Pane::Diff;}});
     key(cx,&f,"f",true,false,false);
     assert!(f.viewer.read_with(cx,|v,_|v.comparison.find.is_some()));
-    let (x,y)=f.viewer.read_with(cx,|v,_|(v.picker_w()+200.,toolbar_h()+line_h()*2.5));
+    let (x,y)=f.viewer.read_with(cx,|v,_|(v.picker_w()+200.,toolbar_h()+hdr_h()+list_h()*1.5));
     f.window.update(cx,|v,w,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(x),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
     assert!(f.viewer.read_with(cx,|v,_|v.comparison.find.is_none()),"a click on History closes Find");
 }
@@ -4647,7 +4650,7 @@ fn gui_focus_shows_the_commit_message_below_files_and_diff(cx:&mut TestAppContex
     // a file row is still where it is drawn
     let (row,index)=f.viewer.read_with(cx,|v,_|v.nav.iter().enumerate().filter_map(|(i,r)|match r{NavRow::File{index,..}=>Some((i,*index)),_=>None}).next_back().unwrap());
     let scroll=f.viewer.read_with(cx,|v,_|v.nav_scroll);
-    click(cx,&f,20.,nav_top+(row as f32-scroll+0.5)*line_h());
+    click(cx,&f,20.,nav_top+(row as f32-scroll+0.5)*list_h());
     assert_eq!(f.viewer.read_with(cx,|v,_|v.comparison.current),index);
     // right click: copy what is under the pointer
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{position:point(px(x),px(top+line_h()*0.5)),button:MouseButton::Right,..Default::default()},w,cx)).unwrap();
@@ -4721,12 +4724,12 @@ fn gui_focus_shows_the_commit_message_below_files_and_diff(cx:&mut TestAppContex
             if v.message_h()>0. {assert!(!v.begin_resize(v.diff_x()+v.comparison_widths(width-v.diff_x())[0],v.content_bottom()+line_h()/2.));}
         }).unwrap();
     }
-    // Narrow Focus keeps the active panel switches clear of the Commands hint.
+    // Narrow Focus keeps every panel switch inside the window.
     cx.simulate_window_resize(f.window.into(),size(px(400.),px(240.)));
     f.window.update(cx,|v,w,cx|{let _=v.render(w,cx);}).unwrap();
     let toggle=f.viewer.read_with(cx,|v,_|{
         let c=v.panel_switch().into_iter().find(|c|c.label=="Commit").expect("visible narrow toggle");
-        assert!(c.x+c.w<=v.palette_hint().0);c
+        assert!(c.x+c.w<=v.panes.viewport[0]);c
     });
     click(cx,&f,toggle.x+toggle.w/2.,toggle.y+footer_h()/2.);
     assert!(f.viewer.read_with(cx,|v,_|v.repo.as_ref().unwrap().message_collapsed()&&v.command_palette.is_none()));
@@ -4808,7 +4811,7 @@ fn gui_pr_tabs_copy_text_hide_files_keep_their_place_and_sit_in_the_middle(cx:&m
     assert_eq!(f.viewer.read_with(cx,|v,_|v.sidebar_w()),0.,"no file list on Conversation");
     assert_eq!(f.viewer.read_with(cx,|v,_|v.pr_pane().1),f.viewer.read_with(cx,|v,_|v.top()-hdr_h()),"over the empty header row");
     // the tabs sit in the middle of the header
-    f.viewer.read_with(cx,|v,_|assert_eq!(v.toolbar_slots().into_iter().filter(|s|s.center).map(|s|s.id).collect::<Vec<_>>(),["pr-tab-conversation","pr-tab-commits","pr-tab-files"],"the tabs sit in the toolbar's middle"));
+    f.viewer.read_with(cx,|v,_|assert_eq!(v.slots().into_iter().filter(|s|s.at==toolbar::At::Tabs).map(|s|s.id).collect::<Vec<_>>(),["pr-tab-conversation","pr-tab-commits","pr-tab-files"],"the tabs sit in the toolbar's middle"));
     // a drag selects text and Ctrl/Cmd+C copies it
     let (x,y,end_x)=f.viewer.read_with(cx,|v,_|{let d=v.pr_dialog.as_ref().unwrap();let row=d.page.rows.iter().position(|r|r.text().starts_with("Description line")).unwrap();let col=d.page.rows[row].indent;let (x,y)=d.point_of(row,col,v.pr_pane(),v.char_w);let end_x=d.point_of(row,col+11,v.pr_pane(),v.char_w).0;(x,y+2.,end_x)});
     click(cx,&f,x,y);
@@ -5063,7 +5066,7 @@ fn gui_committed_zip_opens_as_a_folder_whose_files_show_their_changes_read_only(
     click(cx,&f,f.viewer.read_with(cx,|v,_|v.nav_x()+12.),y);
     assert_eq!(dirs(cx),[("bundle.zip".to_string(),false,0),("bundle.zip/src".to_string(),false,0)]);
     // a click on the member opens its comparison: both versions of the file inside the archive
-    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index,..}if v.set.comparisons[*index].path=="bundle.zip/src/main.rs")).unwrap()as f32*line_h()+2.);
+    let y=f.viewer.read_with(cx,|v,_|v.top()+v.nav.iter().position(|r|matches!(r,NavRow::File{index,..}if v.set.comparisons[*index].path=="bundle.zip/src/main.rs")).unwrap()as f32*list_h()+2.);
     click(cx,&f,f.viewer.read_with(cx,|v,_|v.picker_w()+80.),y);
     workflow_wait(cx,&f,|v|v.set.comparisons.get(v.current).is_some_and(|c|c.path=="bundle.zip/src/main.rs")&&v.doc().is_some()&&v.comparison.diffed==v.comparison.generation);
     f.viewer.read_with(cx,|v,_|{let d=v.doc().unwrap();assert!(d.text(Side::Left).contains("old();")&&d.text(Side::Right).contains("new_call();"));});
@@ -5096,11 +5099,11 @@ fn archive_folders_fixture(cx:&mut TestAppContext)->Fixture {
 }
 
 fn nav_labels(cx:&mut TestAppContext,f:&Fixture)->Vec<String> {
-    f.viewer.read_with(cx,|v,_|v.sidebar_rows().iter().map(|r|r.parts.iter().map(|p|p.0.as_str()).collect::<String>().trim().to_string()).collect())
+    f.viewer.read_with(cx,|v,_|v.sidebar_rows().iter().map(|r|{let lead=r.open.map_or("",|open|if open {"▾ "} else {"▸ "});let badge=r.end.as_ref().map_or(String::new(),|e|format!("{} ",e.0));format!("{lead}{badge}{}",r.parts.iter().map(|p|p.0.as_str()).collect::<String>())}).collect())
 }
 
 /// The y of Files row `row`, for a click.
-fn nav_row_y(cx:&mut TestAppContext,f:&Fixture,row:usize)->f32 { f.viewer.read_with(cx,|v,_|v.nav_top()+(row as f32-v.nav_scroll+0.5)*line_h()) }
+fn nav_row_y(cx:&mut TestAppContext,f:&Fixture,row:usize)->f32 { f.viewer.read_with(cx,|v,_|v.nav_top()+(row as f32-v.nav_scroll+0.5)*list_h()) }
 
 #[gpui::test]
 fn gui_archive_folders_start_collapsed_and_show_a_summary_of_their_changed_files(cx:&mut TestAppContext) {
@@ -5109,7 +5112,7 @@ fn gui_archive_folders_start_collapsed_and_show_a_summary_of_their_changed_files
     // the archive is one collapsed heading with its file count; the plain file is shown
     assert_eq!(nav_labels(cx,&f),["▾ .","M file.rs","▸ bundle.zip · 3 files"]);
     // the header counts the files in collapsed folders too
-    assert_eq!(f.viewer.read_with(cx,|v,_|v.nav_header()),"4 changed files");
+    assert_eq!(f.viewer.read_with(cx,|v,_|v.nav_header().1),"4");
     assert_eq!(f.viewer.read_with(cx,|v,_|v.set.comparisons[v.comparison.current].path.clone()),"file.rs");
     // ] skips the hidden files
     key(cx,&f,"]",false,false,false);
@@ -5268,7 +5271,7 @@ fn gui_a_heading_in_each_group_shows_that_group_only(cx:&mut TestAppContext) {
     std::fs::write(root.join("a.zip"),zip(&[("f.txt",b"3\n"),("g.txt",b"g\n")])).unwrap();
     let set=crate::repo::local_changes(root,false).unwrap();
     f.viewer.update(cx,|v,cx|{v.spec=crate::repository_session::local_spec();v.show_change_set(set,cx);v.layout.set_files(true);});
-    assert_eq!(nav_labels(cx,&f)[..4],["STAGED · 1","▸ a.zip · 1 file","UNSTAGED · 2","▸ a.zip · 2 files"]);
+    assert_eq!(nav_labels(cx,&f)[..4],["Staged  1","▸ a.zip · 1 file","Unstaged  2","▸ a.zip · 2 files"]);
     // a click on the Unstaged heading's name summarizes only that group
     let y=nav_row_y(cx,&f,3);
     click(cx,&f,f.viewer.read_with(cx,|v,_|v.nav_x()+80.),y);

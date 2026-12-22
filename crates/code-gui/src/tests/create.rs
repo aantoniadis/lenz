@@ -8,7 +8,7 @@ fn text(v: &VisualTestContext, f: &Fixture) -> String {
 fn tree_row(v: &mut VisualTestContext, f: &Fixture, name: &str) -> gpui::Point<gpui::Pixels> {
     f.view.read_with(v, |r, _| {
         let i = r.session().state().tree_rows().position(|row| &*row.path == name).unwrap() - r.tree_scroll;
-        point(px(20.0), px(toolbar_h() + line_h() * (i as f32 + 1.5)))
+        point(px(20.0), px(body_top() + tree_h() * (i as f32 + 0.5)))
     })
 }
 

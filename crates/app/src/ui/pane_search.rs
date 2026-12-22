@@ -110,7 +110,7 @@ impl Viewer {
                 "home" | "end" | "pageup" | "pagedown" if active => {
                     // Paging during preview only scrolls rows; Enter owns loading.
                     if files {
-                        let page=self.comparison.view.viewport_rows().max(1.0);
+                        let page=self.nav_rows().max(1.0);
                         let max=(self.nav.len() as f32-page).max(0.0);
                         self.nav_scroll=match key {"home"=>0.0,"end"=>max,"pageup"=>(self.nav_scroll-page).max(0.0),_=>(self.nav_scroll+page).min(max)};
                     } else {
@@ -143,7 +143,7 @@ impl Viewer {
     fn reveal_file_search(&mut self) {
         let Some(index)=self.file_search.current() else { return };
         let Some(row)=self.nav.iter().position(|r|matches!(r,NavRow::File{index:i,..} if *i==index)) else { return };
-        let visible=self.comparison.view.viewport_rows().max(1.0);
+        let visible=self.nav_rows().max(1.0);
         let row=row as f32;
         if row<self.nav_scroll { self.nav_scroll=row; }
         else if row>=self.nav_scroll+visible { self.nav_scroll=(row-visible+1.0).max(0.0); }
@@ -163,14 +163,15 @@ impl Viewer {
         if pending { window.request_animation_frame(); }
     }
 
-    pub(super) fn file_search_header(&self) -> String {
+    /// The Files panel's title and what follows it.
+    pub(super) fn file_search_header(&self) -> (String, String) {
         if self.file_search.active() || !self.file_search.query().is_empty() {
             let mut status=self.file_search.status();
             if self.file_search.searching(self.set.comparisons.len()) {
                 status=status.replace("No matches","0 matches so far");
                 status.push_str(" · searching…");
             }
-            status
+            ("Changes".into(), status)
         } else { self.nav_header() }
     }
 }

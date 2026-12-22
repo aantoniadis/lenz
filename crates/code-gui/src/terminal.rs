@@ -60,16 +60,17 @@ impl ReaderView {
         if available >= ROOM * line_h() {
             let share = self.layout.terminal_permille.map_or(1.0 / 3.0, |k| k as f32 / 1000.0);
             let most = (available / line_h()).floor() - 3.0;
-            (available * share / line_h()).floor().clamp(2.0, most.max(2.0)) * line_h()
+            // Its heading is as tall as every panel's, which is more than a row.
+            ((available * share / line_h()).floor().clamp(2.0, most.max(2.0)) * line_h() + tabs_h() - line_h()).min(available - 3.0 * line_h())
         }
-        else if self.session.state().terminal().in_use() && shown[self.session.state().terminal().panel() as usize] { (bottom - toolbar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
+        else if self.session.state().terminal().in_use() && shown[self.session.state().terminal().panel() as usize] { (bottom - self.bar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
         else { 0.0 }
     }
 
     /// The bottom of the room the terminal shares with the files, and that room's height below the toolbar.
     pub(super) fn terminal_room(&self) -> (f32, f32) {
         let bottom = (self.height - self.status_h() - self.activity_height()).max(0.0);
-        (bottom, (bottom - toolbar_h() - line_h()).max(0.0))
+        (bottom, (bottom - self.body_y()).max(0.0))
     }
 
     /// The top edge and the height of the panels at the bottom (`None`: no panel), as [`ReaderView::terminal_layout`] places them.
@@ -92,7 +93,7 @@ impl ReaderView {
     /// heading, whose tabs and buttons reach the edge.
     fn on_agent_edge(&self, at: gpui::Point<Pixels>) -> bool {
         let x = f32::from(at.x);
-        f32::from(at.y) >= toolbar_h() && self.docked().is_some_and(|(side, _)| match side { Side::Left => (-EDGE..0.0).contains(&x), _ => (self.width..self.width + EDGE).contains(&x) })
+        f32::from(at.y) >= self.bar_h() && self.docked().is_some_and(|(side, _)| match side { Side::Left => (-EDGE..0.0).contains(&x), _ => (self.width..self.width + EDGE).contains(&x) })
     }
 
     /// Where `panel` is, if it is on the screen: the agents' at its side with the whole height; at the bottom both side by side, or
@@ -128,27 +129,27 @@ impl ReaderView {
         let (left, top, height) = (f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.size.height));
         let edge = self.docked().filter(|_| panel == Panel::Agents).map(|(side, _)| side);
         // At a side the heading continues the toolbar.
-        let header = if edge.is_some() { super::toolbar_h() } else { line_h() }.min(height);
+        let header = if edge.is_some() { self.bar_h() } else { tabs_h() }.min(height);
         let state = self.session.state().terminal().view(panel);
         let find_h = if state.find().is_some() { line_h().min((height-header).max(0.0)) } else { 0.0 };
         let find = (find_h > 0.0).then(|| Bounds { origin: point(px(left), px(top+header)), size: size(bounds.size.width, px(find_h)) });
         // At a side the cells leave the edge that drags free.
-        let (inset, free) = match edge { Some(Side::Left) => (0.0, EDGE), Some(_) => (EDGE, EDGE), None => (0.0, 0.0) };
+        let (inset, free) = match edge { Some(Side::Left) => (0.0, EDGE), Some(_) => (EDGE, EDGE), None => { let pad = ui_scale(12.0).min(f32::from(bounds.size.width) / 2.0); (pad, pad) } };
         let grid = Bounds { origin: point(px(left + inset), px(top + header + find_h)), size: size(bounds.size.width - px(free), px((height - header - find_h).max(0.0))) };
-        let mut right = f32::from(bounds.size.width);
+        let right = f32::from(bounds.size.width);
         // A narrow heading has signs for its buttons, so that the name in front stays readable.
         let words = self.columns(right) >= WORDS;
         let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel, "Move", "⇄"));
-        let buttons = [(hide, "Hide", "–"), (CommandId::CloseTerminal, "×", "×"), (CommandId::StopTerminal, "Stop", "■")].into_iter().chain(dock).chain([(new, "+", "+"), (CommandId::NextTerminal, "›", "›"), (CommandId::PreviousTerminal, "‹", "‹")]).map(|(id,word,sign)| {
-            let (label, pad) = if words { (word, 2) } else { (sign, 1) };
-            let width = ((label.chars().count() + pad) as f32 * self.char_w).min(right);
-            right -= width;
-            (Bounds { origin: point(px(left+right),px(top)), size: size(px(width),px(header)) }, id, label)
-        }).collect();
+        let signs: Vec<_> = [(CommandId::PreviousTerminal, "‹", "‹"), (CommandId::NextTerminal, "›", "›"), (new, "+", "+")].into_iter().chain(dock)
+            .chain([(CommandId::StopTerminal, "Stop", "■"), (CommandId::CloseTerminal, "×", "×"), (hide, "Hide", "–")]).map(|(id, word, sign)| (id, if words { word } else { sign })).collect();
+        let mut buttons = self.heading_buttons(left, right, top, signs);
+        for (b, ..) in &mut buttons { b.size.height = px(header); }
+        // The tabs end where the first button starts.
+        let right = buttons.first().map_or(right, |(b, ..)| f32::from(b.left()) - left).max(0.0);
         let active = state.active().map(|t| t.id());
         let labels: Vec<_> = state.tabs().map(|tab| if !tab.running() && !tab.status().is_empty() {format!("{} · {}",tab.title(),tab.status())} else {tab.title().into_owned()}).collect();
-        let widths: Vec<_> = labels.iter().map(|label| ((lenz_content::wrap::width(label) + 2) as f32 * self.char_w).min(right.max(self.char_w))).collect();
+        let widths: Vec<_> = labels.iter().map(|label| (self.ui.width(label, ui_size(), false) + ui_scale(20.0)).min(right.max(self.char_w))).collect();
         let selected = state.tabs().position(|t| Some(t.id()) == active).unwrap_or(0);
         let end: f32 = widths.iter().take(selected + 1).sum();
         let start: f32 = widths.iter().take(selected).sum();
@@ -572,17 +573,14 @@ impl ReaderView {
 }
 impl Paint {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, x0: f32, y0: f32, nerd: Option<&gpui::Font>, logos: &super::Logos) {
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, x0: f32, y0: f32, nerd: Option<&gpui::Font>, logos: &super::Logos, bars: &frame::Bars) {
         let offset = |b: Bounds<Pixels>| Bounds { origin: b.origin + point(px(x0),px(y0)),size:b.size };
         let bounds = offset(self.layout.bounds);
         window.with_content_mask(Some(gpui::ContentMask { bounds }),|window| {
             let (x,y,w,h) = (f32::from(bounds.left()),f32::from(bounds.top()),f32::from(bounds.size.width),f32::from(bounds.size.height));
             lenz_gpui::fill(window,x,y,w,h,palette.bg);
             let header = self.layout.header;
-            // A line of the heading in the middle of its height, which is the line's own at the bottom.
-            let middle = ((header-line_h())/2.0).max(0.0);
-            lenz_gpui::fill(window,x,y,w,header,palette.header_bg);
-            if header > line_h() { lenz_gpui::fill(window,x,y+header-1.0,w,1.0,palette.border); }
+            bars.paint_heading(window,cx,(x,y,w,header),palette.header_bg);
             lenz_gpui::fill(window,x,y,w,1.0,if self.focused {palette.accent} else {palette.border});
             if self.layout.bounds.left() > px(0.0) { lenz_gpui::fill(window,x,y+1.0,1.0,h,palette.border); }
             if self.layout.bounds.left() < px(0.0) { lenz_gpui::fill(window,x+w-1.0,y+1.0,1.0,h,palette.border); }
@@ -592,7 +590,7 @@ impl Paint {
                 window.paint_quad(gpui::quad(b,px(6.0),gpui::rgb(fill),px(1.0),edge,Default::default()));
                 if let Some((icon,name)) = id.agent() {
                     let (x,y) = (f32::from(b.left())+2.0*self.char_w,f32::from(b.top())+line_h()*0.25);
-                    super::paint_icon(window,cx,nerd,logos,b,palette,super::icons::adapt(icon),x,y);
+                    super::paint_icon(window,cx,nerd,logos,b,palette,super::icons::adapt(icon),x,y,line_h());
                     // One that cannot start has a faint icon too.
                     if !on { window.paint_quad(gpui::fill(Bounds { origin: point(px(x),px(y)), size: size(px(super::icons::SIZE),px(line_h())) },gpui::rgba(palette.header_bg << 8 | 0x99))); }
                     lenz_gpui::text(window,cx,m,x+super::icon_w(true),y,name,if *on {palette.fg} else {palette.dim});
@@ -603,17 +601,13 @@ impl Paint {
                 let b = offset(*b);
                 window.with_content_mask(Some(gpui::ContentMask { bounds:b }),|window| {
                     let (x,y,w) = (f32::from(b.left()),f32::from(b.top()),f32::from(b.size.width));
-                    if *active { lenz_gpui::fill(window,x,y+1.0,w,(header-if middle > 0.0 {2.0} else {1.0}).min(h),palette.selected_bg); }
-                    lenz_gpui::text(window,cx,m,x+self.char_w,y+middle,label,if *active {palette.accent} else {palette.fg});
+                    if *active { lenz_gpui::fill(window,x,y+1.0,w,header-1.0,palette.bg); }
+                    let ink = if *active { palette.ink(palette.bg).strong } else { bars.chrome.ink.normal };
+                    bars.ui.text(window,cx,x+ui_scale(10.0),y,header,label,ui_size(),false,ink);
                 });
             }
             for (b,id,label) in &self.layout.buttons {
-                let b = offset(*b);
-                if b.size.width <= px(0.0) { continue; }
-                window.with_content_mask(Some(gpui::ContentMask { bounds:b }),|window| {
-                    let free = f32::from(b.size.width)-label.chars().count() as f32*self.char_w;
-                    lenz_gpui::text(window,cx,m,f32::from(b.left())+(free/2.0).max(0.0),f32::from(b.top())+middle,label,if self.disabled.contains(id) {palette.dim} else {palette.accent});
-                });
+                bars.paint_heading_button(window,cx,x0,y0,*b,*id,label,!self.disabled.contains(id));
             }
             if let Some((query,label)) = &self.find && let Some(find) = self.layout.find {
                 let find = offset(find);

@@ -399,7 +399,7 @@ fn gui_a_canvas_fits_narrow_and_tiny_windows_in_both_themes(cx: &mut TestAppCont
 #[gpui::test]
 fn gui_the_key_stays_at_the_foot_of_the_pane(cx: &mut TestAppContext) {
     let (f, mut v, root) = shown(cx, total());
-    v.simulate_resize(size(px(1100.0), px(600.0)));
+    v.simulate_resize(size(px(1100.0), px(680.0)));
     v.simulate_keystrokes("e end");
     let l = canvas(&mut v, &f);
     assert!(l.placed.most > 0.0 && l.chart.key.iter().any(|k| k.sign == Sign::Here) && l.chart.key.iter().any(|k| k.sign == Sign::Track(Sure::Confirmed)), "{:?}", l.chart.key);

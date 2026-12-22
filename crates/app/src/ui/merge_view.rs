@@ -72,7 +72,6 @@ pub(super) struct MergeFrame {
     horizontal:[f32;3],
     connectors: [Vec<Connector>; 2],
     controls: Vec<(f32, f32, &'static str, bool)>,
-    headers: [String; 3],
     /// The banner: a question, or (`true`) a failed save in red.
     ask: Option<(String, bool)>,
     find_input:Option<crate::field_edit::Snapshot>,
@@ -272,7 +271,6 @@ impl Viewer {
                 if done { "ctrl-enter" } else { "ctrl-s" }
             ),
         });
-        let headers = s.headers();
         s.controls = placed;
         s.row_blocks = row_blocks;
         s.pane_w = pane_w;
@@ -286,7 +284,6 @@ impl Viewer {
             panes: painted,
             connectors,
             controls,
-            headers,
             ask,
             find_input:if s.ask.is_none()&&s.error.is_none()&&s.find_editing(){s.find_query().map(|q|if native_active {self.field_native.snapshot(q,s.find_cursor(),(self.panes.viewport[0]/self.char_w.max(1.0)).max(0.0) as usize)} else {s.find_cursor().snapshot(q,(self.panes.viewport[0]/self.char_w.max(1.0)).max(0.0) as usize)})}else{None},
             current,
@@ -590,25 +587,17 @@ pub(super) fn paint(palette: &theme::Palette,
     window: &mut Window,
     cx: &mut App,
     font: &Font,
+    ui: &Ui,
     x0: f32,
     top: f32,
     w: f32,
     h: f32,
     f: &MergeFrame,
 ) {
-    let bounds = Bounds {
-        origin: point(px(x0), px(top)),
-        size: size(px(w), px(h)),
-    };
     fill(window, x0, top, w, h, palette.bg);
     let widths=f.widths;
     let xs = [x0, x0 + widths[0] + GUTTER_W, x0 + widths[0]+widths[1]+2.0*GUTTER_W];
-    fill(window, x0, top, w, hdr_h(), palette.header_bg);
-    for (i, head) in f.headers.iter().enumerate() {
-        window.with_content_mask(Some(clip(bounds, xs[i], widths[i])), |window| {
-            text(window, cx, font, xs[i] + 8.0, top + 2.0, head, palette.fg)
-        });
-    }
+    header_strip(window, palette, x0, top, w);
     let y0 = top + hdr_h();
     let body = Bounds {
         origin: point(px(x0), px(y0)),
@@ -647,25 +636,16 @@ pub(super) fn paint(palette: &theme::Palette,
         );
     }
     for (i, (x, connectors)) in xs.iter().zip(&f.connectors).enumerate() {
-        fill(window, x + widths[i], y0, GUTTER_W, h - hdr_h(), palette.gutter_bg);
+        fill(window, x + widths[i], y0, GUTTER_W, h - hdr_h(), palette.bg);
         paint_bands(palette, window, body, *x, [widths[i],widths[i+1]], connectors);
     }
     window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
         for &(x, y, glyph, auto) in &f.controls {
             let (cx_, cy) = (x0 + x, y0 + y);
-            fill(
-                window,
-                cx_ - 1.0,
-                cy + 1.0,
-                16.0,
-                line_h() - 2.0,
-                if auto {
-                    palette.banner_bg
-                } else {
-                    palette.status_bg
-                },
-            );
-            text(window, cx, font, cx_ + 2.0, cy, glyph, palette.accent);
+            let ground = if auto { palette.banner_bg } else { palette.raised().0 };
+            lenz_gpui::ui::outline(window, cx_ - 1.0, cy + 1.0, 16.0, line_h() - 2.0, 4.0, ground, palette.border);
+            let icon = match glyph { "≫" => icons::CHEVRON_RIGHT, "≪" => icons::CHEVRON_LEFT, "✕" => icons::CLOSE, _ => icons::DISCARD };
+            ui.icon(window, cx, cx_ + 1.0, cy, line_h(), icon, 12.0, palette.ink(ground).normal);
         }
     });
     for bar in &f.bars { super::scrollbars::paint(palette, window, bar); }
@@ -919,7 +899,7 @@ pub(crate) mod gui_tests {
             );
             viewer.update(&mut cx, |v, _| {
                 let frame = v.merge_frame(12.0, [300.0;3]).unwrap();
-                assert!(frame.headers[1].contains("Result"));
+                assert!(v.merge_heads()[1].0=="Result");
                 assert!(!frame.panes[1].is_empty());
             });
         }

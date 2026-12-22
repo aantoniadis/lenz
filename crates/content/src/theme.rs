@@ -96,8 +96,8 @@ pub const DARCULA: Palette = Palette {
     accent: 0xCC7832,
     error: 0xD25252,
     blame_new: 0x4E6A8C,
-    block: [0x294436, 0x484A4A, 0x385570, 0x45302B],
-    inline: [0x3C6B48, 0x656E76, 0x4E78A8, 0x6B3C35],
+    block: [0x294436, 0x404243, 0x2F4254, 0x45302B],
+    inline: [0x3C6B48, 0x5A6167, 0x426486, 0x6B3C35],
     edge: [0x5C9A6C, 0x8A8F94, 0x6A93C8, 0xC75450],
     status: [0x629755, 0x8C8C8C, 0x6897BB, 0x9876AA, 0xD25252],
     // IntelliJ's Darcula console hues: its error red, change green and blue, constant purple, a muted yellow and teal.
@@ -140,8 +140,8 @@ pub const LIGHT: Palette = Palette {
     accent: 0x0033B3,
     error: 0xC7222D,
     blame_new: 0xC6DAF7,
-    block: [0xBAEEBA, 0xCBCBCB, 0xBCCFF9, 0xFFD5CC],
-    inline: [0x8FDB8F, 0xA9A9A9, 0x8EAEF5, 0xFFB0A1],
+    block: [0xD3F3D3, 0xE4E4E4, 0xDBE6FC, 0xFFE3DD],
+    inline: [0xA5E3A5, 0xC6C6C6, 0xB0C8F8, 0xFFC0B4],
     edge: [0x56A556, 0x999999, 0x6F95E6, 0xE0614F],
     status: [0x067D17, 0x6C6C6C, 0x0032A0, 0x871094, 0xC7222D],
     // The Light theme's own error red, change green, number blue and constant purple, with a dark yellow and teal.
@@ -195,6 +195,19 @@ pub fn readable_on(&self, color: u32, fill: u32) -> u32 {
     if contrast(color, fill) >= 3.0 { color } else { self.fg }
 }
 
+/// The interface's text levels on `fill`, the theme's own colours moved toward its text until they read there.
+pub fn ink(&self, fill: u32) -> Ink {
+    let end = if luminance(fill) < 0.4 { 0xffffff } else { 0x000000 };
+    let secondary = readable(self.dim, fill, self.fg, 4.5);
+    Ink { strong: mix(self.fg, end, 0.45), normal: self.fg, secondary, disabled: readable(mix(secondary, fill, 0.4), fill, self.fg, 3.0) }
+}
+
+/// The fill and text of a view's one main button: the accent, deep enough for white text or light enough for black.
+pub fn primary(&self) -> (u32, u32) {
+    let text = if contrast(0xffffff, self.accent) >= contrast(0x000000, self.accent) { 0xffffff } else { 0x000000 };
+    (readable(self.accent, text, 0xffffff - text, 4.5), text)
+}
+
 /// Popups, the palette and menus: a background lifted off the toolbar and panes, and a border that reads on it.
 pub fn raised(&self) -> (u32, u32) {
     // dark themes lift the popup off the toolbar; light ones use white and let the border carry the edge
@@ -215,6 +228,18 @@ pub fn menu_selected(&self, fill: u32) -> u32 {
     if contrast(tint(t), fill) > contrast(self.selected_bg, fill) { tint(t) } else { self.selected_bg }
 }
 
+}
+
+/// The interface's text levels on one background ([`Palette::ink`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ink {
+    /// Titles and what is on or selected.
+    pub strong: u32,
+    pub normal: u32,
+    /// Text that supports: hints, shortcuts, second lines. At 4.5:1 or better.
+    pub secondary: u32,
+    /// Controls that cannot act now. At 3:1 or better.
+    pub disabled: u32,
 }
 
 /// `a` moved `t` of the way to `b`, per channel.

@@ -587,8 +587,11 @@ Completion rows show their kinds, separate adjacent kind groups and emphasize ma
 the server's ranking. Their documentation renders Markdown and syntax-highlighted code, with scrolling instead
 of a short truncated excerpt. Wheel over the documentation, or use Alt+PageUp/PageDown/Home/End, to read it;
 changing the selected suggestion starts its documentation at the top.
-The toolbar keeps navigation and the branch selector above the tabs, with a visible app menu. Find and comparison actions live in their menus and shortcuts.
-The footer separates language-server status, the current message, cursor position and Commands; only a cell that
+The top bar holds the app menu, Back and Forward, the project, the branch selector and, in the middle, the field that opens
+Search Everywhere on its actions (Ctrl+Shift+P); an action that cannot run now is listed after the others until you type.
+Split Right and the shown tab's menu are at the end of the tabs. Find and comparison actions live in their menus and shortcuts.
+The status bar starts with switches for the Explorer, Terminal, Results and Problems panels, then has the current message,
+language-server status and the cursor position; only a cell that
 shows something is a control (the position opens Go to Line). Long messages end with an ellipsis; click the message,
 **Details** at the right (in windows wide enough for it) or use **Status details…** (Shift+F2) for a wrapped,
 scrollable snapshot: what needs attention first, then **File**,
@@ -665,7 +668,7 @@ Choose **Change theme** from ☰ (or Find Action). The chooser works like Diff: 
 
 Text edits stay in drafts until Save; explicit file operations and Git checkout can change files on disk. Lenz Code shares Diff's theme choice in
 `$XDG_CONFIG_HOME/lenz/appearance.json`, user themes in `lenz/themes`, and font preferences
-(`[gui] font_family`, `font_size`, `reading_font`) in `lenz/settings.toml`.
+(`[gui] font_family`, `font_size`, `ui_font_size`, `reading_font`) in `lenz/settings.toml`.
 `LENZ_THEME` overrides `LENZ_APPEARANCE`, followed by `LENZ_CODE_THEME` and `LENZ_CODE_APPEARANCE`,
 then the compatibility variables `LENZ_READER_THEME` and `LENZ_READER_APPEARANCE`. Lenz Code's old
 appearance files and user themes (in `lenz-code`, then `lenz-reader`) remain read-only fallbacks when the
@@ -674,7 +677,7 @@ Saved appearance and font changes reach other processes on their next launch; Om
 See [Themes](../themes.md) for the full precedence and format. Lenz Code's other settings remain independent.
 Files over 5 MiB or 100,000 lines open in large-file mode: read in full, without syntax highlighting.
 
-The explorer is its own panel left of the files panel (the tabs sit over the text). The toolbar's first button, or
+The explorer is its own panel left of the files panel (the tabs sit over the text). The status bar's first switch, or
 Ctrl+B, shows and hides it; Ctrl+Shift+E focuses it. Its target button selects the opened file, opening the folders
 above it. With **Explorer: Always Select Opened File** on (the command menu or Find Action; off by default, remembered)
 it does so by itself whenever the active file changes: opening a file, switching tabs, Back/Forward or a definition;

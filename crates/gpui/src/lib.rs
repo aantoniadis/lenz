@@ -11,11 +11,13 @@ mod xkb_compose_test;
 
 pub mod find;
 pub mod field;
+pub mod icons;
 pub mod image;
 pub mod markdown;
 pub mod popup;
 pub mod scroll;
 pub mod tree;
+pub mod ui;
 
 use std::ops::Range;
 
@@ -46,7 +48,7 @@ pub fn cell_w(font_size: f32) -> f32 { font_size * 0.6 }
 struct IconFont;
 impl gpui::Global for IconFont {}
 
-/// Lenz Icons, embedded: the codicons Lenz SQL and the find widget draw, and a histogram (CC BY 4.0; see
+/// Lenz Icons, embedded: the codicons the windows draw ([`icons`]), and a histogram (CC BY 4.0; see
 /// `LICENSE-FONTS`). Registered in the app's text system when first drawn, so icons never depend on installed fonts.
 /// Its glyphs are an em wide, on the baseline.
 pub fn icon_font(cx: &mut App) -> Font {
@@ -187,12 +189,13 @@ pub fn colored_text(
 }
 
 /// A numbered row at `x..x + w` of a pane whose rows start at `bounds`' top: the number, then the text scrolled
-/// left by `hscroll` under it, with the selection over the row's own backgrounds and the caret on top.
+/// left by `hscroll` under it, with the selection over the row's own backgrounds and the caret on top. `number` is
+/// the colour of the line number.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_row(window: &mut Window, cx: &mut App, m: Metrics, palette: &Palette, bounds: Bounds<Pixels>, x: f32, w: f32, hscroll: f32, row: &TextRow) {
+pub fn paint_row(window: &mut Window, cx: &mut App, m: Metrics, palette: &Palette, bounds: Bounds<Pixels>, x: f32, w: f32, hscroll: f32, row: &TextRow, number: u32) {
     let y = f32::from(bounds.origin.y) + row.y * m.line_h;
     if row.number > 0 {
-        text(window, cx, m, x + 6.0, y, &format!("{:>6}", row.number), palette.num_fg); // 0: a wrapped line's next row
+        text(window, cx, m, x + 6.0, y, &format!("{:>6}", row.number), number); // 0: a wrapped line's next row
     }
     window.with_content_mask(Some(clip(bounds, x + m.num_w + 4.0, w - m.num_w - 4.0)), |window| {
         let tx = text_x(m, x, hscroll);

@@ -53,6 +53,24 @@ pub fn title(spec: &Spec, refs: Option<&Refs>, stashes: &[Stash], pr: Option<(u6
     }
 }
 
+/// What a comparison's two sides are called, for its header; `None` for two folders or files, which go by their paths.
+pub fn sides(spec: &Spec, refs: Option<&Refs>) -> Option<[String; 2]> {
+    let Spec::Git { cached, revs, .. } = spec else { return None };
+    let name = |rev: &str| if rev == "HEAD" { "HEAD".to_string() } else { name(rev, refs) };
+    let older = |rev: &str| match rev.strip_suffix("^1") { Some(newer) => format!("before {}", name(newer)), None if rev == EMPTY_TREE => "nothing".into(), None => name(rev) };
+    Some(match revs.as_slice() {
+        [] if *cached => ["HEAD".into(), "Index".into()],
+        [] => ["Index".into(), "Working tree".into()],
+        [only] => match (only.split_once("..."), only.split_once("..")) {
+            (Some((a, b)), _) => [format!("{} (split point)", name(a)), name(b)],
+            (None, Some((a, b))) => [name(a), name(b)],
+            (None, None) => [older(only), if *cached { "Index".into() } else { "Working tree".into() }],
+        },
+        [left, right] => [older(left), name(right)],
+        _ => return None,
+    })
+}
+
 fn is_id(rev: &str) -> bool { rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) }
 fn short(rev: &str) -> &str { rev.get(..7).unwrap_or(rev) }
 
@@ -97,6 +115,18 @@ mod tests {
         ].into_iter().collect())
     }
     fn text(spec: &Spec) -> String { title(spec, Some(&refs()), &[], None).unwrap().text }
+
+    #[test]
+    fn a_header_names_both_sides() {
+        let sides = |spec: &Spec| super::sides(spec, Some(&refs())).map(|s| s.join(" | "));
+        assert_eq!(sides(&git(&["HEAD"])).as_deref(), Some("HEAD | Working tree"));
+        assert_eq!(sides(&Spec::Git { cached: true, revs: Vec::new(), paths: Vec::new(), untracked: false }).as_deref(), Some("HEAD | Index"));
+        assert_eq!(sides(&git(&[])).as_deref(), Some("Index | Working tree"));
+        assert_eq!(sides(&git(&[&format!("{A}^1"), A])).as_deref(), Some("before main | main"));
+        assert_eq!(sides(&git(&[EMPTY_TREE, B])).as_deref(), Some("nothing | v0.2.0"));
+        assert_eq!(sides(&git(&["main...v0.2.0"])).as_deref(), Some("main (split point) | v0.2.0"));
+        assert_eq!(sides(&Spec::Plain { left: "old".into(), right: "new".into() }), None);
+    }
 
     #[test]
     fn one_commit_prefers_the_current_branch_then_shows_its_sha() {

@@ -31,7 +31,7 @@ fn gui_tree_errors_preserve_names_dirty_git_marks_and_folder_arrow_hits(cx: &mut
     }
     let arrow = f.view.read_with(&v, |r,_| {
         let index = r.session.state().tree_rows().position(|row| &*row.name == "sub").unwrap() - r.tree_scroll;
-        point(px(8.0),px(toolbar_h() + line_h() + (index as f32 + 0.5)*line_h()))
+        point(px(8.0),px(body_top() + (index as f32 + 0.5) * tree_h()))
     });
     v.simulate_click(arrow,Modifiers::default()); draw(&mut v);
     assert!(!f.view.read_with(&v, |r,_| r.tree_lines(usize::MAX).iter().any(|row| row.name == "bad.rs")), "error decoration does not move the folder arrow hit");

@@ -1,5 +1,5 @@
-"""Builds assets/fonts/LenzIcons.ttf: a subset of VS Code's codicons (CC BY 4.0) with every glyph Lenz SQL and the
-find widget draw, renamed, plus one drawn histogram glyph at U+E000 in codicons' style. See assets/fonts/SOURCES.md.
+"""Builds assets/fonts/LenzIcons.ttf: a subset of VS Code's codicons (CC BY 4.0) with every glyph the desktop
+windows draw, renamed, plus one drawn histogram glyph at U+E000 in codicons' style. See assets/fonts/SOURCES.md.
 
     python3 scripts/lenz-icons.py codicon.ttf assets/fonts/LenzIcons.ttf   (needs fontTools)
 """
@@ -21,6 +21,10 @@ CODEPOINTS = [
     0xeb37, 0xeac5, 0xeb11, 0xeb15, 0xeb74,
     # The find widget (gpui find.rs).
     0xeab4, 0xeab6, 0xeab1, 0xeb7e, 0xeb38, 0xeaa1, 0xea9a, 0xeb85, 0xea76, 0xeb2e, 0xeb3d, 0xeb3c,
+    # The frame every window shares: its top bar, panel headers and status bar (gpui icons.rs).
+    0xea9b, 0xea9c, 0xeb52, 0xeb51, 0xeb32, 0xec6f, 0xea82, 0xeaf0, 0xea7b, 0xebb0, 0xea6c, 0xea75, 0xea85, 0xebf8, 0xea7c,
+    0xeab7, 0xeab5, 0xec10, 0xeb53, 0xeb9d, 0xeafc, 0xea64, 0xea66, 0xeae1, 0xebaa, 0xeb50, 0xea6b,
+    0xeb56,
 ]
 HISTOGRAM = 0xe000
 FAMILY = 'Lenz Icons'

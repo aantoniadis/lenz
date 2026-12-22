@@ -318,7 +318,7 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     let mut v = visual(cx, &f);
     let row = |v: &VisualTestContext, name: &str| f.view.read_with(v, |r, _| {
         let i = r.session().state().tree_rows().position(|row| &*row.path == name).unwrap() - r.tree_scroll;
-        point(px(20.0), px(toolbar_h() + line_h() * (i as f32 + 1.5)))
+        point(px(20.0), px(body_top() + tree_h() * (i as f32 + 0.5)))
     });
     f.view.update(&mut v, |r, cx| r.dispatch(Command::ToggleDir("lib".into()), cx));
     draw(&mut v);

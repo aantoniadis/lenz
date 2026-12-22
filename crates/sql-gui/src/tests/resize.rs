@@ -85,8 +85,8 @@ fn after_a_drag_and_a_resize_to_a_tiny_window_the_grid_keeps_end_then_up_in_view
         draw(&mut f.v);
         let at = read(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).map(|s| s.cursor.0));
         assert_eq!(at, Some(58));
-        let (cell, summary) = (f.v.debug_bounds("value-58-0").expect("the cursor's row is drawn"), f.v.debug_bounds("summary").unwrap());
-        assert!(cell.bottom() <= summary.top() + px(1.0), "{cell:?} over {summary:?}");
+        let (cell, pane) = (f.v.debug_bounds("value-58-0").expect("the cursor's row is drawn"), f.v.debug_bounds("pane").unwrap());
+        assert!(cell.bottom() <= pane.bottom() + px(1.0), "{cell:?} below {pane:?}");
     }
     // Tiny: Escape and the menu still work.
     f.v.simulate_resize(size(px(160.0), px(90.0)));
@@ -136,7 +136,7 @@ fn drawn_icons() -> Vec<char> {
     let controls = [Control::Option(FindOption::Case), Control::Option(FindOption::Word), Control::Option(FindOption::Regex), Control::Previous,
         Control::Next, Control::InSelection, Control::Close, Control::PreserveCase, Control::Replace, Control::ReplaceAll];
     let find = controls.iter().map(|c| c.glyph(false).0).chain([Control::ToggleReplace.glyph(true).0, Control::ToggleReplace.glyph(false).0]);
-    let pane = [crate::chart::TABLE, crate::chart::CHART, crate::chart::SAVE].into_iter().chain(crate::chart::KINDS.iter().map(|(_, g)| *g));
+    let pane = [crate::chart::TABLE, crate::chart::CHART, crate::glyphs::EXPORT].into_iter().chain(crate::chart::KINDS.iter().map(|(_, g)| *g));
     panel.into_iter().chain(find).chain(pane).chain(crate::EDIT_GLYPH.chars()).chain(crate::glyphs::ALL.iter().copied()).collect()
 }
 

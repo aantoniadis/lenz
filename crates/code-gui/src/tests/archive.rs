@@ -20,7 +20,7 @@ fn row_point(v: &VisualTestContext, f: &Fixture, name: &str) -> gpui::Point<Pixe
             });
         point(
             px(6.0 + (row.depth as f32 * 2.0 + 0.5) * r.char_w),
-            px(toolbar_h() + line_h() * ((index - r.tree_scroll) as f32 + 1.5)),
+            px(body_top() + tree_h() * ((index - r.tree_scroll) as f32 + 0.5)),
         )
     })
 }
@@ -87,7 +87,7 @@ fn gui_archive_constructor_tree_entry_edit_and_save_preserve_container(cx: &mut 
             .any(|row| row.name.as_ref() == "src")
     });
     let mut v = visual(cx, &f);
-    v.simulate_resize(size(px(240.0), px(180.0)));
+    v.simulate_resize(size(px(240.0), px(220.0)));
     draw(&mut v);
     f.view.read_with(&v, |r, _| {
         assert!(

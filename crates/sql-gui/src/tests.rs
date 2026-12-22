@@ -2,7 +2,7 @@
 //! databases, keys and clicks reaching the core only as commands, and files on disk unchanged unless saved.
 use std::path::{Path, PathBuf};
 
-use code_core::session::{Command as Code, CommandId, Selection};
+use code_core::session::{Command as Code, Selection};
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px, size};
 use sql_core::{Area, Command, Config, Dialog, MENU, Results, State};
 
@@ -105,19 +105,11 @@ fn click(f: &mut Fixture, selector: &str) {
     f.v.simulate_click(bounds.center(), Modifiers::none());
 }
 
-/// No drawn toolbar button or status item belongs to a command Lenz SQL hides, the language server item is
-/// empty and the SQL item is Lenz SQL's status.
+/// Lenz Code's view draws no bar of its own: the window's top bar and status bar are Lenz SQL's.
 fn assert_host_chrome(f: &mut Fixture) {
     draw(&mut f.v);
-    let (hidden, cells, status) = read(f, |w, cx| {
-        let view = w.editor.read(cx);
-        let state = view.session().state();
-        let hidden: Vec<CommandId> = view.nav_buttons().into_iter().map(|b| b.2).filter(|&id| state.hidden(id)).collect();
-        (hidden, view.status_cells_for_test(), w.sql.status(view.session()))
-    });
-    assert!(hidden.is_empty(), "hidden toolbar buttons drawn: {hidden:?}");
-    assert_eq!(cells[0], "", "no language server item");
-    assert_eq!(cells[3], status, "the SQL item is Lenz SQL's status");
+    assert_eq!(read(f, |w, cx| w.editor.read(cx).commands_button_for_test()), None);
+    for id in ["app-menu", "nav-back", "command-field", "panel-switch"] { assert!(f.v.debug_bounds(id).is_some(), "{id} is drawn"); }
 }
 
 #[gpui::test]
@@ -127,7 +119,7 @@ fn the_window_draws_empty_and_connected_at_any_size_with_only_lenz_sqls_chrome(c
         f.v.simulate_resize(size(px(w), px(h)));
         draw(&mut f.v);
     }
-    assert!(f.v.debug_bounds("results-hint").is_some(), "the empty pane says where connections go");
+    assert!(f.v.debug_bounds("start").is_some(), "the start screen offers a connection");
     assert!(read(&mut f, |w, _| w.sql.connections_hint()).contains("Add Connection"));
     f.v.simulate_keystrokes("ctrl-enter");
     assert!(read(&mut f, |w, _| w.sql.notice().is_some()), "Run without a file says why");
@@ -138,21 +130,20 @@ fn the_window_draws_empty_and_connected_at_any_size_with_only_lenz_sqls_chrome(c
     assert_eq!(read(&mut f, |w, cx| w.sql.status(w.session(cx))), "Numbers · SQLite · read-only");
     assert!(f.v.debug_bounds("results-hint").is_some());
     assert_host_chrome(&mut f);
-    // Lenz Code's view lays out in the room above the pane, so its painted status bar is not under the pane.
-    let pane = f.v.debug_bounds("pane").unwrap();
-    let commands = read(&mut f, |w, cx| w.editor.read(cx).commands_button_for_test()).unwrap();
-    assert!(commands.bottom() <= pane.top(), "Lenz Code's status bar {commands:?} is above the pane {pane:?}");
+    // Lenz Code's view is between the top bar and the pane, and the status bar under both.
+    let (top, pane, status) = (f.v.debug_bounds("app-menu").unwrap(), f.v.debug_bounds("pane").unwrap(), f.v.debug_bounds("panel-switch").unwrap());
+    let run = f.v.debug_bounds("Run").expect("Run beside the console's tabs");
+    assert!(top.bottom() <= run.top() && run.bottom() <= pane.top() && pane.bottom() <= status.top(), "{top:?} {run:?} {pane:?} {status:?}");
     for (w, h) in [(240.0, 160.0), (80.0, 40.0)] {
         f.v.simulate_resize(size(px(w), px(h)));
         draw(&mut f.v);
     }
-    // In a narrow window the message ends, shortened, before Commands: it never runs under it.
-    f.v.simulate_resize(size(px(640.0), px(480.0)));
+    // In a narrow window the message ends, shortened, before the caret's place: it never runs under it.
+    f.v.simulate_resize(size(px(360.0), px(480.0)));
     f.v.simulate_keystrokes("ctrl-enter");
     settle(&mut f, |w, _| !w.sql.busy());
-    draw(&mut f.v);
-    let ((message, text), commands) = read(&mut f, |w, cx| (w.editor.read(cx).status_message_for_test(), w.editor.read(cx).commands_button_for_test().unwrap()));
-    assert!(!text.is_empty() && message.right() <= commands.left(), "{text:?} at {message:?} runs under Commands at {commands:?}");
+    let (message, position) = (f.v.debug_bounds("status-message").expect("the outcome"), f.v.debug_bounds("status-position").expect("the caret's place"));
+    assert!(message.right() <= position.left() && position.right() <= px(360.0), "{message:?} {position:?}");
 }
 
 #[gpui::test]
@@ -197,14 +188,15 @@ fn run_file_marks_the_running_statement_and_ctrl_f2_stops_it(cx: &mut TestAppCon
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     draw(&mut f.v);
-    let (range, mark, cells) = read(&mut f, |w, cx| {
+    let (range, mark, running) = read(&mut f, |w, cx| {
         let view = w.editor.read(cx);
         let state = view.session().state();
-        (w.sql.running().unwrap().1, state.host_mark(state.active().unwrap()), view.status_cells_for_test())
+        (w.sql.running().unwrap().1, state.host_mark(state.active().unwrap()), w.sql.running_status())
     });
     assert_eq!(&text[range.clone()], ENDLESS);
     assert_eq!(mark, Some(range), "the running statement is marked in the frame's state");
-    assert!(cells[3].starts_with("Running statement 2 of 3"), "{cells:?}");
+    assert!(running.as_deref().is_some_and(|t| t.starts_with("Running statement 2 of 3")), "{running:?}");
+    assert!(f.v.debug_bounds("status-run").is_some());
     f.v.simulate_keystrokes("ctrl-f2");
     settle(&mut f, |_, _| true);
     assert_eq!(states(&mut f), [State::Done, State::Stopped, State::Skipped]);
@@ -308,11 +300,11 @@ fn the_grid_follows_the_cursor_to_a_column_past_its_right_edge_and_back(cx: &mut
     assert!(cell.left() >= pane.left() && cell.right() <= pane.right() + px(1.0), "{cell:?} inside {pane:?}");
     let number = f.v.debug_bounds("row-0").expect("the first row's number");
     assert!(number.left() >= pane.left(), "the row numbers back in view: {number:?} in {pane:?}");
-    // Down the rows the cursor's stays above the summary.
+    // Down the rows the cursor's stays inside the pane.
     for _ in 0..40 { f.v.simulate_keystrokes("down"); }
     draw(&mut f.v);
-    let (cell, summary) = (f.v.debug_bounds("value-40-0").expect("the cursor's row"), f.v.debug_bounds("summary").expect("the summary"));
-    assert!(cell.bottom() <= summary.top() + px(1.0), "{cell:?} over the summary {summary:?}");
+    let cell = f.v.debug_bounds("value-40-0").expect("the cursor's row");
+    assert!(cell.bottom() <= pane.bottom() + px(1.0), "{cell:?} below the pane {pane:?}");
 }
 
 /// A paste with the Database panel holding the keys reaches neither the console nor the panel's search, as in the
@@ -385,7 +377,7 @@ fn the_menu_lists_lenz_sqls_commands_and_a_dialog_holds_the_keys(cx: &mut TestAp
     assert_eq!(dialog(&mut f), None);
     // A click beside a dialog closes it.
     f.v.simulate_resize(size(px(800.0), px(600.0)));
-    click(&mut f, "Commands");
+    click(&mut f, "command-field");
     draw(&mut f.v);
     f.v.simulate_click(point(px(2.0), px(590.0)), Modifiers::none());
     assert_eq!(dialog(&mut f), None);
@@ -627,14 +619,15 @@ fn the_connection_form_adds_tests_edits_and_deletes_through_clicks_and_keys(cx: 
     assert_eq!(dialog(&mut f), None);
     assert_eq!(std::fs::read_to_string(&list).unwrap(), format!("{before}\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"));
     assert!(read(&mut f, |w, _| w.sql.consoles().join("bee/console.sql").exists()));
-    // PostgreSQL: a click on a focused field with choices takes the next; the password shows as dots.
+    // PostgreSQL: a click on a choice picks it, Left and Right step through them; the password shows as dots.
     menu(&mut f, &Command::AddConnection);
     click(&mut f, "kind-postgresql");
     assert!(f.v.debug_bounds("field-host").is_some());
-    click(&mut f, "field-tls");
+    let tls = |f: &mut Fixture, choice: &str| { let i = form(f).choices(sql_core::Field::Tls).unwrap().iter().position(|c| *c == choice).unwrap(); click(f, &format!("choice-tls-{i}")); };
+    tls(&mut f, "verify-full");
     f.v.simulate_keystrokes("x");
     assert_eq!(form(&mut f).value(sql_core::Field::Tls), "verify-full", "a field with choices takes no typing");
-    click(&mut f, "field-tls");
+    tls(&mut f, "disable");
     assert_eq!(form(&mut f).value(sql_core::Field::Tls), "disable");
     f.v.simulate_keystrokes("left");
     assert_eq!(form(&mut f).value(sql_core::Field::Tls), "verify-full");
@@ -644,15 +637,15 @@ fn the_connection_form_adds_tests_edits_and_deletes_through_clicks_and_keys(cx: 
     f.v.simulate_keystrokes("escape");
     assert_eq!(dialog(&mut f), None);
     assert!(!config.join("secrets.toml").exists(), "Cancel stores no password");
-    // Redshift: port 5439; a click steps its password's source between the keyring and secrets.toml only.
+    // Redshift: port 5439; its password's source is the keyring or secrets.toml only.
     menu(&mut f, &Command::AddConnection);
     click(&mut f, "kind-redshift");
     assert_eq!(form(&mut f).value(sql_core::Field::Port), "5439");
-    click(&mut f, "field-secret");
-    click(&mut f, "field-secret");
+    click(&mut f, "choice-secret-1");
     assert_eq!(form(&mut f).value(sql_core::Field::Secret), "plaintext");
-    click(&mut f, "field-secret");
-    assert_eq!(form(&mut f).value(sql_core::Field::Secret), "keyring", "never none");
+    assert!(f.v.debug_bounds("choice-secret-2").is_none(), "never none");
+    click(&mut f, "choice-secret-0");
+    assert_eq!(form(&mut f).value(sql_core::Field::Secret), "keyring");
     f.v.simulate_keystrokes("escape");
     // Edit renames, keeping the folder by its id.
     menu(&mut f, &Command::EditConnection);
@@ -682,7 +675,7 @@ fn panel_rows(f: &mut Fixture) -> Vec<String> {
 fn row_point(f: &mut Fixture, i: usize, x: f32) -> gpui::Point<gpui::Pixels> {
     draw(&mut f.v);
     let rows = f.v.debug_bounds("panel-rows").expect("the panel's rows are drawn");
-    let (line, top) = read(f, |w, _| (w.line_h(), w.panel_top));
+    let (line, top) = read(f, |w, _| (w.tree_h(), w.panel_top));
     point(rows.origin.x + rows.size.width * x, rows.origin.y + px(line * ((i - top) as f32 + 0.5)))
 }
 
@@ -719,12 +712,9 @@ fn each_connection_kind_shows_its_logo_and_hiding_the_panel_releases_them(cx: &m
 fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_keys(cx: &mut TestAppContext) {
     let mut f = fixture(cx, Some(NUMBERS));
     assert_host_chrome(&mut f);
-    // Lenz Code's view, its menu first, starts at the window's left edge; the panel is docked on the right.
-    let (panel, editor) = (f.v.debug_bounds("db-panel").expect("the panel is drawn"), read(&mut f, |w, cx| w.editor.read(cx).commands_button_for_test()));
-    assert!(editor.is_some_and(|b| b.right() < panel.origin.x), "{editor:?} left of {panel:?}");
-    let nav = read(&mut f, |w, cx| w.editor.read(cx).nav_buttons().into_iter().map(|b| (b.0, b.2)).collect::<Vec<_>>());
-    let back = nav.iter().find(|b| b.1 == CommandId::Back).expect("Back is drawn");
-    assert!(back.0 < 80.0, "the menu then Back start the window's top left: {nav:?}");
+    // The panel is docked on the right, under the top bar.
+    let panel = f.v.debug_bounds("db-panel").expect("the panel is drawn");
+    assert!(f.v.debug_bounds("app-menu").is_some_and(|b| b.bottom() <= panel.top()));
     assert_eq!(panel.right(), px(900.0), "the panel ends at the window's right edge");
     assert_eq!(panel_rows(&mut f), ["▸ Numbers"]);
     click_row(&mut f, 0);
@@ -748,8 +738,8 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_k
     f.v.simulate_keystrokes("x");
     assert_eq!(std::fs::read_to_string(&console).unwrap(), "", "typing went to the text, unsaved");
     assert_eq!(text_of(&mut f), "x");
-    // Its edge, on its left, drags its width: leftwards widens it; × hides it and gives Lenz Code's view the room;
-    // Alt+1 shows it with the keys.
+    // Its edge, on its left, drags its width: leftwards widens it; the status bar's switch hides it and gives
+    // Lenz Code's view the room; Alt+1 shows it with the keys.
     let (edge, width) = (f.v.debug_bounds("panel-edge").expect("the edge is drawn").center(), read(&mut f, |w, _| w.sql.panel().width));
     assert!(edge.x < panel.origin.x, "the edge is the panel's left side");
     let cell = lenz_gpui::cell_w(read(&mut f, |w, _| w.font_size));
@@ -759,13 +749,12 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_k
     f.v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     assert_eq!(read(&mut f, |w, _| w.sql.panel().width), width + 10);
     draw(&mut f.v);
-    // The view's right-aligned Commands button shows its width.
-    let commands = |f: &mut Fixture| read(f, |w, cx| w.editor.read(cx).commands_button_for_test()).expect("Commands is drawn").right();
-    let before = commands(&mut f);
-    click(&mut f, "panel-hide");
+    let width = |f: &mut Fixture| f.v.debug_bounds("pane").expect("the pane").size.width;
+    let before = width(&mut f);
+    click(&mut f, "panel-switch");
     draw(&mut f.v);
     assert!(f.v.debug_bounds("db-panel").is_none());
-    assert!(commands(&mut f) > before + px(50.0), "the view took the width");
+    assert!(width(&mut f) > before + px(50.0), "the view took the width");
     assert_eq!(text_of(&mut f), "x", "hiding changed no document");
     f.v.simulate_keystrokes("alt-1");
     draw(&mut f.v);
@@ -1060,8 +1049,8 @@ fn the_grid_leaves_room_for_the_transaction_row_and_keeps_the_cursor_above_the_s
     for _ in 0..40 { f.v.simulate_keystrokes("down"); }
     draw(&mut f.v);
     let cell = f.v.debug_bounds("value-40-0").expect("the cursor's row is drawn");
-    let summary = f.v.debug_bounds("summary").expect("the summary");
-    assert!(cell.bottom() <= summary.top() + px(1.0), "{cell:?} over the summary {summary:?}");
+    let pane = f.v.debug_bounds("pane").expect("the pane");
+    assert!(cell.bottom() <= pane.bottom() + px(1.0), "{cell:?} below the pane {pane:?}");
 }
 
 #[gpui::test]

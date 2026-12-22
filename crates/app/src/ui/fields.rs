@@ -368,18 +368,23 @@ impl Viewer {
             self.field_native_suppress = owner.zip(value);
         }
     }
+    /// The cell and text metrics of the field being typed in: the interface's in its bars and lists, else the code's.
+    fn native_field_text(&self) -> (f32, lenz_gpui::Metrics<'_>) {
+        let ui = self.native_field().is_some_and(|f| f.0 == u64::MAX) || matches!(self.modal(), Some(Modal::Palette | Modal::Switcher));
+        if ui { (ui_char_w(self.text_char_w()), ui_metrics(&self.font)) } else { (self.text_char_w(), metrics(&self.font)) }
+    }
     fn native_field_bounds(&self) -> Option<Bounds<Pixels>> {
         let (owner, _, _) = self.native_field()?;
-        let cw = self.text_char_w();
+        let (cw, m) = self.native_field_text();
         let [vw, _] = self.panes.viewport;
         let rect = |x: f32, y: f32, w: f32| Bounds {
             origin: point(px(x), px(y)),
-            size: size(px(w.max(0.0)), px(line_h())),
+            size: size(px(w.max(0.0)), px(m.line_h)),
         };
         if owner == u64::MAX {
             return Some(rect(
                 self.picker_w() + 8.0 + 8.0 * cw,
-                toolbar_h(),
+                toolbar_h() + (hdr_h() - m.line_h) / 2.0,
                 vw - self.picker_w() - 16.0 - 8.0 * cw,
             ));
         }
@@ -390,16 +395,16 @@ impl Viewer {
             ),
             Modal::Palette => {
                 let (x, y, w, _) = self.palette_layout();
-                Some(rect(x + 12.0, y + 4.0, w - 24.0))
+                Some(rect(x + 12.0, y + 4.0 + (list_h() - m.line_h) / 2.0, w - 24.0))
             }
             Modal::Switcher => {
                 let x0 = self.picker_w();
                 let w = vw - x0;
                 let bw = 720.0f32.min(w - 40.0);
                 Some(rect(
-                    x0 + (w - bw) / 2.0 + 70.0,
+                    x0 + (w - bw) / 2.0 + ui_scale(super::SWITCHER_FIELD),
                     toolbar_h() + self.log_h() + 66.0,
-                    bw - 80.0,
+                    bw - ui_scale(super::SWITCHER_FIELD + 10.0),
                 ))
             }
             Modal::MergeFind => Some(rect(
@@ -446,12 +451,12 @@ impl Viewer {
                 text,
                 cursor,
                 bounds,
-                char_w: self.text_char_w(),
+                char_w: self.native_field_text().0,
                 active: true,
             },
             event.position,
             window,
-            metrics(&self.font),
+            self.native_field_text().1,
         );
         let command = cursor.click(text, at, event.click_count, event.modifiers.shift);
         // A held single click drags the selection from where it started.
@@ -487,12 +492,12 @@ impl Viewer {
                 text,
                 cursor,
                 bounds,
-                char_w: self.text_char_w(),
+                char_w: self.native_field_text().0,
                 active: true,
             },
             event.position,
             window,
-            metrics(&self.font),
+            self.native_field_text().1,
         );
         if cursor.caret(text) != at {
             self.field_command(crate::field_edit::Command::Select { anchor, caret: at }, cx);
@@ -659,19 +664,19 @@ impl EntityInputHandler for Viewer {
             text,
             cursor,
             range,
-            (f32::from(bounds.size.width) / self.text_char_w()).max(0.0) as usize,
+            (f32::from(bounds.size.width) / self.native_field_text().0).max(0.0) as usize,
         )?;
         lenz_gpui::field::bounds_for_range(
             lenz_gpui::field::View {
                 text: &shown.text,
                 cursor: shown.cursor,
                 bounds,
-                char_w: self.text_char_w(),
+                char_w: self.native_field_text().0,
                 active: true,
             },
             range,
             window,
-            metrics(&self.font),
+            self.native_field_text().1,
         )
     }
     fn character_index_for_point(
@@ -685,19 +690,19 @@ impl EntityInputHandler for Viewer {
         let shown = self.field_native.snapshot(
             text,
             cursor,
-            (f32::from(bounds.size.width) / self.text_char_w()).max(0.0) as usize,
+            (f32::from(bounds.size.width) / self.native_field_text().0).max(0.0) as usize,
         );
         let at = lenz_gpui::field::hit_test(
             lenz_gpui::field::View {
                 text: &shown.text,
                 cursor: shown.cursor,
                 bounds,
-                char_w: self.text_char_w(),
+                char_w: self.native_field_text().0,
                 active: true,
             },
             point,
             window,
-            metrics(&self.font),
+            self.native_field_text().1,
         );
         let (selected, reversed) = self.field_native.selected(text, cursor)?;
         let local_caret = shown
@@ -872,6 +877,28 @@ mod tests {
             })
             .unwrap();
         assert_eq!(std::fs::read_to_string(f.dir.path().join("right.txt")).unwrap(), "unchanged\n");
+    }
+    /// `ui_font_size` sizes the bars, rows and what is typed in them; the code keeps its own size.
+    #[gpui::test]
+    fn gui_the_interface_has_its_own_font_size(cx: &mut TestAppContext) {
+        let f = parity_tests::fixture_named(cx, "old\n", "unchanged\n", "txt");
+        let code = line_h();
+        UI_SIZE.set(Some(26.0));
+        assert_eq!((toolbar_h(), list_h(), line_h()), (80.0, 48.0, code));
+        f.window
+            .update(cx, |v, w, cx| {
+                w.focus(&v.focus, cx);
+                v.on_key(&event("p", true, true, false), w, cx);
+                for key in ["a", "b", "c", "d"] { v.on_key(&event(key, false, false, false), w, cx); }
+                let b = v.native_field_bounds().unwrap();
+                let (_, y, _, _) = v.palette_layout();
+                assert!(f32::from(b.top()) >= y && f32::from(b.bottom()) <= y + 4.0 + list_h(), "the field stays in its row");
+                let at = point(b.origin.x + px(ui_char_w(v.text_char_w()) * 2.1), b.origin.y + px(5.0));
+                v.on_mouse_down(&MouseDownEvent { button: MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: 1, first_mouse: false }, w, cx);
+                assert_eq!(v.native_field().map(|(_, t, c)| c.caret(t)), Some(2), "a click lands between the letters drawn there");
+            })
+            .unwrap();
+        UI_SIZE.set(None);
     }
     #[gpui::test]
     fn gui_native_find_preserves_alt_options_and_mouse_uses_grapheme_boundaries(

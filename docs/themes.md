@@ -158,8 +158,10 @@ JSON fields. Separate processes read the shared selection at their next launch;
 they do not synchronize menu choices live. Follow system still watches Omarchy
 changes live.
 
-Both GUIs also read `[gui] font_family`, `font_size` (8–32, default 13) and
-`reading_font` from `lenz/settings.toml` at startup. The Markdown reading views do not use a theme's
+The desktop apps also read `[gui] font_family`, `font_size` (8–32, default 13), `ui_font_size` (8–32) and
+`reading_font` from `lenz/settings.toml` at startup. `font_family` and `font_size` set code, diffs, SQL and result values;
+`ui_font_size` sets the menus, lists, bars and dialogs around them, drawn in the embedded Inter, and follows
+`font_size` when it is not given. The Markdown reading views do not use a theme's
 syntax colours for prose: their text, chips, panels and rules are neutral shades of the theme's page
 and text, and links take the theme's link colour, adjusted where needed to read at 4.5:1. Font changes take effect on
 the next launch. Lenz Code's other settings, recent roots, providers and document

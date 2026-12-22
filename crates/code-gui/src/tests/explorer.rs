@@ -11,7 +11,7 @@ fn row_menu(v: &mut VisualTestContext, f: &Fixture, name: &str) {
     draw(v);
     let at = f.view.read_with(v, |r, _| {
         let i = r.session.state().tree_rows().position(|row| &*row.path == name).unwrap() - r.tree_scroll;
-        point(px(90.0), px(toolbar_h() + line_h() * (i as f32 + 1.5)))
+        point(px(90.0), px(body_top() + tree_h() * (i as f32 + 0.5)))
     });
     v.simulate_event(gpui::MouseDownEvent {
         button: MouseButton::Right, position: at, modifiers: Modifiers::default(),

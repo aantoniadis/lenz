@@ -17,7 +17,6 @@ use crate::SqlWindow;
 /// the histogram is Lenz Icons' own.
 pub(crate) const TABLE: char = '\u{ebb7}';
 pub(crate) const CHART: char = '\u{eb03}';
-pub(crate) use crate::glyphs::EXPORT as SAVE;
 pub(crate) const KINDS: [(Kind, char); 4] = [(Kind::Bar, '\u{eb03}'), (Kind::Line, '\u{ebe2}'), (Kind::Scatter, '\u{ebe3}'), (Kind::Histogram, '\u{e000}')];
 
 /// Where the last paint put the plot, so the pointer's X maps to a value: the plot's left and right ends in pixels
@@ -32,57 +31,19 @@ pub(crate) struct Frame {
 pub(crate) type Shared = Rc<Cell<Option<Frame>>>;
 
 impl SqlWindow {
-    /// The font codicons are drawn in: the embedded Lenz Icons, registered once. Always one, so the toggle's, the
-    /// buttons' and the panel's icons always draw, whatever fonts are installed.
-    pub(crate) fn glyphs(&mut self, cx: &mut gpui::App) -> Option<gpui::Font> {
-        Some(lenz_gpui::icon_font(cx))
-    }
-
     /// The toolbar's Table | Chart toggle, Filter and Export buttons for the shown result, or nothing without columns.
     /// A `compact` toolbar shows their icons alone.
-    pub(crate) fn view_controls(&self, s: &Statement, glyphs: Option<gpui::Font>, palette: &Palette, compact: bool, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn view_controls(&self, s: &Statement, palette: &Palette, words: bool, cx: &mut Context<Self>) -> Option<Div> {
         if s.rows.columns().is_empty() { return None; }
-        let font_size = self.font_size;
-        let charted = s.plot.is_some();
-        let session = self.session(cx);
-        let segment = |id: &'static str, glyph: char, label: &'static str, on: bool, command: Command, ready: bool, cx: &mut Context<Self>| {
-            let hover = mix(palette.header_bg, palette.selected_bg, 0.55);
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px(px(if compact { 5.0 } else { 8.0 }))
-                .py(px(1.0))
-                .whitespace_nowrap()
-                .when(on, |d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on && ready, |d| d.text_color(color(palette.dim)).cursor_pointer().hover(move |d| d.bg(color(hover)).text_color(color(palette.fg))))
-                .when(!ready && !on, |d| d.text_color(color(mix(palette.dim, palette.header_bg, 0.45))))
-                .when_some(glyphs.clone(), |d, font| d.child(div().font(font).text_size(px(font_size * 1.1))
-                    .text_color(color(if on { palette.accent } else if ready { palette.dim } else { mix(palette.dim, palette.header_bg, 0.45) })).child(glyph.to_string())))
-                .when(!compact || glyphs.is_none(), |d| d.child(label))
-                .tooltip(crate::tip_view(label.to_owned(), palette))
-                .when(!on, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx))))
-        };
-        let chart_ready = self.sql.ready(&Command::ShowChart, session).is_ok();
-        let toggle = div()
-            .flex()
-            .flex_row()
-            .flex_none()
-            .rounded_md()
-            .overflow_hidden()
-            .border_1()
-            .border_color(color(palette.border))
-            .shadow_sm()
-            .bg(color(mix(palette.status_bg, palette.bg, 0.35)))
-            .child(segment("view-table", TABLE, "Table", !charted, Command::ShowTable, true, cx))
-            .child(div().w(px(1.0)).bg(color(palette.border)))
-            .child(segment("view-chart", CHART, "Chart", charted, Command::ShowChart, chart_ready, cx));
-        let filter = self.tool("filter", crate::glyphs::FILTER, palette.dim, Command::EditFilter, compact, palette, &glyphs, cx);
-        let export = self.tool("export", SAVE, palette.accent, Command::ExportResult, compact, palette, &glyphs, cx);
-        Some(div().flex().flex_row().flex_none().items_center().gap_1().child(toggle).child(filter).child(export))
+        let (charted, k, chrome) = (s.plot.is_some(), self.k(1.0), self.chrome(palette));
+        let label = |s: &'static str| if words { s } else { "" };
+        let look = |on| lenz_gpui::ui::Look { on, small: true, ..Default::default() };
+        let table = self.tool("view-table", TABLE, label("Table"), Command::ShowTable, look(!charted), palette, cx);
+        let chart = self.tool("view-chart", CHART, label("Chart"), Command::ShowChart, look(charted), palette, cx);
+        Some(div().flex().flex_none().items_center().gap(px(2.0 * k))
+            .child(div().flex().flex_none().p(px(1.0)).mr(px(6.0 * k)).rounded(px(6.0)).border_1().border_color(color(chrome.line)).child(table).child(chart))
+            .child(self.tool("filter", crate::glyphs::FILTER, label("Filter"), Command::EditFilter, look(false), palette, cx))
+            .child(self.tool("export", crate::glyphs::EXPORT, label("Export"), Command::ExportResult, look(false), palette, cx)))
     }
 
     /// The chart and its side bar: beside it at the core's width, resized from its edge (a double click: the default
@@ -146,7 +107,7 @@ impl SqlWindow {
         let dim = color(pal.dim);
         let faint = color(mix(pal.dim, pal.sidebar_bg, 0.45));
         let hover = mix(pal.sidebar_bg, pal.selected_bg, 0.6);
-        let caption = |text: &'static str| div().text_color(dim).text_size(px(font_size * 0.9)).child(text);
+        let caption = |text: &'static str| div().text_color(dim).text_size(self.small()).child(text);
         // The kinds: icons, the chosen one filled; each names itself in its tooltip.
         let tip_palette = pal;
         let kinds = div().flex().flex_row().gap_1().children(KINDS.map(|(kind, glyph)| {
@@ -228,7 +189,7 @@ impl SqlWindow {
                 .text_color(if ready.is_ok() { color(pal.fg) } else { faint })
                 .child(swatch)
                 .child(div().flex_none().child(name.clone()))
-                .when(!why.is_empty(), |d| d.child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().text_size(px(font_size * 0.85))
+                .when(!why.is_empty(), |d| d.child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().text_size(self.small())
                     .invisible().group_hover(SharedString::from(group), |s| s.visible()).child(why)))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartY(i), window, cx)))
         }).collect::<Vec<_>>();

@@ -30,8 +30,8 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 impl ReaderView {
     pub(super) fn search_layout(&self) -> Option<Layout> {
         let Some(Modal::Search { query, files, in_files, .. }) = &self.modal else { return None };
-        let (lh, cw) = (line_h(), self.char_w);
-        let w = (self.width - 16.0).clamp(0.0, 640.0);
+        let (lh, cw) = (pop_h(), self.pop_w());
+        let w = (self.width - 16.0).clamp(0.0, 640.0 * pop_scale());
         let x = (self.width - w) / 2.0;
         let right = x + w - PAD;
         let o = self.session.find_options();
@@ -40,7 +40,7 @@ impl ReaderView {
             Some(e) => format!("{e} — fix the expression to search"),
             None => "Enter search · Tab switch field · Ctrl+A select · Alt+C/W/R options · Esc close".to_string(),
         };
-        let hint = wrap(&hint, self.columns(w - 2.0 * PAD).max(1));
+        let hint = wrap(&hint, self.pop_columns(w - 2.0 * PAD).max(1));
         // Rows from the dialog's top: title, the two fields, the toggles (wrapping when narrow), the hint.
         let field_x = x + PAD + LABEL_COLS * cw;
         let field_h = lh + 8.0;
@@ -62,7 +62,7 @@ impl ReaderView {
         let down = |b: Bounds<Pixels>| Bounds { origin: gpui::point(b.origin.x, b.origin.y + px(top)), size: b.size };
         let active = usize::from(*in_files);
         let cursor = self.popup_field().map(|(_, cursor, _)| cursor).unwrap_or_default();
-        let snapshot = self.field_paint_snapshot(active, if *in_files { files } else { query }, cursor, self.columns((right - field_x - 20.0).max(0.0)));
+        let snapshot = self.field_paint_snapshot(active, if *in_files { files } else { query }, cursor, self.pop_columns((right - field_x - 20.0).max(0.0)));
         Some(Layout {
             bounds: rect(x, top, w, h.min(self.height - top)),
             fields: fields.map(down),
@@ -99,7 +99,8 @@ impl ReaderView {
 }
 
 impl Layout {
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics, p: &lenz_content::theme::Palette, x0: f32, y0: f32) {
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, p: &lenz_content::theme::Palette, x0: f32, y0: f32) {
+        let m = popup_metrics(ui);
         let at = |b: &Bounds<Pixels>| (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
         let (x, y, w, h) = at(&self.bounds);
         let (bg, border) = p.raised();
@@ -107,8 +108,7 @@ impl Layout {
         let clip = rect(x, y, w, h);
         window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
             // bold, as every other dialog's title
-            let heading = gpui::Font { weight: gpui::FontWeight::BOLD, ..m.font.clone() };
-            lenz_gpui::text(window, cx, Metrics { font: &heading, ..m }, x + PAD, y + PAD, "Search in Project", p.fg);
+            lenz_gpui::text(window, cx, Metrics { font: &ui.strong, ..m }, x + PAD, y + PAD, "Search in Project", p.fg);
             let fields = [("Find", &self.query, "Text to search for"), ("Files", &self.files, "All files — e.g. *.rs, src/, !*.test.ts")];
             for (i, (b, (label, value, placeholder))) in self.fields.iter().zip(fields).enumerate() {
                 let (fx, fy, fw, fh) = at(b);
@@ -133,7 +133,7 @@ impl Layout {
                 });
             }
             for (i, line) in self.hint.iter().enumerate() {
-                lenz_gpui::text(window, cx, m, x + PAD, y0 + self.hint_y + i as f32 * line_h(), line, if self.refused { p.error } else { p.dim });
+                lenz_gpui::text(window, cx, m, x + PAD, y0 + self.hint_y + i as f32 * pop_h(), line, if self.refused { p.error } else { p.dim });
             }
         });
     }

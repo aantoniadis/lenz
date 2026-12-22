@@ -22,7 +22,7 @@ fn gui_branch_sections_are_visible_inert_and_keep_action_navigation(cx: &mut Tes
             let layout = r.modal_layout().unwrap();
             let line = layout.lines.iter().position(|(row, text, _)| *row == usize::MAX && text.starts_with("Local branches")).unwrap();
             assert!((layout.first..layout.first + layout.visible).contains(&line));
-            point(layout.bounds.origin.x + px(24.0), layout.bounds.origin.y + px(layout.body_top + (line - layout.first) as f32 * line_h() + line_h() / 2.0))
+            point(layout.bounds.origin.x + px(24.0), layout.bounds.origin.y + px(layout.body_top + ((line - layout.first) as f32 + 0.5) * layout.row_h))
         });
         v.simulate_click(header, Modifiers::default());
         assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Branches { at: 0, .. }))));
@@ -74,7 +74,7 @@ fn gui_branch_picker_rows_stay_one_line_and_show_more_opens_a_section_by_key_and
         let more = r.session().state().branch_rows("").iter().position(|r| r.target == code_core::branches::BranchTarget::More("Local")).unwrap();
         let line = layout.lines.iter().position(|(row, ..)| *row == more + FINDER_HEADER_ROWS).unwrap();
         assert!((layout.first..layout.first + layout.visible).contains(&line));
-        point(layout.bounds.origin.x + px(40.0), layout.bounds.origin.y + px(layout.body_top + (line - layout.first) as f32 * line_h() + line_h() / 2.0))
+        point(layout.bounds.origin.x + px(40.0), layout.bounds.origin.y + px(layout.body_top + ((line - layout.first) as f32 + 0.5) * layout.row_h))
     });
     v.simulate_click(click, Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| r.modal.is_some() && !r.session().state().branch_rows("").iter().any(|r| r.target == code_core::branches::BranchTarget::More("Local"))));
@@ -130,7 +130,7 @@ fn gui_narrow_branch_picker_keeps_a_visible_clickable_result(cx: &mut TestAppCon
         assert!(layout.bounds.right() <= px(260.0) && layout.bounds.bottom() <= px(200.0));
         assert!(layout.visible > 0, "wrapped help must leave space for a result");
         let line = layout.lines.iter().enumerate().skip(layout.first).take(layout.visible).find(|(_, (row, _, _))| *row == layout.at).map(|(line, _)| line).expect("selected action is visible");
-        point(layout.bounds.origin.x + px(24.0), layout.bounds.origin.y + px(layout.body_top + (line - layout.first) as f32 * line_h() + line_h() / 2.0))
+        point(layout.bounds.origin.x + px(24.0), layout.bounds.origin.y + px(layout.body_top + ((line - layout.first) as f32 + 0.5) * layout.row_h))
     });
     v.simulate_click(result, Modifiers::default());
     settle_for(cx, &f, 10, &|r| branch_of(r).as_deref() == Some("⎇ other"));
@@ -154,7 +154,7 @@ fn gui_cached_branch_refresh_keeps_the_target_and_rejects_old_pointer_rows(cx: &
         let layout = r.modal_layout().unwrap();
         let line = layout.lines.iter().position(|(row, _, _)| *row == selected + FINDER_HEADER_ROWS).unwrap();
         assert!((layout.first..layout.first + layout.visible).contains(&line));
-        point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + (line - layout.first) as f32 * line_h() + line_h() / 2.0))
+        point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + ((line - layout.first) as f32 + 0.5) * layout.row_h))
     });
     git(f.dir.path(), &["branch", "aaa", "main"]);
     let completions = f.view.update(&mut v, |r, cx| {
@@ -204,7 +204,7 @@ fn gui_branch_filter_edits_reject_pointer_rows_until_repaint(cx: &mut TestAppCon
         let old_point = f.view.read_with(&v, |r, _| {
             let layout = r.modal_layout().unwrap();
             let line = layout.lines.iter().position(|(row, _, _)| *row == FINDER_HEADER_ROWS + 1).unwrap();
-            point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + (line - layout.first) as f32 * line_h() + line_h() / 2.0))
+            point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + ((line - layout.first) as f32 + 0.5) * layout.row_h))
         });
         f.view.update_in(&mut v, |r, window, cx| {
             if native {
@@ -231,7 +231,7 @@ fn gui_branch_filter_edits_reject_pointer_rows_until_repaint(cx: &mut TestAppCon
         let fresh_point = f.view.read_with(&v, |r, _| {
             let layout = r.modal_layout().unwrap();
             let line = layout.lines.iter().enumerate().skip(layout.first).take(layout.visible).find(|(_, (row, _, _))| *row == layout.at).map(|(line, _)| line).unwrap();
-            point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + (line - layout.first) as f32 * line_h() + line_h() / 2.0))
+            point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + ((line - layout.first) as f32 + 0.5) * layout.row_h))
         });
         v.simulate_click(fresh_point, Modifiers::default());
         settle_for(cx, &f, 10, &|r| branch_of(r).as_deref() == Some("⎇ other"));
@@ -255,7 +255,7 @@ fn gui_ignored_stale_branch_completion_keeps_painted_choices_clickable(cx: &mut 
         let layout = r.modal_layout().unwrap();
         let line = layout.lines.iter().position(|(row, _, _)| *row == selected + FINDER_HEADER_ROWS).unwrap();
         assert!((layout.first..layout.first + layout.visible).contains(&line));
-        point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + (line - layout.first) as f32 * line_h() + line_h() / 2.0))
+        point(layout.bounds.center().x, layout.bounds.origin.y + px(layout.body_top + ((line - layout.first) as f32 + 0.5) * layout.row_h))
     });
     // Opening the popup allocated a positive request. This obsolete reply is ignored by the core
     // and must not disable a current frame's hit map without requesting a replacement frame.

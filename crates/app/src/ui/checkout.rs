@@ -173,7 +173,7 @@ impl Viewer {
                     lenz_gpui::popup::dialog(div(), p)
                         .id("checkout-problem")
                         // the window's own font, as every other popup
-                        .text_size(px(font_size())).font_family(self.font.family.clone())
+                        .text_size(px(ui_size())).font_family(self.font.family.clone())
                         .w(px(560.))
                         .max_w_full()
                         .max_h_full()
@@ -268,7 +268,7 @@ mod gui_tests {
             let p = &v.repo.as_ref().unwrap().picker;
             let rows = p.sources.rows(&v.palette, &p.branches);
             let row = rows.iter().position(|r| matches!(&r.action, Some(crate::repository_session::SourceAction::Branch(n, _)) if n == "refs/heads/other")).unwrap();
-            (10.0, toolbar_h() + line_h() * (row as f32 + 1.5 - p.sources.scroll))
+            (10.0, toolbar_h() + hdr_h() + list_h() * (row as f32 + 0.5 - p.sources.scroll))
         });
         viewer.update(&mut cx, |v, cx| assert!(v.picker_menu(x, y, cx)));
         let labels = viewer.read_with(&cx, |v, _| v.menu.as_ref().unwrap().items.iter().map(|i| i.0.clone()).collect::<Vec<_>>());

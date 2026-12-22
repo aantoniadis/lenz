@@ -1299,7 +1299,7 @@ fn gui_and_terminal_keys_share_selection_find_split_reload_and_modal_outcomes(
     settle(&mut visual, &mut tui);
     assert_eq!(copied_selection(tui.session.state()).as_deref(), Some(original));
 
-    // Both tab bars expose the same navigation, and actual right-clicks expose the same context actions.
+    // Both top bars expose the same navigation, and actual right-clicks expose the same context actions.
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     terminal.draw(|f| tui.draw(f)).unwrap();
     visual.update(|window, cx| {
@@ -1312,14 +1312,15 @@ fn gui_and_terminal_keys_share_selection_find_split_reload_and_modal_outcomes(
         tui.layout
             .controls
             .iter()
-            .filter(|(_, rect)| rect.y == 0)
+            // The window has its Explorer button in the status bar.
+            .filter(|(id, rect)| rect.y == 0 && *id != CommandId::ToggleExplorer)
             .map(|(id, _)| *id)
             .collect::<Vec<_>>(),
         gui_nav
     );
     visual.simulate_event(gpui::MouseDownEvent {
         button: gpui::MouseButton::Right,
-        position: gpui::point(gpui::px(60.0), gpui::px(70.0)),
+        position: gpui::point(gpui::px(60.0), gpui::px(110.0)),
         modifiers: gpui::Modifiers::default(),
         click_count: 1,
         first_mouse: false,

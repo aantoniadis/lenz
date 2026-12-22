@@ -14,18 +14,19 @@ use gpui::{
 };
 use lenz_content::{appearance::FontPreferences, theme::{Palette, mix}, tree::Row};
 use sql_core::PickKind;
-use lenz_gpui::{color, tree};
+use lenz_gpui::{color, tree, ui::{self, Look}};
 use lenz_content::field_edit::{Command as FieldEdit, Cursor};
 use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Field, Form, GridMove, Move, Probe, Results, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
 
 mod chart;
 mod diagram;
+mod frame;
 mod glyphs;
 #[cfg(test)]
 mod tests;
 
-/// The height of the edge between Lenz Code's view and the results pane, dragged to resize the pane.
-pub(crate) const EDGE: f32 = 4.0;
+/// The line between Lenz Code's view, the results pane and the Database panel; [`frame::GRIP`] is what a pointer drags.
+pub(crate) const EDGE: f32 = 1.0;
 /// The text fields a paint drew: each with its bounds and the caret it was drawn with.
 type FieldBoxes = std::rc::Rc<std::cell::RefCell<Vec<(TextField, gpui::Bounds<gpui::Pixels>, Cursor)>>>;
 /// The grid's statement, first shown row and the cursor then.
@@ -41,7 +42,7 @@ struct Tip(SharedString, Palette);
 
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        lenz_gpui::popup::dialog(div(), &self.1).debug_selector(|| "tip".into()).max_w(px(360.0)).px_2().py_1().text_color(color(self.1.fg)).text_size(px(12.0)).child(self.0.clone())
+        lenz_gpui::popup::dialog(div(), &self.1).debug_selector(|| "tip".into()).max_w(px(360.0)).px_2().py_1().font(gpui::font(ui::FAMILY)).text_color(color(self.1.fg)).text_size(px(12.0)).child(self.0.clone())
     }
 }
 
@@ -107,10 +108,11 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
         titlebar: Some(TitlebarOptions { title: Some(sql_core::APP_NAME.into()), ..Default::default() }),
         ..Default::default()
     };
+    let (font, notice) = lenz_gpui::pick_mono(cx, fonts.font_family.as_deref());
+    if let Some(notice) = notice { eprintln!("lenz-sql: {notice}"); }
+    ui::prewarm(cx, &font);
     cx.open_window(options, move |window, cx| {
         let dark = matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
-        let (font, notice) = lenz_gpui::pick_mono(cx, fonts.font_family.as_deref());
-        if let Some(notice) = notice { eprintln!("lenz-sql: {notice}"); }
         let view = cx.new(|cx| {
             let (sql, session) = Sql::new(make(dark));
             let root = sql.consoles().to_path_buf();
@@ -121,6 +123,8 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
             let replies = replies(&sql, cx);
             let line = (fonts.font_size * 1.4).round();
             let mut w = SqlWindow {
+                ui: ui::Ui::new(cx),
+                ui_size: fonts.ui_size(),
                 sql,
                 editor,
                 focus: cx.focus_handle(),
@@ -262,8 +266,12 @@ pub struct SqlWindow {
     ticker: Option<Task<()>>,
     _replies: Task<()>,
     _observed: Subscription,
+    /// Statements, values and what is typed.
     font: gpui::Font,
     font_size: f32,
+    /// Everything else.
+    ui: ui::Ui,
+    ui_size: f32,
     /// Where the chart's X axis was last painted, and the X value under the pointer, snapped to its category or point.
     chart_frame: chart::Shared,
     chart_hover: Option<f64>,
@@ -377,10 +385,10 @@ impl SqlWindow {
                 | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. }) | Dialog::Compare(sql_core::Compare { selected, .. })
                 | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(sql_core::Pick { selected, .. }))
                 => self.menu.scroll_to_item(*selected),
-            // The form's note is its first item, the kind its second, then its fields; the buttons stay below.
+            // The kind is the form's first item, then its fields; the buttons stay below.
             Some(Dialog::Form(form)) => match form.focus {
-                Stop::Kind => self.menu.scroll_to_item(1),
-                Stop::Field(field) => self.menu.scroll_to_item(2 + form.fields().iter().position(|f| *f == field).unwrap_or(0)),
+                Stop::Kind => self.menu.scroll_to_item(0),
+                Stop::Field(field) => self.menu.scroll_to_item(1 + form.fields().iter().position(|f| *f == field).unwrap_or(0)),
                 Stop::Test | Stop::Save | Stop::Cancel => {}
             },
             _ => {}
@@ -509,19 +517,23 @@ impl SqlWindow {
     }
 
     /// The height above the panel's rows: its title, and its filter while open.
-    fn panel_head(&self) -> f32 { self.line_h() * if self.sql.panel().filter().is_some() { 2.0 } else { 1.0 } }
+    fn panel_head(&self) -> f32 { self.head_h() * if self.sql.panel().filter().is_some() { 2.0 } else { 1.0 } }
+
+    /// A row of the panel, and the unit its indents and marks are measured in.
+    pub(crate) fn tree_h(&self) -> f32 { self.k(ui::LIST_ROW_H) }
+    pub(crate) fn tree_unit(&self) -> f32 { self.k(9.0) }
 
     /// The panel's row under window point `y`, if one is shown there.
     fn panel_row_at(&self, y: f32) -> Option<usize> {
-        let y = y - self.panel_head();
+        let y = y - self.top_h() - self.panel_head();
         if y < 0.0 { return None; }
-        let i = self.panel_top + (y / self.line_h()) as usize;
+        let i = self.panel_top + (y / self.tree_h()) as usize;
         (i < self.sql.panel().rows().len()).then_some(i)
     }
 
     /// The x of a connection row's Edit mark from the panel's left edge, left of its problem's mark if it has one.
     fn edit_mark_x(&self, problem: bool) -> f32 {
-        let char_w = lenz_gpui::cell_w(self.font_size);
+        let char_w = self.tree_unit();
         self.panel_w - 2.0 * char_w - if problem { 2.0 * char_w } else { 0.0 }
     }
 
@@ -531,7 +543,7 @@ impl SqlWindow {
         cx.stop_propagation();
         let Some(i) = self.panel_row_at(f32::from(ev.position.y)) else { return };
         let Some(row) = self.sql.panel().rows().get(i) else { return };
-        let (x, char_w) = (f32::from(ev.position.x) - self.panel_x, lenz_gpui::cell_w(self.font_size));
+        let (x, char_w) = (f32::from(ev.position.x) - self.panel_x, self.tree_unit());
         let chevron = tree::chevron(row.depth, char_w).contains(&x);
         let mark = self.edit_mark_x(row.problem.is_some());
         // A double click on a table or view opens it as a table view.
@@ -552,13 +564,11 @@ impl SqlWindow {
     /// The Database panel: its title with Add Connection and Hide, then the tree, scrolled to show the selection when
     /// it moved.
     fn panel(&mut self, width: f32, height: f32, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (line_h, char_w) = (self.line_h(), lenz_gpui::cell_w(self.font_size));
+        let (line_h, char_w) = (self.tree_h(), self.tree_unit());
         let page = ((height - self.panel_head()) / line_h).floor().max(1.0) as usize;
         let (len, selected, reveal) = (self.sql.panel().rows().len(), self.sql.panel().selected(), self.sql.panel().reveal());
         self.panel_top = lenz_content::tree::scroll(self.panel_top, selected.unwrap_or(0), len, page, reveal != self.panel_seen && selected.is_some());
         (self.panel_seen, self.panel_page) = (reveal, page);
-        let nerd = self.glyphs(cx);
-        let tools = nerd.clone();
         let p = self.sql.panel();
         let focus = self.sql.area() == Area::Panel;
         let logo_px = (icons::SIZE * window.scale_factor()).round() as u32;
@@ -594,16 +604,16 @@ impl SqlWindow {
         self.logo_uploads.keep(self.logos.values().cloned().collect(), window);
         #[cfg(any(test, feature = "test-support"))]
         let painted = { self.painted_logos.borrow_mut().clear(); self.painted_logos.clone() };
-        let (font, font_size, pal) = (self.font.clone(), self.font_size, *palette);
+        let (sans, font_size, small, pal) = (self.ui.clone(), self.ui_size, self.k(12.0), *palette);
         let rows = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
-            let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
+            let m = lenz_gpui::Metrics { font: &sans.font, font_size, line_h, num_w: 0.0 };
             let f = tree::Frame { x: f32::from(bounds.origin.x), y: f32::from(bounds.origin.y), width: f32::from(bounds.size.width), char_w, focus,
                 icon_w: icons::SIZE + 6.0, matched: (pal.accent, pal.bg) };
             let rows = shown.iter().map(|r| Row {
                 id: &r.id, depth: r.depth, label: &r.label, icon: r.icon.as_ref(), expanded: r.expanded, tone: r.tone, highlight: &r.highlight,
                 selected: r.selected, marked: false, ends: [r.problem.then_some(("!", pal.error)), None, None, None], disabled: r.note.then_some(""),
             });
-            tree::paint(window, cx, m, &pal, &f, rows, |window, cx, icon, x, y| match icon {
+            tree::paint(window, cx, m, &icon_font, &pal, &f, rows, |window, cx, icon, x, y| match icon {
                 Some((Some((_name, texture)), ..)) => {
                     let at = gpui::Bounds { origin: gpui::point(px(x), px(y + (line_h - icons::SIZE) / 2.0)), size: gpui::size(px(icons::SIZE), px(icons::SIZE)) };
                     let _ = window.paint_image(bounds, at, Default::default(), texture.clone(), 0, false);
@@ -620,10 +630,9 @@ impl SqlWindow {
                     marked: false, ends: [None; 4], disabled: None }, &f);
                 let right = f.x + f.width - char_w;
                 if !r.detail.is_empty() {
-                    let room = ((right - (g.label + (r.label.chars().count() as f32 + 2.0) * char_w)) / char_w).floor().max(0.0) as usize;
-                    let len = r.detail.chars().count();
-                    let text = if len <= room { r.detail.clone() } else if room >= 4 { format!("{}…", r.detail.chars().take(room - 1).collect::<String>()) } else { String::new() };
-                    if !text.is_empty() { lenz_gpui::text(window, cx, m, right - text.chars().count() as f32 * char_w, y, &text, pal.dim); }
+                    let room = right - g.label - sans.width(&r.label, font_size, false) - 2.0 * char_w;
+                    let text = sans.fit(&r.detail, small, false, room);
+                    if text.chars().count() > 3 || text == r.detail { sans.text(window, cx, right - sans.width(&text, small, false), y, line_h, &text, small, false, pal.ink(pal.sidebar_bg).secondary); }
                 }
                 if r.edit {
                     let x = f.x + f.width - 2.0 * char_w - if r.problem { 2.0 * char_w } else { 0.0 };
@@ -634,23 +643,20 @@ impl SqlWindow {
                 }
             }
         }).size_full();
+        let look = Look { small: true, ..Look::default() };
         let header = div()
-            .h(px(line_h))
+            .h(px(self.head_h()))
             .flex_none()
             .flex()
-            .flex_row()
             .items_center()
-            .px_2()
-            .gap_1()
-            .bg(color(palette.header_bg))
-            .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(color(palette.dim)).child("Database"))
-            // Refresh and Collapse All where the panel has room for them; the filter, Add and hide always.
-            .when(width >= 22.0 * char_w, |h| h
-                .child(self.panel_tool("panel-refresh", glyphs::REFRESH, "↻", Command::RefreshSchema, &tools, palette, cx))
-                .child(self.panel_tool("panel-collapse", glyphs::COLLAPSE_ALL, "⊟", Command::CollapseAll, &tools, palette, cx)))
-            .child(self.panel_tool("panel-filter", glyphs::SEARCH, "/", Command::FilterPanel, &tools, palette, cx))
-            .child(self.panel_tool("panel-add", glyphs::ADD, "+", Command::AddConnection, &tools, palette, cx))
-            .child(self.panel_tool("panel-hide", glyphs::CLOSE, "×", Command::TogglePanel, &tools, palette, cx));
+            .pl(px(self.k(12.0)))
+            .pr(px(self.k(6.0)))
+            .child(div().flex_1().min_w(px(0.0)).whitespace_nowrap().overflow_hidden().font_weight(FontWeight::SEMIBOLD).text_color(color(palette.ink(palette.sidebar_bg).strong)).child("Database"))
+            .child(self.tool("panel-add", glyphs::ADD, "", Command::AddConnection, look, palette, cx))
+            // Refresh and Collapse All where the panel has room for them.
+            .when(width >= self.k(190.0), |h| h.child(self.tool("panel-refresh", glyphs::REFRESH, "", Command::RefreshSchema, look, palette, cx)))
+            .child(self.tool("panel-filter", glyphs::SEARCH, "", Command::FilterPanel, look, palette, cx))
+            .when(width >= self.k(190.0), |h| h.child(self.tool("panel-collapse", glyphs::COLLAPSE_ALL, "", Command::CollapseAll, look, palette, cx)));
         div()
             .id("db-panel")
             .debug_selector(|| "db-panel".into())
@@ -680,8 +686,8 @@ impl SqlWindow {
                     if !*hovered && this.panel_hover.take().is_some() { cx.notify(); }
                 }))
                 .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                    let dy = f32::from(ev.delta.pixel_delta(px(this.line_h())).y);
-                    let by = (dy.abs() / this.line_h()).round().max(1.0) as usize;
+                    let dy = f32::from(ev.delta.pixel_delta(px(this.tree_h())).y);
+                    let by = (dy.abs() / this.tree_h()).round().max(1.0) as usize;
                     let len = this.sql.panel().rows().len();
                     this.panel_top = if dy < 0.0 { this.panel_top + by } else { this.panel_top.saturating_sub(by) }.min(len.saturating_sub(this.panel_page));
                     cx.notify();
@@ -689,54 +695,21 @@ impl SqlWindow {
                 })))
     }
 
-    /// A button of the panel's title: its glyph (`fallback` without the icon font), lit under the pointer, dimmed
-    /// while the command cannot run; its label, or why not, under the pointer.
-    #[allow(clippy::too_many_arguments)]
-    fn panel_tool(&self, id: &'static str, glyph: char, fallback: &'static str, command: Command, font: &Option<gpui::Font>, palette: &Palette,
-        cx: &mut Context<Self>) -> Stateful<Div> {
-        let ready = self.sql.ready(&command, self.session(cx));
-        // The filter's says what it searches.
-        let tip = match &ready {
-            Err(why) => format!("{} — {why}", command.label()),
-            Ok(()) if command == Command::FilterPanel => sql_core::panel::FILTER_HINT.to_owned(),
-            Ok(()) => command.label().to_owned(),
-        };
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .flex_none()
-            .size(px(self.line_h() * 0.95))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .text_color(color(if ready.is_ok() { palette.fg } else { mix(palette.dim, palette.header_bg, 0.35) }))
-            .when(ready.is_ok(), |b| b.cursor_pointer().hover(|b| b.bg(color(palette.selected_bg))))
-            .when_some(font.clone(), |b, f| b.font(f).text_size(px(self.font_size * 0.95)))
-            .child(if font.is_some() { glyph.to_string() } else { fallback.to_owned() })
-            .tooltip(tip_view(tip, palette))
-            .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
+    /// A row of the results grid.
+    pub(crate) fn grid_h(&self) -> f32 { (self.line_h() + 6.0).max(self.k(24.0)) }
+
+    /// Whether the pane has a last row: a filter being typed, more rows to fetch, or edits to apply.
+    fn footer(&self, cx: &App) -> bool {
+        let session = self.session(cx);
+        self.sql.filtering(session).is_some() || self.sql.ready(&Command::FetchMore, session).is_ok()
+            || self.sql.results(session).and_then(Results::shown).is_some_and(|s| !s.edits.is_empty())
     }
 
-    /// GPUI's line height for text at `size`.
-    fn text_h(size: f32) -> f32 {
-        f32::from(gpui::phi().to_pixels(px(size).into(), px(size)))
-    }
-
-    /// The results pane's tab strip and toolbar heights: the strip a line and a margin, the toolbar room for a raised
-    /// button holding a glyph a tenth larger than the text.
-    fn heading_h(&self) -> (f32, f32) {
-        (self.line_h() + 8.0, Self::text_h(self.font_size * 1.1) + 12.0)
-    }
-
-    /// The grid rows the pane has room for: under its tab strip (and its border), toolbar and an open transaction's
-    /// row, the grid's top line and header, and above the summary. Those rows of text take GPUI's text line height,
-    /// the grid's rows a line each.
+    /// The grid rows the pane has room for: under its heading, an open transaction's row and the grid's header, and
+    /// above its last row.
     fn rows_shown(&self, cx: &App) -> usize {
-        let text = Self::text_h(self.font_size);
-        let (strip, toolbar) = self.heading_h();
-        let bars = if self.sql.transaction(self.session(cx)).is_some() { 2.0 } else { 1.0 };
-        ((self.pane_h - strip - 1.0 - toolbar - bars * text - 1.0) / self.line_h() - 1.0).floor().max(1.0) as usize
+        let heads = 1.0 + f32::from(u8::from(self.sql.transaction(self.session(cx)).is_some())) + f32::from(u8::from(self.footer(cx)));
+        ((self.pane_h - heads * self.head_h()) / self.grid_h() - 1.0).floor().max(1.0) as usize
     }
 
     /// The panel's filter row: its field, the placeholder while it is empty, and × to clear it.
@@ -749,21 +722,22 @@ impl SqlWindow {
         div()
             .id("panel-filter-row")
             .debug_selector(|| "panel-filter-row".into())
-            .h(px(self.line_h()))
+            .h(px(self.k(26.0)))
+            .mb(px(self.head_h() - self.k(26.0)))
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
-            .mx_1()
+            .mx(px(self.k(8.0)))
             .px_1()
             .gap_1()
-            .rounded_sm()
+            .rounded(px(5.0))
             .border_1()
             .border_color(color(palette.accent))
             .bg(color(palette.bg))
             .tooltip(tip(sql_core::panel::FILTER_HINT, *palette))
             .child(field)
-            .child(div().id("panel-filter-clear").debug_selector(|| "panel-filter-clear".into()).px_1().cursor_pointer().text_color(color(palette.dim)).child("×")
+            .child(ui::glyph(&self.ui, self.k(1.0), glyphs::CLOSE, 14.0).id("panel-filter-clear").debug_selector(|| "panel-filter-clear".into()).cursor_pointer().text_color(color(palette.dim))
                 .on_click(cx.listener(|this, _, window, cx| this.command(Command::ClearPanelFilter, window, cx))))
     }
 
@@ -1018,57 +992,20 @@ impl SqlWindow {
         // Whether it can run with the open dialog, if any: a dialog's own buttons are lit in it.
         let ready = self.sql.availability(&command, self.session(cx)).is_ok();
         let label = match command.key(false) { Some(key) => format!("{} {key}", command.label()), None => command.label().to_owned() };
-        raised(div().id(id).debug_selector(move || id.into()).px_2(), palette, ready)
+        raised(div().id(id).debug_selector(move || id.into()).px(px(self.k(10.0))), palette, ready)
             .whitespace_nowrap()
             .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
-    }
-
-    /// A toolbar button: `glyph` in `tone`, then the command's label unless `compact`; its label and key show under
-    /// the pointer. Dimmed, and its reason under the pointer, when the command cannot run now.
-    #[allow(clippy::too_many_arguments)]
-    fn tool(&self, id: &'static str, glyph: char, tone: u32, command: Command, compact: bool, palette: &Palette, font: &Option<gpui::Font>,
-        cx: &mut Context<Self>) -> Stateful<Div> {
-        let ready = self.sql.ready(&command, self.session(cx));
-        let label = command.toolbar_label().to_owned();
-        let tip = match (&ready, command.key(false)) {
-            (Err(why), _) => format!("{} — {why}", command.label()),
-            (Ok(()), Some(key)) => format!("{}  {key}", command.label()),
-            (Ok(()), None) => command.label().to_owned(),
-        };
-        let shade = if ready.is_ok() { tone } else { mix(palette.dim, palette.header_bg, 0.35) };
-        raised(div().id(id).debug_selector(move || id.into()).px(px(if compact { 5.0 } else { 8.0 })), palette, ready.is_ok())
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .whitespace_nowrap()
-            .when_some(font.clone(), |b, f| b.child(div().font(f).text_size(px(self.font_size * 1.1)).text_color(color(shade)).child(glyph.to_string())))
-            .when(!compact || font.is_none(), |b| b.child(label))
-            .tooltip(tip_view(tip, palette))
             .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
     }
 
     /// A dialog's box, `max_w` wide at most, over a dimmed window, with a × at its top right; a click beside it or on
     /// the × closes it.
     fn overlay(&self, panel: Stateful<Div>, max_w: f32, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let size = self.line_h();
-        let close = div()
-            .id("dialog-close")
-            .debug_selector(|| "dialog-close".into())
+        let chrome = ui::Chrome { hover: palette.selected_bg, ..self.chrome(palette) };
+        let close = ui::button(&self.ui, &chrome, palette, self.k(1.0), "dialog-close", Some(glyphs::CLOSE), "".into(), Look { small: true, ..Look::default() })
             .absolute()
-            .top(px(4.0))
-            .right(px(6.0))
-            .size(px(size))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_color(color(palette.dim))
-            .hover(|d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)))
-            .child("×")
+            .top(px(self.k(8.0)))
+            .right(px(self.k(8.0)))
             .tooltip(tip_view(format!("{}  Esc", Command::Dismiss.label()), palette))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -1076,7 +1013,7 @@ impl SqlWindow {
             }));
         let panel = lenz_gpui::popup::dialog(panel.relative().child(close), palette)
             .w_full()
-            .max_w(px(max_w))
+            .max_w(px(self.k(max_w)))
             .max_h_full()
             .flex()
             .flex_col()
@@ -1111,7 +1048,7 @@ impl SqlWindow {
         let rows = rows.into_iter().map(|(c, ready)| (c.label().to_owned(), None, ready.err())).collect();
         let at = self.menu_at.unwrap_or_else(|| {
             let row = self.sql.panel().selected().unwrap_or(0).saturating_sub(self.panel_top);
-            point(px(self.panel_x + 2.0 * lenz_gpui::cell_w(self.font_size)), px(self.line_h() * (row as f32 + 2.0)))
+            point(px(self.panel_x + 2.0 * self.tree_unit()), px(self.top_h() + self.panel_head() + self.tree_h() * (row as f32 + 1.0)))
         });
         self.popup_menu("row-menu", name, rows, selected, at, palette, cx)
     }
@@ -1122,7 +1059,7 @@ impl SqlWindow {
         let s = self.sql.results(session).and_then(Results::shown);
         let name = s.and_then(|s| s.rows.columns().get(s.cursor.1)).map_or(String::new(), |c| c.name.clone());
         let rows = sql_core::GRID_MENU.iter().map(|c| (c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).err())).collect();
-        let at = self.menu_at.unwrap_or_else(|| point(px(f32::from(self.columns.bounds().origin.x) + 40.0), px(self.window_h - self.pane_h + 4.0 * self.line_h())));
+        let at = self.menu_at.unwrap_or_else(|| point(px(f32::from(self.columns.bounds().origin.x) + 40.0), px(self.window_h - self.status_h() - self.pane_h + self.head_h() + 2.0 * self.grid_h())));
         self.popup_menu("grid-menu", name, rows, selected, at, palette, cx)
     }
 
@@ -1131,14 +1068,15 @@ impl SqlWindow {
     #[allow(clippy::too_many_arguments)]
     fn popup_menu(&self, id: &'static str, title: String, rows: Vec<(String, Option<&'static str>, Option<&'static str>)>, selected: usize,
         at: gpui::Point<gpui::Pixels>, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let line_h = self.line_h();
         let dim = color(palette.dim);
         let items = rows.into_iter().enumerate().map(|(i, (label, key, reason))| div()
             .id((id, i))
             .debug_selector(move || format!("{id}-{i}"))
             .mx_1()
             .px_2()
-            .rounded_sm()
+            .h(px(self.k(26.0)))
+            .flex_none()
+            .rounded(px(5.0))
             .cursor_pointer()
             .flex()
             .flex_row()
@@ -1148,12 +1086,12 @@ impl SqlWindow {
             .when(i == selected, |row| row.bg(color(lenz_gpui::popup::selected(palette))))
             .when(reason.is_some(), |row| row.text_color(dim))
             .child(div().flex_1().min_w(px(0.0)).whitespace_nowrap().overflow_hidden().child(label))
-            .children(key.map(|k| div().flex_none().text_color(dim).text_size(px(self.font_size * 0.9)).child(k)))
+            .children(key.map(|k| div().flex_none().text_color(dim).text_size(self.small()).child(k)))
             .when_some(reason, |row, why| row.tooltip(tip_view(why.to_owned(), palette)))
             .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))).collect::<Vec<_>>();
         let menu = lenz_gpui::popup::dialog(div().id(id).debug_selector(move || id.into()), palette)
-            .w(px(lenz_gpui::cell_w(self.font_size) * 42.0))
-            .max_h(px(line_h * 18.0))
+            .w(px(self.k(300.0)))
+            .max_h(px(self.k(26.0) * 16.0))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1190,8 +1128,7 @@ impl SqlWindow {
             let heading = sql_core::menu_group(c);
             if heading != group {
                 group = heading;
-                items.push(div().flex().items_center().gap_2().px_3().pt_2().pb(px(2.0)).text_size(px(self.font_size * 0.85)).text_color(dim)
-                    .font_weight(FontWeight::SEMIBOLD).child(heading.to_uppercase()).child(div().flex_1().h(px(1.0)).bg(color(palette.border))).into_any_element());
+                items.push(div().px_3().pt_2().pb(px(2.0)).text_size(self.small()).text_color(dim).font_weight(FontWeight::SEMIBOLD).child(heading).into_any_element());
             }
             let key = c.shortcut(false).filter(|k| k.chars().count() <= 18);
             let reason = ready.err();
@@ -1205,24 +1142,26 @@ impl SqlWindow {
                 .when(i != selected, |row| row.hover(|row| row.bg(color(palette.selected_bg))))
                 .when(i == selected, |row| row.bg(color(lenz_gpui::popup::selected(palette))))
                 .when(reason.is_some(), |row| row.text_color(dim))
-                .child(div().flex().flex_row().items_center().gap_4()
-                    .child(div().flex_1().min_w(px(0.0)).whitespace_nowrap().overflow_hidden().child(c.label()))
-                    .children(key.map(|k| div().flex_none().text_color(dim).text_size(px(self.font_size * 0.9)).child(k))))
-                .when_some(reason, |row, why| row.child(div().text_size(px(self.font_size * 0.85)).child(why)))
+                .h(px(self.k(28.0)))
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(div().flex_none().whitespace_nowrap().child(c.label()))
+                // Its key, or why it cannot run now.
+                .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_right().text_color(dim).text_size(self.small())
+                    .children(reason.map(SharedString::from).or(key.map(SharedString::from))))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))
                 .into_any_element());
         }
         if menu.is_empty() { items.push(div().px_3().py_1().text_color(dim).child("No command has these words").into_any_element()); }
-        let field = div().flex().mx_3().mb_1().px_1().border_1().border_color(color(palette.accent)).rounded_sm().bg(color(palette.bg))
-            .child(div().text_color(dim).pr_1().child("Find"))
-            .child(self.text_box(TextField::MenuFilter, filter.to_owned(), "text-commands".into(), palette, cx));
+        let field = self.find_box(TextField::MenuFilter, filter.to_owned(), "text-commands", palette, cx);
         div()
             .id("commands")
             .debug_selector(|| "commands".into())
             .flex()
             .flex_col()
             // The whole menu's height, so the box keeps its place as the filter narrows it.
-            .h(px(self.line_h() * 26.0))
+            .h(px(self.k(460.0)))
             .child(Self::title("SQL Commands"))
             .child(field)
             .child(div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(items))
@@ -1258,7 +1197,7 @@ impl SqlWindow {
             let marks: Vec<_> = spans[next..].iter().take_while(|(r, _)| r.start < end)
                 .map(|(r, class)| (r.start.max(start) - start..r.end.min(end) - start, style(*class))).filter(|(r, _)| !r.is_empty()).collect();
             let shown = gpui::StyledText::new(SharedString::from(line.to_owned())).with_highlights(marks);
-            lines.push(div().min_h(px(self.line_h())).child(shown).into_any_element());
+            lines.push(div().min_h(px(self.line_h())).font(self.font.clone()).text_size(px(self.font_size)).child(shown).into_any_element());
             start += raw.len();
         }
         lines
@@ -1266,21 +1205,13 @@ impl SqlWindow {
 
     /// A dialog's title, clear of its ×.
     fn title(text: impl Into<SharedString>) -> Div {
-        div().pl_3().pr_8().py_1().font_weight(FontWeight::BOLD).child(text.into())
+        div().pl_3().pr_8().py_2().font_weight(FontWeight::SEMIBOLD).child(text.into())
     }
 
     /// A list dialog's rows: each clickable, the selected one kept in view.
     fn list(&self, id: &'static str, rows: Vec<(String, Option<&'static str>)>, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.list_with(id, rows, selected, None, palette, cx)
-    }
-
-    /// As [`Self::list`], with one row's label drawn as `field` (its index and element): a text field's.
-    fn list_with(&self, id: &'static str, rows: Vec<(String, Option<&'static str>)>, selected: usize, field: Option<(usize, gpui::AnyElement)>,
-        palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let dim = color(palette.dim);
-        let mut field = field;
         let rows = rows.into_iter().enumerate().map(|(i, (label, reason))| {
-            let label = match field.take_if(|(row, _)| *row == i) { Some((_, element)) => element, None => label.into_any_element() };
             div()
                 .id((id, i))
                 .debug_selector(move || format!("{id}-{i}"))
@@ -1292,28 +1223,58 @@ impl SqlWindow {
                 .when(i == selected, |row| row.bg(color(lenz_gpui::popup::selected(palette))))
                 .when(reason.is_some(), |row| row.text_color(dim))
                 .child(label)
-                .when_some(reason, |row, why| row.child(div().text_size(px(self.font_size * 0.9)).child(why)))
+                .when_some(reason, |row, why| row.child(div().text_size(self.small()).child(why)))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))
         }).collect::<Vec<_>>();
         div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(rows)
     }
 
+    /// A dialog of choices as the core words them: `Name: value`, `Name: ‹ value ›` that a click or an arrow steps,
+    /// `[x] Y: column`, and last the action, as the dialog's button. `field` is the row being typed in.
+    fn choices(&self, rows: Vec<(String, Option<&'static str>)>, selected: usize, mut field: Option<(usize, gpui::AnyElement)>, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (k, ink, last) = (self.k(1.0), palette.ink(palette.bg), rows.len().saturating_sub(1));
+        let arrow = |icon| ui::glyph(&self.ui, k, icon, 14.0).text_color(color(ink.secondary));
+        let rows = rows.into_iter().enumerate().map(|(i, (text, reason))| {
+            let row = div().id(("choice", i)).debug_selector(move || format!("choice-{i}"))
+                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)));
+            let why = reason.map(|why| div().text_size(self.small()).text_color(color(ink.secondary)).child(why));
+            if i == last {
+                return div().flex().items_center().justify_end().gap(px(12.0 * k)).px(px(12.0 * k)).pt(px(10.0 * k)).pb(px(8.0 * k)).children(why)
+                    .child(boxed(row.px(px(14.0 * k)), palette, reason.is_none(), true).when(i == selected, |b| b.border_color(color(ink.strong))).child(text)).into_any_element();
+            }
+            let (name, value) = text.split_once(": ").map_or((text.as_str(), ""), |(name, value)| (name, value));
+            let tick = name.starts_with('[').then(|| name.starts_with("[x]"));
+            let name = name.rsplit("] ").next().unwrap_or(name).to_owned();
+            let steps = value.strip_prefix("‹ ").and_then(|v| v.strip_suffix(" ›"));
+            let shown = match field.take_if(|(at, _)| *at == i) {
+                Some((_, input)) => input,
+                None => div().flex().flex_1().min_w(px(0.0)).items_center().gap(px(6.0 * k))
+                    .children(tick.map(|on| self.checkbox(on, palette)))
+                    .children(steps.map(|_| arrow(glyphs::CHEVRON_LEFT)))
+                    .child(div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(steps.unwrap_or(value).to_owned()))
+                    .children(steps.map(|_| arrow(glyphs::CHEVRON_RIGHT))).into_any_element(),
+            };
+            row.mx_1().px(px(8.0 * k)).py(px(2.0 * k)).rounded(px(5.0)).cursor_pointer()
+                .when(i != selected, |row| row.hover(|row| row.bg(color(palette.selected_bg))))
+                .when(i == selected, |row| row.bg(color(lenz_gpui::popup::selected(palette))))
+                .text_color(color(if reason.is_some() { ink.secondary } else { ink.normal }))
+                .child(div().min_h(px(28.0 * k)).flex().items_center().child(div().w(px(76.0 * k)).flex_none().text_color(color(ink.secondary)).child(name)).child(shown))
+                .children(why.map(|why| why.pl(px(76.0 * k)).pb(px(4.0 * k)))).into_any_element()
+        }).collect::<Vec<_>>();
+        div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).children(rows)
+    }
+
+    /// A checkbox's box.
+    fn checkbox(&self, on: bool, palette: &Palette) -> Div {
+        div().flex_none().size(px((self.ui_size * 1.1).round())).rounded_sm().border_1().flex().items_center().justify_center()
+            .border_color(color(if on { palette.accent } else { palette.dim }))
+            .when(on, |b| b.bg(color(palette.accent)).text_color(color(palette.bg)).child(ui::glyph(&self.ui, self.k(1.0), glyphs::CHECK, 12.0)))
+    }
+
     /// A list of checkboxes: each row's box drawn checked or not, a row without one (Done) as a plain row.
     fn checklist(&self, id: &'static str, rows: Vec<(String, Option<bool>)>, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let size = px((self.font_size * 0.95).round());
         let items = rows.into_iter().enumerate().map(|(i, (label, checked))| {
-            let tick = checked.map(|on| div()
-                .flex_none()
-                .size(size)
-                .rounded_sm()
-                .border_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(self.font_size * 0.8))
-                .font_weight(FontWeight::BOLD)
-                .border_color(color(if on { palette.accent } else { palette.dim }))
-                .when(on, |b| b.bg(color(palette.accent)).text_color(color(palette.bg)).child("✓")));
+            let tick = checked.map(|on| self.checkbox(on, palette));
             div()
                 .id((id, i))
                 .debug_selector(move || format!("{id}-{i}"))
@@ -1350,7 +1311,7 @@ impl SqlWindow {
             .when(row.ready.is_err(), |r| r.text_color(dim))
             .hover(|r| r.bg(color(palette.selected_bg)))
             .child(div().flex_none().whitespace_nowrap().child(row.label))
-            .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_color(dim).text_size(px(self.font_size * 0.9))
+            .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_color(dim).text_size(self.small())
                 .child(match row.ready { Err(why) => why.to_owned(), Ok(()) => row.detail }))
             .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))).collect::<Vec<_>>();
         div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).py_1().children(items)
@@ -1359,7 +1320,7 @@ impl SqlWindow {
     /// A form dialog: its note, each field (text, or a choice between arrows), then its button and Cancel.
     fn prompt(&self, p: &sql_core::Prompt, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let dim = color(palette.dim);
-        let label_w = px(self.font_size * 0.6 * 14.0);
+        let label_w = px(self.k(134.0));
         let focus_bg = color(lenz_gpui::popup::selected(palette));
         let fields = p.fields.iter().enumerate().map(|(i, f)| {
             let focused = p.focus == i;
@@ -1389,9 +1350,8 @@ impl SqlWindow {
         let n = p.fields.len();
         let ready = self.sql.prompt_ready(self.session(cx)).is_ok();
         let button = |id: &'static str, label: &'static str, at: usize, primary: bool, cx: &mut Context<Self>| {
-            raised(div().id(id).debug_selector(move || id.into()).px_3(), palette, !primary || ready)
+            boxed(div().id(id).debug_selector(move || id.into()).px_3(), palette, !primary || ready, primary)
                 .when(p.focus == at, |b| b.border_color(color(palette.accent)))
-                .when(primary && ready, |b| b.bg(color(palette.accent)).text_color(color(palette.bg)).font_weight(FontWeight::SEMIBOLD))
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::PromptFocus(at), window, cx)))
         };
@@ -1400,16 +1360,17 @@ impl SqlWindow {
             .id("prompt")
             .debug_selector(|| "prompt".into())
             .child(Self::title(p.title.clone()))
-            .when(!p.note.is_empty(), |d| d.child(div().px_3().pb_1().text_size(px(self.font_size * 0.9)).text_color(dim).child(p.note.clone())))
+            .when(!p.note.is_empty(), |d| d.child(div().px_3().pb_1().text_size(self.small()).text_color(dim).child(p.note.clone())))
             .child(div().id("prompt-fields").px_2().flex_1().min_h(px(0.0)).overflow_y_scroll().children(fields))
             .child(buttons)
     }
 
     /// The connection form: its note, kind and fields scroll; its outcome and buttons stay below them.
     fn form(&mut self, form: &Form, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        // Each kind's logo, rasterized for its card's badge at the display's scale while the form is open.
-        let badge = self.line_h() * 1.3;
-        let logo_px = ((badge - 6.0) * window.scale_factor()).round() as u32;
+        let (k, ink) = (self.k(1.0), palette.ink(palette.bg));
+        // Each kind's logo, rasterized at the display's scale while the form is open.
+        let badge = 20.0 * k;
+        let logo_px = ((badge - 4.0) * window.scale_factor()).round() as u32;
         for kind in Kind::ALL {
             let Some(logo) = icons::adapt(sql_core::panel::kind_icon(kind)).logo else { continue };
             if !self.kind_logos.contains_key(logo.name) && let Some(pixels) = logo.rasterize(logo_px) {
@@ -1417,11 +1378,9 @@ impl SqlWindow {
             }
         }
         self.kind_uploads.keep(self.kind_logos.values().cloned().collect(), window);
-        let (dim, error) = (color(palette.dim), color(palette.error));
-        let small = px(self.font_size * 0.9);
-        let label_w = px(self.font_size * 0.6 * 15.0);
-        let focus_bg = color(lenz_gpui::popup::selected(palette));
-        // The kinds as cards: a badge in the kind's colour, its name and what it reaches; the chosen one lit.
+        let (dim, error) = (color(ink.secondary), color(palette.error));
+        let (small, label_w) = (self.small(), px(134.0 * k));
+        // The kinds side by side, two rows where the form is narrow; the chosen one lit.
         let kinds = Kind::ALL.into_iter().map(|kind| {
             let id = kind.key();
             let on = kind == form.kind;
@@ -1429,10 +1388,10 @@ impl SqlWindow {
             let letter = kind.label().chars().next().unwrap_or(' ').to_string();
             // The kind's logo on a light tile, else its letter on its colour.
             let logo = icons::adapt(icon).logo.and_then(|l| self.kind_logos.get(l.name).cloned());
-            let tile = div().flex_none().size(px(badge)).rounded_md().flex().items_center().justify_center().overflow_hidden();
+            let tile = div().flex_none().size(px(badge)).rounded(px(4.0)).flex().items_center().justify_center().overflow_hidden();
             let tile = match logo {
-                Some(texture) => tile.bg(color(0xf4f5f7)).border_1().border_color(color(palette.border)).child(gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                    let side = f32::from(bounds.size.width.min(bounds.size.height)) - 6.0;
+                Some(texture) => tile.bg(color(0xf4f5f7)).child(gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+                    let side = f32::from(bounds.size.width.min(bounds.size.height)) - 4.0;
                     let at = gpui::Bounds { origin: point(bounds.origin.x + px((f32::from(bounds.size.width) - side) / 2.0), bounds.origin.y + px((f32::from(bounds.size.height) - side) / 2.0)),
                         size: gpui::size(px(side), px(side)) };
                     let _ = window.paint_image(bounds, at, Default::default(), texture.clone(), 0, false);
@@ -1443,36 +1402,34 @@ impl SqlWindow {
                 .id(id)
                 .debug_selector(move || format!("kind-{id}"))
                 .flex()
+                .flex_1()
                 .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .min_w(px(self.font_size * 0.6 * 22.0))
-                .rounded_md()
+                .justify_center()
+                .gap(px(8.0 * k))
+                .h(px(34.0 * k))
+                .min_w(px(112.0 * k))
+                .rounded(px(5.0))
                 .cursor_pointer()
                 .border_1()
                 .border_color(color(if on { palette.accent } else { palette.border }))
-                .bg(color(if on { mix(palette.bg, palette.accent, 0.12) } else { palette.bg }))
-                .when(on, |c| c.shadow_sm())
+                .text_color(color(if on { ink.strong } else { ink.normal }))
+                .bg(color(if on { mix(palette.bg, palette.accent, 0.14) } else { palette.bg }))
+                // The keys are here: a second line around the chosen one.
+                .when(on && form.focus == Stop::Kind, |c| c.border_2())
                 .hover(|c| c.border_color(color(palette.accent)))
                 .child(tile)
-                .child(div().flex().flex_col()
-                    .child(div().font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(kind.label()))
-                    .child(div().text_size(small).text_color(dim).child(kind.description())))
+                .child(kind.label())
+                .tooltip(tip_view(kind.description().to_owned(), palette))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormKind(kind), window, cx)))
         }).collect::<Vec<_>>();
         let kind = div()
             .id("form-kind")
             .debug_selector(|| "form-kind".into())
-            .py_1()
-            .px_1()
-            .rounded_sm()
-            .when(form.focus == Stop::Kind, |row| row.bg(focus_bg))
-            .child(div().flex().flex_wrap().gap_2().children(kinds))
+            .pb(px(10.0 * k))
+            .child(div().flex().flex_wrap().gap(px(8.0 * k)).children(kinds))
             .on_click(cx.listener(|this, _, window, cx| this.command(Command::FormFocus(Stop::Kind), window, cx)));
-        // Each part of the form under its heading.
-        let heading = |text: &'static str| div().flex().items_center().gap_2().pt_2().pb(px(2.0)).px_1().text_size(small).text_color(dim)
-            .font_weight(FontWeight::SEMIBOLD).child(text.to_uppercase()).child(div().flex_1().h(px(1.0)).bg(color(palette.border)));
+        // A server's many fields go under their part's name; a file's few need none.
+        let heading = |text: &'static str| div().pt(px(10.0 * k)).pb(px(2.0 * k)).text_size(small).text_color(dim).font_weight(FontWeight::SEMIBOLD).child(text);
         let fields = form.fields().iter().map(|&field| {
             let focused = form.focus == Stop::Field(field);
             let ready = form.field_ready(field);
@@ -1482,36 +1439,64 @@ impl SqlWindow {
                 (None, Ok(())) => form.hint(field).map(|h| (h.to_owned(), dim)),
             };
             let name = format!("{field:?}").to_lowercase();
-            // A field with choices shows its value between arrows; a text field is drawn with its caret, on the
-            // window's background so its selection shows on the focused row.
+            // The consoles folder has a name of its own on few connections: folded to a line until it is asked for.
+            if field == Field::Id && !focused && form.value(field).is_empty() && form.error(field).is_none() {
+                return div().child(div().id("field-id").debug_selector(|| "field-id".into()).min_h(px(30.0 * k)).flex().items_center().cursor_pointer().text_color(dim)
+                    .hover(|d| d.text_color(color(ink.normal)))
+                    .child(div().w(label_w).flex_none().flex().items_center().gap(px(4.0 * k)).child(ui::glyph(&self.ui, k, glyphs::CHEVRON_RIGHT, 14.0)).child(field.section()))
+                    .child(div().flex_1().min_w(px(0.0)).child("Named after the connection"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormFocus(Stop::Field(field)), window, cx))));
+            }
+            let edge = color(if focused { palette.accent } else { palette.border });
+            // Fixed values side by side, colours as dots; a text field is drawn with its caret, on the window's
+            // background.
             let value = match form.choices(field) {
-                Some(_) => div().min_h(px(self.line_h())).child(format!("‹ {} ›", form.value(field))),
+                Some(choices) => {
+                    let items = choices.iter().enumerate().map(|(i, &choice)| {
+                        let on = form.value(field) == choice;
+                        let id = SharedString::from(format!("choice-{name}-{i}"));
+                        let selector = id.clone();
+                        let item = div().id(id).debug_selector(move || selector.to_string()).flex_none().cursor_pointer();
+                        let item = if field == Field::Color {
+                            let dot = sql_core::connections::Color::from_key(choice).map(|c| c.rgb());
+                            item.p(px(2.0 * k)).rounded_full().border_2().border_color(if on { color(palette.accent) } else { gpui::transparent_black() })
+                                .child(div().size(px(16.0 * k)).rounded_full().border_1().border_color(color(dot.unwrap_or(palette.border))).when_some(dot, |d, c| d.bg(color(c))))
+                                .tooltip(tip_view(capital(choice), palette))
+                        } else {
+                            item.h(px(22.0 * k)).px(px(9.0 * k)).flex().items_center().rounded(px(4.0))
+                                .text_color(color(if on { ink.strong } else { ink.secondary })).when(on, |d| d.bg(color(mix(palette.bg, palette.fg, 0.17))))
+                                .hover(|d| d.text_color(color(ink.strong)))
+                                .child(if field == Field::Tls { choice.to_owned() } else { capital(choice) })
+                        };
+                        item.on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.command(Command::FormFocus(Stop::Field(field)), window, cx);
+                            this.command(Command::FormText(choice.to_owned()), window, cx);
+                        }))
+                    }).collect::<Vec<_>>();
+                    let row = div().flex().flex_none().items_center().rounded(px(6.0)).border_1();
+                    let row = if field == Field::Color { row.gap(px(2.0 * k)).border_color(if focused { edge } else { gpui::transparent_black() }) } else { row.p(px(1.0)).border_color(edge).bg(color(palette.bg)) };
+                    div().flex().child(row.children(items))
+                }
                 None => {
                     // A field that takes no typing now is dimmed, as its label is.
-                    let shade = Palette { fg: if ready.is_ok() { palette.fg } else { palette.dim }, ..*palette };
-                    div().flex().bg(color(palette.bg)).child(self.text_box(TextField::Form(field), form.shown(field), format!("text-{name}").into(), &shade, cx))
+                    let shade = Palette { fg: if ready.is_ok() { palette.fg } else { ink.disabled }, ..*palette };
+                    div().flex().items_center().h(px(30.0 * k)).px(px(8.0 * k)).rounded(px(5.0)).border_1().border_color(edge).bg(color(palette.bg))
+                        .child(self.text_box(TextField::Form(field), form.shown(field), format!("text-{name}").into(), &shade, cx))
                 }
             };
-            // A click on a focused field with choices takes the next one.
-            let next = form.cycled(field, true).filter(|_| focused);
+            // A file can be chosen in the desktop's dialog too.
+            let browse = matches!(field, Field::Path | Field::CaFile | Field::SshKey).then(|| {
+                let id = format!("browse-{name}");
+                raised(div().id(SharedString::from(id.clone())).debug_selector(move || id.clone()).flex_none().ml(px(6.0 * k)).h(px(30.0 * k)).px(px(10.0 * k)), palette, ready.is_ok()).child("Browse…")
+                    .when(ready.is_ok(), |b| b.on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.browse(field, window, cx); })))
+            });
             // The Database field's ▾ lists the server's databases; open, the list drops below it.
             let drop = (field == Field::Database).then(|| {
                 let open = form.picking.is_some();
-                let ready = form.list_ready().is_ok();
-                div()
-                    .id("list-databases")
-                    .debug_selector(|| "list-databases".into())
-                    .flex_none()
-                    .px_2()
-                    .ml_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(color(palette.border))
-                    .bg(color(if open { palette.selected_bg } else { palette.status_bg }))
-                    .shadow_sm()
-                    .when(ready, |b| b.cursor_pointer().hover(|b| b.bg(color(palette.selected_bg))))
-                    .when(!ready, |b| b.text_color(dim))
-                    .child(if matches!(form.test, Probe::Testing(_)) && form.databases.is_empty() { "…" } else { "▾" })
+                let waiting = matches!(form.test, Probe::Testing(_)) && form.databases.is_empty();
+                raised(div().id("list-databases").debug_selector(|| "list-databases".into()).flex_none().ml(px(6.0 * k)).size(px(30.0 * k)), palette, form.list_ready().is_ok())
+                    .child(ui::glyph(&self.ui, k, if waiting { glyphs::LOADING } else { glyphs::CHEVRON_DOWN }, 16.0))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.command(if open { Command::Dismiss } else { Command::ListDatabases }, window, cx);
@@ -1542,27 +1527,23 @@ impl SqlWindow {
                     .bg(color(palette.bg))
                     .children(rows)
             });
-            let head = (form.fields().iter().position(|f| *f == field) == form.fields().iter().position(|f| f.section() == field.section())).then(|| heading(field.section()));
-            // The section's heading stands apart from the row: the focus lights the row alone.
+            let first = form.fields().iter().position(|f| *f == field) == form.fields().iter().position(|f| f.section() == field.section());
+            let head = (first && !form.kind.file() && !matches!(field, Field::Name | Field::Id)).then(|| heading(field.section()));
+            let access = (field == Field::Production).then(|| div().min_h(px(30.0 * k)).flex().items_center().child(div().w(label_w).flex_none().child("Access"))
+                .child(div().flex_1().min_w(px(0.0)).flex().items_center().gap(px(6.0 * k)).text_color(dim).child(ui::glyph(&self.ui, k, glyphs::LOCK, 14.0)).child("Read-only until you choose Allow Writes")));
             let row = div()
                 .id(SharedString::from(format!("field-{name}")))
                 .debug_selector(move || format!("field-{name}"))
-                .py_1()
-                .px_1()
-                .rounded_sm()
-                .when(focused, |row| row.bg(focus_bg))
-                .when(ready.is_err(), |row| row.text_color(dim))
-                .child(div().flex().items_start().child(div().w(label_w).flex_none().child(field.label()))
-                    .child(value.flex_1().min_w(px(0.0)).px_1().border_1().rounded_sm()
-                        .border_color(color(if focused { palette.accent } else { palette.border })))
+                .py(px(4.0 * k))
+                .when(ready.is_err(), |row| row.text_color(color(ink.disabled)))
+                .child(div().flex().items_center().child(div().w(label_w).flex_none().child(field.label()))
+                    .child(value.flex_1().min_w(px(0.0)))
+                    .children(browse)
                     .children(drop))
                 .children(dropdown)
-                .when_some(below, |row, (text, c)| row.child(div().pl(label_w).text_size(small).text_color(c).child(text)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let command = next.clone().map_or(Command::FormFocus(Stop::Field(field)), Command::FormText);
-                    this.command(command, window, cx);
-                }));
-            div().children(head).child(row)
+                .when_some(below, |row, (text, c)| row.child(div().pl(label_w).pt(px(2.0 * k)).text_size(small).text_color(c).child(text)))
+                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormFocus(Stop::Field(field)), window, cx)));
+            div().children(head).children(access).child(row)
         }).collect::<Vec<_>>();
         let body = div()
             .id("form")
@@ -1570,8 +1551,7 @@ impl SqlWindow {
             .min_h(px(0.0))
             .overflow_y_scroll()
             .track_scroll(&self.menu)
-            .px_2()
-            .child(div().px_1().pb_1().text_size(small).text_color(dim).child(form.note()))
+            .px(px(20.0 * k))
             .child(kind)
             .children(fields);
         let outcome = match &form.test {
@@ -1580,37 +1560,59 @@ impl SqlWindow {
             Probe::Passed(text) => Some((text.clone(), color(palette.fg))),
             Probe::Failed(e) => Some((format!("Test failed: {e}"), error)),
         };
-        let buttons = [(Stop::Test, Command::FormTest), (Stop::Save, Command::FormSave), (Stop::Cancel, Command::Dismiss)].into_iter().map(|(stop, command)| {
+        // Test apart at the left; what ends the form at the right.
+        let button = |stop: Stop, label: &'static str, command: Command, cx: &mut Context<Self>| {
             let id = format!("form-{}", stop.label().to_lowercase());
             let ready = form.stop_ready(stop).is_ok();
-            // Raised buttons, Save the primary one; the focused one ringed in the accent.
-            raised(div().id(SharedString::from(id.clone())).debug_selector(move || id.clone()).px_3(), palette, ready)
-                .when(form.focus == stop, |b| b.border_color(color(palette.accent)))
-                .when(stop == Stop::Save && ready, |b| b.bg(color(palette.accent)).text_color(color(palette.bg)).font_weight(FontWeight::SEMIBOLD))
-                .child(stop.label())
+            boxed(div().id(SharedString::from(id.clone())).debug_selector(move || id.clone()).flex_none().px(px(12.0 * k)), palette, ready, stop == Stop::Save)
+                .when(form.focus == stop, |b| b.border_color(color(if stop == Stop::Save { ink.strong } else { palette.accent })))
+                .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
-        }).collect::<Vec<_>>();
+        };
+        let buttons = div().flex().flex_none().items_center().gap(px(8.0 * k)).px(px(20.0 * k)).py(px(16.0 * k))
+            .child(button(Stop::Test, "Test connection", Command::FormTest, cx))
+            .child(div().flex_1())
+            .child(button(Stop::Cancel, "Cancel", Command::Dismiss, cx))
+            .child(button(Stop::Save, "Save", Command::FormSave, cx));
         div()
             .id("form-box")
-            .child(Self::title(form.title()))
+            .flex()
+            .flex_col()
+            .child(div().px(px(20.0 * k)).pt(px(16.0 * k)).pb(px(12.0 * k)).text_size(px(self.k(15.0))).font_weight(FontWeight::SEMIBOLD).text_color(color(ink.strong)).child(form.title()))
             .child(body)
-            .when_some(outcome, |b, (text, c)| b.child(div().px_3().pt_1().text_color(c).child(text)))
-            .when_some(form.refused.clone(), |b, e| b.child(div().px_3().pt_1().text_color(error).child(e)))
-            .child(div().flex().justify_end().gap_2().p_2().children(buttons))
+            .when_some(outcome, |b, (text, c)| b.child(div().px(px(20.0 * k)).pt_1().text_color(c).child(text)))
+            .when_some(form.refused.clone(), |b, e| b.child(div().px(px(20.0 * k)).pt_1().text_color(error).child(e)))
+            .child(buttons)
+    }
+
+    /// Asks the desktop for the file a field of the form names.
+    fn browse(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |w, window, cx| match answer {
+                // The form may have closed meanwhile.
+                Ok(Ok(Some(paths))) => if let (Some(path), Some(Dialog::Form(_))) = (paths.first(), w.sql.dialog()) {
+                    w.command(Command::FormFocus(Stop::Field(field)), window, cx);
+                    w.command(Command::FormText(path.to_string_lossy().into_owned()), window, cx);
+                },
+                Ok(Err(e)) => { w.sql.report(format!("Cannot open the file dialog: {e}")); cx.notify(); }
+                _ => {}
+            });
+        }).detach();
     }
 
     /// The results pane: the active file's result tabs and Lenz SQL's buttons, then the shown result (its error or
     /// its grid) and its summary; a hint while the file has none. Returns the grid's statement and first row shown.
     fn pane(&mut self, palette: &Palette, pane_w: f32, cx: &mut Context<Self>) -> (Div, Option<GridScroll>) {
-        let glyphs = Some(lenz_gpui::icon_font(cx));
-        let dim = color(palette.dim);
+        let (k, chrome) = (self.k(1.0), self.chrome(palette));
+        let dim = color(palette.ink(palette.bg).secondary);
         let results = self.sql.results(self.session(cx));
         let filtering = self.sql.filtering(self.session(cx)).map(str::to_owned);
         let more = self.sql.ready(&Command::FetchMore, self.session(cx)).is_ok();
-        // The result tabs: one per statement of the last run, its outcome's icon in its colour, then its number and
-        // its SQL on one line. The shown tab joins the result under it (the window's background, an accent line on
-        // top, bold); the others are dimmed and light up under the pointer.
-        let font = glyphs.clone();
+        // The result tabs: one per statement of the last run, its outcome's icon in its colour, then its table or its
+        // SQL on one line. The shown tab joins the result under it, an accent line on top; the others light up under
+        // the pointer.
         let tabs = results.into_iter().flat_map(|r| r.statements.iter().enumerate().map(move |(n, s)| (n, s, n == r.shown))).map(|(n, s, shown)| {
             let (icon, tone) = match &s.state {
                 State::Done => (glyphs::PASS, palette.syntax.string),
@@ -1623,161 +1625,126 @@ impl SqlWindow {
             let title = s.title();
             let label: String = if title.chars().count() > 28 { format!("{}…", title.chars().take(27).collect::<String>()) } else { title };
             let tip = s.sql.split_whitespace().collect::<Vec<_>>().join(" ");
-            let hover = mix(palette.header_bg, palette.selected_bg, 0.5);
             div()
                 .id(("tab", n))
                 .debug_selector(move || format!("result-{n}"))
                 .relative()
                 .flex()
-                .flex_row()
                 .flex_none()
                 .items_center()
-                .gap_1()
+                .gap(px(6.0 * k))
                 .h_full()
-                .px_3()
+                .pl(px(12.0 * k))
+                .pr(px(6.0 * k))
                 .border_r_1()
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .border_color(color(palette.border))
-                // The shown tab joins the pane below it: the pane's colour, its words bold, an accent bar on top.
-                .when(shown, |t| t.bg(color(palette.bg)).font_weight(FontWeight::SEMIBOLD)
+                .border_color(color(chrome.line))
+                .when(shown, |t| t.bg(color(palette.bg)).text_color(color(chrome.ink.strong))
                     .child(div().absolute().top_0().left_0().right_0().h(px(2.0)).bg(color(palette.accent))))
-                .when(!shown, |t| t.text_color(color(palette.dim))
-                    .hover(move |t| t.bg(color(hover)).text_color(color(palette.fg))))
-                .when_some(font.clone(), |t, f| t.child(div().font(f).text_size(px(self.font_size * 1.05)).text_color(color(tone)).child(icon.to_string())))
+                .when(!shown, |t| t.text_color(color(chrome.ink.secondary)).hover(move |t| t.bg(color(chrome.hover)).text_color(color(chrome.ink.normal))))
+                .child(ui::glyph(&self.ui, k, icon, 14.0).text_color(color(tone)))
                 .child(label)
-                // Its ×: on the shown tab, and on another under the pointer.
-                .child(div()
+                // Its close button: on the shown tab, and on another under the pointer.
+                .child(ui::glyph(&self.ui, k, glyphs::CLOSE, 14.0)
                     .id(("close-result", n))
                     .debug_selector(move || format!("close-result-{n}"))
-                    .flex_none()
-                    .ml_1()
-                    .size(px(self.line_h() * 0.85))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .text_color(color(palette.dim))
+                    .p(px(2.0 * k))
+                    .rounded(px(4.0))
+                    .text_color(color(chrome.ink.secondary))
                     .when(!shown, |d| d.invisible().group_hover(SharedString::from(format!("tab-{n}")), |d| d.visible()))
-                    .hover(|d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)))
-                    .when_some(font.clone(), |d, f| d.font(f).text_size(px(self.font_size * 0.9)))
-                    .child(if font.is_some() { glyphs::CLOSE.to_string() } else { "×".to_owned() })
+                    .hover(move |d| d.bg(color(chrome.on)).text_color(color(chrome.ink.strong)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.command(Command::CloseResult(n), window, cx); })))
                 .group(SharedString::from(format!("tab-{n}")))
                 .tooltip(tip_view(tip, palette))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ShowResult(n), window, cx)))
         }).collect::<Vec<_>>();
-        let strip = div()
-            .id("result-tabs")
-            .debug_selector(|| "result-tabs".into())
-            .flex()
-            .flex_row()
-            .flex_none()
-            .h(px(self.heading_h().0))
-            .overflow_x_scroll()
-            .bg(color(palette.header_bg))
-            .border_b_1()
-            .border_color(color(palette.border))
-            // The connection's colour, when it has one, marks which database the results are from.
-            .children(self.sql.active_color(self.session(cx)).map(|c| div().debug_selector(|| "connection-color".into()).flex_none().w(px(4.0)).h_full().bg(color(c.rgb()))))
+        let shown = results.and_then(Results::shown);
+        let strip = div().id("result-tabs").debug_selector(|| "result-tabs".into()).flex().h_full().min_w(px((40.0 * k).min(pane_w / 4.0))).overflow_x_scroll()
+            .when(tabs.is_empty(), |d| d.child(div().px(px(12.0 * k)).h_full().flex().items_center().font_weight(FontWeight::SEMIBOLD).text_color(color(chrome.ink.strong)).child("Results")))
             .children(tabs);
-        // The toolbar: running, the shown result's view and export, then the pane's own controls. A narrow pane keeps
-        // the icons and drops the words; every button names itself and its key under the pointer.
-        // Apply and Discard, while edits wait, need the room of two more buttons.
-        let edited = results.and_then(Results::shown).is_some_and(|s| !s.edits.is_empty());
-        let compact = pane_w < if edited { 145.0 } else { 90.0 } * lenz_gpui::cell_w(self.font_size);
+        // What it is: its rows and time, or the chart's; a kept filter is named.
+        let summary = shown.map(|s| {
+            let filter = if filtering.is_none() && !s.view.filter.is_empty() { format!(" · filter: {}", s.view.filter) } else { String::new() };
+            format!("{}{filter}", s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary()))
+        });
+        // A narrow pane keeps the icons and drops the words; every button names itself and its key under the pointer.
+        let words = pane_w >= 720.0 * k;
         let maximized = self.sql.layout().maximized();
-        let separator = || div().flex_none().w(px(1.0)).h(px(self.line_h() * 0.8)).mx_1().bg(color(palette.border));
-        let toolbar = div()
-            .id("toolbar")
-            .debug_selector(|| "toolbar".into())
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(self.heading_h().1))
-            .overflow_x_scroll()
-            .bg(color(palette.header_bg))
-            .child(self.tool("Run", glyphs::PLAY, palette.syntax.string, Command::Run, compact, palette, &glyphs, cx))
-            .child(self.tool("RunFile", glyphs::RUN_ALL, palette.syntax.string, Command::RunFile, compact, palette, &glyphs, cx))
-            .child(self.tool("Stop", glyphs::STOP, palette.error, Command::Stop, compact, palette, &glyphs, cx))
-            .child(separator())
-            .children(results.and_then(Results::shown).and_then(|s| self.view_controls(s, glyphs.clone(), palette, compact, cx)))
-            // Staged edits: how many, Apply and Discard.
-            // While the connection is read-only, Allow Writes… stands where Apply will.
-            .when(results.and_then(Results::shown).is_some_and(|s| !s.edits.is_empty()), |d| d.child(separator())
-                .child(match self.sql.apply_control(self.session(cx)) {
-                    Command::AllowWrites => self.tool("allow-writes", glyphs::UNLOCK, palette.accent, Command::AllowWrites, compact, palette, &glyphs, cx),
-                    _ => self.tool("apply", glyphs::CHECK, palette.syntax.string, Command::ApplyEdits, compact, palette, &glyphs, cx),
-                })
-                .child(self.tool("preview", glyphs::EYE, palette.fg, Command::PreviewChanges, compact, palette, &glyphs, cx))
-                .child(self.tool("discard", glyphs::DISCARD, palette.error, Command::DiscardEdits, compact, palette, &glyphs, cx)))
-            .child(div().flex_1())
-            .child(self.tool("Maximize", if maximized { glyphs::SCREEN_NORMAL } else { glyphs::SCREEN_FULL }, palette.dim, Command::MaximizeResults, true, palette, &glyphs, cx))
-            .child(self.tool("Panel", glyphs::LAYOUT_SIDEBAR_RIGHT, palette.dim, Command::FocusPanel, true, palette, &glyphs, cx))
-            .child(self.tool("Commands", glyphs::MENU, palette.dim, Command::ShowCommands, true, palette, &glyphs, cx));
-        let header = div().flex().flex_col().flex_none().child(strip).child(toolbar);
+        let small = Look { small: true, ..Look::default() };
+        let cursor = shown.filter(|s| s.plot.is_none() && !s.order.is_empty()).map(|s| s.cursor);
+        let header = div().id("toolbar").debug_selector(|| "toolbar".into()).h(px(self.head_h())).flex_none().flex().items_center().overflow_hidden()
+            .bg(color(chrome.bar)).border_b_1().border_color(color(chrome.line)).text_color(color(chrome.ink.normal))
+            .child(strip)
+            .child(div().flex_1().min_w(px(0.0)).px(px(12.0 * k)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(self.small()).text_color(color(chrome.ink.secondary))
+                .debug_selector(|| "summary".into()).children(summary))
+            .child(div().flex().flex_none().items_center().gap(px(2.0 * k)).pr(px(6.0 * k))
+                .children(shown.and_then(|s| self.view_controls(s, palette, words, cx)))
+                .child(self.tool("Maximize", if maximized { glyphs::SCREEN_NORMAL } else { glyphs::SCREEN_FULL }, "", Command::MaximizeResults, small, palette, cx))
+                // The cell's menu, as a right-click on it opens.
+                .children(cursor.map(|(row, column)| ui::button(&self.ui, &chrome, palette, k, "result-menu", Some(glyphs::ELLIPSIS), "".into(), small)
+                    .tooltip(tip_view("More actions  Shift+F10".into(), palette))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                        this.menu_at = Some(ev.position());
+                        this.command(Command::GridMenu { row, column }, window, cx);
+                    })))));
         // An open write transaction keeps a row with Commit and Rollback first, whatever file is active; its text
         // takes the room left.
         let header = match self.sql.transaction(self.session(cx)).map(|(name, tx)| (name.to_owned(), tx)) {
             Some((name, tx)) => {
                 let text = match tx { Tx::Aborted => format!("Transaction on {name} aborted: Rollback"), _ => format!("Transaction open on {name}") };
-                let bar = div().flex().flex_row().items_center().gap_1().px_2().bg(color(palette.header_bg))
+                let bar = div().h(px(self.head_h())).flex_none().flex().flex_row().items_center().gap_1().px_2().overflow_hidden().bg(color(chrome.bar)).border_b_1().border_color(color(chrome.line))
                     .child(self.button("Commit", Command::Commit, palette, cx))
                     .child(self.button("Rollback", Command::Rollback, palette, cx))
                     .child(div().debug_selector(|| "transaction".into()).flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap()
-                        .text_color(color(palette.error)).font_weight(FontWeight::BOLD).child(text));
+                        .text_color(color(palette.error)).font_weight(FontWeight::SEMIBOLD).child(text));
                 div().flex().flex_col().child(bar).child(header)
             }
             None => div().child(header),
         };
-        let body = div().flex_1().min_h(px(0.0)).px_2().flex().flex_col().overflow_hidden();
-        let Some(s) = results.and_then(Results::shown) else {
-            let hint = if self.sql.connections().is_empty() { self.sql.connections_hint() } else {
-                format!("{} runs the statement at the caret · {} runs the file · {} SQL commands",
-                    Command::Run.key(false).unwrap_or_default(), Command::RunFile.key(false).unwrap_or_default(), Command::ShowCommands.key(false).unwrap_or_default())
-            };
-            let hint = div().debug_selector(|| "results-hint".into()).child(hint);
-            // With no connection yet, its first step as a button.
-            let add = self.sql.connections().is_empty().then(|| div().pt_2().flex().child(raised(div().id("empty-add").debug_selector(|| "empty-add".into()).px_3(), palette, true)
-                .bg(color(palette.accent)).text_color(color(palette.bg)).font_weight(FontWeight::SEMIBOLD).child(Command::AddConnection.label())
-                .on_click(cx.listener(|this, _, window, cx| this.command(Command::AddConnection, window, cx)))));
-            return (div().flex().flex_col().size_full().child(header).child(body.pt_1().text_color(dim).child(hint).children(add)), None);
+        let body = div().flex_1().min_h(px(0.0)).flex().flex_col().overflow_hidden();
+        let Some(s) = shown else {
+            let hint = format!("{} runs the statement at the caret · {} runs the file · {} SQL commands",
+                Command::Run.key(false).unwrap_or_default(), Command::RunFile.key(false).unwrap_or_default(), Command::ShowCommands.key(false).unwrap_or_default());
+            let hint = if self.sql.connections().is_empty() { self.sql.connections_hint() } else { hint };
+            return (div().flex().flex_col().size_full().child(header).child(body.px(px(12.0 * k)).pt(px(8.0 * k)).text_color(dim).child(div().debug_selector(|| "results-hint".into()).child(hint))), None);
         };
         let mut kept = None;
         let content = match &s.state {
-            State::Failed(e) => Some(div().text_color(color(palette.error)).child(SharedString::from(e.clone())).into_any_element()),
+            State::Failed(e) => Some(div().px(px(12.0 * k)).pt(px(8.0 * k)).text_color(color(palette.error)).font(self.font.clone()).text_size(px(self.font_size)).child(SharedString::from(e.clone())).into_any_element()),
             _ if s.rows.columns().is_empty() => None,
             // The grid's scroll stays as it was, for the table's return.
-            _ if s.plot.is_some() => s.plot.clone().map(|plot| self.chart_view(s, plot, lenz_gpui::icon_font(cx), palette, pane_w - 16.0, cx)),
+            _ if s.plot.is_some() => s.plot.clone().map(|plot| div().size_full().px_2().child(self.chart_view(s, plot, lenz_gpui::icon_font(cx), palette, pane_w - 16.0, cx)).into_any_element()),
             _ => {
                 let (grid, scroll) = self.grid(s, palette, cx);
                 kept = Some(scroll);
                 Some(grid.into_any_element())
             }
         };
-        // The filter being typed is a field of its own width before the summary, so it stays where it is as the
-        // summary's counts change; a kept filter is named in it.
-        let filter = match &filtering {
-            None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter),
-            _ => String::new(),
-        };
-        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary());
-        let summary = div().flex().flex_row().items_center().gap_2().text_color(dim)
-            .when_some(filtering, |d, f| d.child(div().flex().flex_none().w(px(lenz_gpui::cell_w(self.font_size) * 32.0)).px_1().border_1().rounded_sm()
+        // The last row: the filter being typed, more rows to fetch, and staged edits with what applies them. While the
+        // connection is read-only, Allow Writes… stands where Apply will.
+        let edits = !s.edits.is_empty();
+        let footer = self.footer(cx).then(|| div().h(px(self.head_h())).flex_none().flex().items_center().gap(px(4.0 * k)).px(px(8.0 * k)).overflow_hidden()
+            .bg(color(chrome.bar)).border_t_1().border_color(color(chrome.line))
+            .when_some(filtering, |d, f| d.child(div().flex().flex_none().items_center().gap(px(6.0 * k)).w(px((280.0 * k).min(pane_w - 16.0 * k))).px(px(6.0 * k)).border_1().rounded(px(5.0))
                 .border_color(color(palette.accent)).bg(color(palette.bg)).text_color(color(palette.fg))
-                .when_some(glyphs.clone(), |d, f| d.child(div().flex_none().pr_1().font(f).text_color(dim).child(glyphs::FILTER.to_string())))
+                .child(ui::glyph(&self.ui, k, glyphs::FILTER, 14.0).text_color(dim))
                 .child(self.text_box(TextField::ResultFilter(s.id), f, "text-filter".into(), palette, cx))))
-            .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().debug_selector(|| "summary".into()).child(format!("{summary}{filter}")))
+            .child(div().flex_1())
             .when(more, |d| d.child(self.button("FetchMore", Command::FetchMore, palette, cx)).child(self.button("FetchAll", Command::FetchAll, palette, cx))
-                .when(s.total.is_none(), |d| d.child(self.button("CountRows", Command::CountRows, palette, cx))));
-        (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content)).child(summary)), kept)
+                .when(s.total.is_none(), |d| d.child(self.button("CountRows", Command::CountRows, palette, cx))))
+            .when(edits, |d| d
+                .child(self.tool("discard", glyphs::DISCARD, if words { "Discard" } else { "" }, Command::DiscardEdits, small, palette, cx))
+                .child(self.tool("preview", glyphs::EYE, if words { "Preview" } else { "" }, Command::PreviewChanges, small, palette, cx))
+                .child(match self.sql.apply_control(self.session(cx)) {
+                    Command::AllowWrites => self.tool("allow-writes", glyphs::UNLOCK, Command::AllowWrites.label(), Command::AllowWrites, small, palette, cx),
+                    _ => self.tool("apply", glyphs::CHECK, "Apply", Command::ApplyEdits, Look { primary: true, ..small }, palette, cx),
+                })));
+        (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content))).children(footer), kept)
     }
 
-    /// The result as a table: a header row of names with dimmed types, a row-number column, lines between cells,
+    /// The result as a table: a header row of names with dimmed types, a row-number column, a line under each row,
     /// numbers right-aligned, NULL dimmed, the selected rectangle highlighted. A click selects a value (Shift
     /// extends), a drag extends, a row number selects its row, a header sorts and its right edge resizes the column,
     /// the wheel moves the selection. Returns the grid's statement and first row as shown.
@@ -1795,30 +1762,32 @@ impl SqlWindow {
         top = top.min(s.order.len().saturating_sub(shown));
         let active = self.sql.area() == Area::Results;
         let selected_bg = color(if active { palette.sel_bg } else { palette.selected_bg });
-        let (line, dim) = (color(palette.border), color(palette.dim));
+        let ink = palette.ink(palette.bg);
+        let (line, dim) = (color(mix(palette.bg, palette.fg, 0.09)), color(ink.secondary));
         let char_w = self.font_size * 0.6;
-        let h = px(self.line_h());
+        let (h, pad, small) = (px(self.grid_h()), self.k(10.0), self.k(12.0));
         let id = s.id;
-        let cell = |d: Div| d.h(h).px_1().overflow_hidden().whitespace_nowrap().border_r_1().border_b_1().border_color(line);
-        let glyph_font = Some(lenz_gpui::icon_font(cx));
-        // The header's marks' room in characters: a key's or a reference's, a column filter's.
-        let head_marks = |c: usize| 2 * usize::from(matches!(s.column_role(c), Some(sql_core::table::Role::Key(_) | sql_core::table::Role::Reference(_))))
-            + 2 * usize::from(s.view.columns.contains_key(&c));
+        let cell = |d: Div| d.h(h).px(px(pad)).flex().items_center().overflow_hidden().whitespace_nowrap().border_b_1().border_color(line);
+        // The header's marks: a key's or a reference's, a column filter's, the sort's.
+        let head_marks = |c: usize| usize::from(matches!(s.column_role(c), Some(sql_core::table::Role::Key(_) | sql_core::table::Role::Reference(_))))
+            + usize::from(s.view.columns.contains_key(&c)) + usize::from(s.view.sort.is_some_and(|(sc, _)| sc == c));
         let numbers = (top + 1..=top + shown.min(s.order.len().saturating_sub(top))).map(|n| n.to_string()).collect::<Vec<_>>();
-        let number_w = numbers.last().map_or(1, String::len).max(1) as f32 * char_w + 10.0;
+        let number_w = numbers.last().map_or(1, String::len).max(1) as f32 * char_w + 2.0 * pad;
         let mut cols = vec![div().flex().flex_col().flex_none().w(px(number_w)).text_color(dim)
             .child(cell(div()).bg(color(palette.header_bg)))
             .children(numbers.into_iter().enumerate().map(|(n, label)| {
                 let row = top + n;
-                cell(div()).flex().justify_end().cursor_pointer().child(label).id(("row", row)).debug_selector(move || format!("row-{row}"))
+                cell(div()).justify_end().cursor_pointer().child(label).id(("row", row)).debug_selector(move || format!("row-{row}"))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.command(Command::SelectRow(row), window, cx)))
             }))];
         for (c, column) in s.rows.columns().iter().enumerate() {
             let kind = s.rows.type_label(c).into_owned();
-            let sort = match s.view.sort { Some((sc, true)) if sc == c => " ↑", Some((sc, false)) if sc == c => " ↓", _ => "" };
+            let sort = s.view.sort.filter(|(sc, _)| *sc == c).map(|(_, up)| if up { glyphs::ARROW_UP } else { glyphs::ARROW_DOWN });
             let fit = s.order.iter().skip(top).take(shown).filter_map(|&r| s.rows.rows().get(r)?.get(c)).map(|v| v.display().chars().count())
-                .chain([column.name.chars().count() + kind.chars().count() + sort.chars().count() + 1 + head_marks(c)]).max().unwrap_or(4).clamp(4, 40);
-            let width = self.widths.get(&(id, c)).copied().unwrap_or(fit as f32 * char_w + 10.0);
+                .max().unwrap_or(4).clamp(4, 40);
+            let head = self.ui.width(&column.name, self.ui_size, true) + self.ui.width(&kind, small, false) + self.k(6.0) + head_marks(c) as f32 * self.k(18.0);
+            let fit = (fit as f32 * char_w).max(head.min(40.0 * char_w)).ceil() + 2.0 * pad;
+            let width = self.widths.get(&(id, c)).copied().unwrap_or(fit);
             let numeric = s.rows.numeric(c);
             let mut cells = Vec::with_capacity(shown);
             let typing = self.sql.typing(self.session(cx));
@@ -1837,7 +1806,7 @@ impl SqlWindow {
                 cells.push(cell(div())
                     .id(("value", c * 1_000_000 + row))
                     .debug_selector(move || format!("value-{row}-{c}"))
-                    .when(numeric, |d| d.flex().justify_end())
+                    .when(numeric, |d| d.justify_end())
                     .when(null, |d| d.text_color(dim).italic())
                     .when(mark == sql_core::table::Mark::Edited, |d| d.bg(color(mix(palette.bg, palette.syntax.string, 0.22))))
                     .when(mark == sql_core::table::Mark::Deleted, |d| d.bg(color(mix(palette.bg, palette.error, 0.18))).line_through().text_color(color(palette.error)))
@@ -1871,12 +1840,10 @@ impl SqlWindow {
             // name in italics. Under the pointer, in words.
             let role = s.column_role(c);
             let filtered = s.view.columns.get(&c).cloned();
-            let mark = |glyph: char, fallback: &str, tone: u32| div().flex_none().text_color(color(tone))
-                .when_some(glyph_font.clone(), |d, f| d.font(f).text_size(px(self.font_size * 0.9)))
-                .child(if glyph_font.is_some() { glyph.to_string() } else { fallback.to_owned() });
+            let mark = |glyph: char, tone: u32| ui::glyph(&self.ui, self.k(1.0), glyph, 13.0).text_color(color(tone));
             let (head_mark, mut tip) = match &role {
-                Some(sql_core::table::Role::Key(n)) => (Some(mark(glyphs::KEY, "PK", palette.syntax.number)), format!("{} · primary key, part {n}", column.name)),
-                Some(sql_core::table::Role::Reference(t)) => (Some(mark(glyphs::LINK, "FK", palette.syntax.type_)), format!("{} · references {t}", column.name)),
+                Some(sql_core::table::Role::Key(n)) => (Some(mark(glyphs::KEY, palette.syntax.number)), format!("{} · primary key, part {n}", column.name)),
+                Some(sql_core::table::Role::Reference(t)) => (Some(mark(glyphs::LINK, palette.syntax.type_)), format!("{} · references {t}", column.name)),
                 Some(sql_core::table::Role::Computed) => (None, format!("{} · computed by the statement: not editable", column.name)),
                 _ => (None, format!("{} · {kind}", column.name)),
             };
@@ -1892,15 +1859,17 @@ impl SqlWindow {
                     .debug_selector(move || format!("head-{c}"))
                     .relative()
                     .bg(color(palette.header_bg))
-                    .font_weight(FontWeight::BOLD)
+                    .font(self.ui.strong.clone())
+                    .text_size(px(self.ui_size))
                     .cursor_pointer()
                     .hover(|d| d.bg(color(mix(palette.header_bg, palette.selected_bg, 0.5))))
-                    .child(div().flex().flex_row().items_center().gap_1()
+                    .when(numeric, |d| d.justify_end())
+                    .child(div().flex().flex_row().items_center().gap(px(self.k(5.0)))
                         .children(head_mark)
                         .child(div().when(computed, |d| d.italic().font_weight(FontWeight::NORMAL)).child(column.name.clone()))
-                        .child(div().text_color(dim).font_weight(FontWeight::NORMAL).child(kind))
-                        .child(sort)
-                        .children(filtered.map(|_| mark(glyphs::FILTER, "▿", palette.accent))))
+                        .child(div().text_color(dim).text_size(px(small)).font(self.ui.font.clone()).child(kind.to_lowercase()))
+                        .children(sort.map(|g| mark(g, ink.normal)))
+                        .children(filtered.map(|_| mark(glyphs::FILTER, palette.accent))))
                     .child(edge)
                     .tooltip(tip_view(tip, palette))
                     .on_click(cx.listener(move |this, _, window, cx| this.command(Command::Sort(c), window, cx))))
@@ -1910,18 +1879,18 @@ impl SqlWindow {
             .id("grid")
             .flex()
             .flex_row()
-            .border_t_1()
-            .border_l_1()
-            .border_color(line)
+            .size_full()
+            .font(self.font.clone())
+            .text_size(px(self.font_size))
             .overflow_x_scroll()
             .track_scroll(&self.columns)
             // The vertical wheel scrolls the rows alone, below; a horizontal one slides the columns.
             .restrict_scroll_to_axis()
             .children(cols)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
-                let dy = f32::from(ev.delta.pixel_delta(px(this.line_h())).y);
+                let dy = f32::from(ev.delta.pixel_delta(px(this.grid_h())).y);
                 if dy == 0.0 { return; }
-                let rows = (dy.abs() / this.line_h()).round().max(1.0) as usize;
+                let rows = (dy.abs() / this.grid_h()).round().max(1.0) as usize;
                 let (shown, len) = (this.rows_shown(cx), this.sql.results(this.session(cx)).and_then(Results::shown).map_or(0, |s| s.order.len()));
                 let top = if dy < 0.0 { this.grid.1 + rows } else { this.grid.1.saturating_sub(rows) };
                 this.grid.1 = top.min(len.saturating_sub(shown));
@@ -1974,6 +1943,12 @@ fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<
     }
 }
 
+/// A choice's word as a button shows it.
+fn capital(word: &str) -> String {
+    let mut letters = word.chars();
+    letters.next().map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
+}
+
 /// A key as [`Command::key`] spells it: `Ctrl+Shift+Enter`, `F9`.
 fn chord(k: &gpui::Keystroke) -> String {
     let mut out = String::new();
@@ -1989,17 +1964,21 @@ fn chord(k: &gpui::Keystroke) -> String {
     out
 }
 
-/// A button's look: a rounded box with a border and a soft shadow on the status bar's colour, lit under the pointer
-/// and pressed while clicked; `ready`: it can run now, else dimmed and flat.
-pub(crate) fn raised(d: Stateful<Div>, palette: &Palette, ready: bool) -> Stateful<Div> {
-    let (bg, hover, press) = (mix(palette.status_bg, palette.bg, 0.35), mix(palette.status_bg, palette.selected_bg, 0.6), palette.selected_bg);
-    let d = d.py(px(1.0)).rounded_md().border_1().border_color(color(palette.border)).bg(color(bg));
-    if ready {
-        d.cursor_pointer().shadow_sm().text_color(color(palette.fg))
-            .hover(move |b| b.bg(color(hover)).border_color(color(mix(palette.border, palette.accent, 0.5))))
-            .active(move |b| b.bg(color(press)).shadow_none())
+/// A dialog's button: outlined, lit under the pointer; `ready`: it can run now, else dimmed.
+pub(crate) fn raised(d: Stateful<Div>, palette: &Palette, ready: bool) -> Stateful<Div> { boxed(d, palette, ready, false) }
+
+/// [`raised`], or, for the one button a dialog is for, filled.
+pub(crate) fn boxed(d: Stateful<Div>, palette: &Palette, ready: bool, primary: bool) -> Stateful<Div> {
+    let ink = palette.ink(palette.bg);
+    let d = d.flex().items_center().justify_center().py(px(3.0)).rounded(px(5.0)).border_1().border_color(color(mix(palette.border, palette.fg, 0.25)));
+    if ready && primary {
+        let (fill, text) = palette.primary();
+        d.cursor_pointer().bg(color(fill)).border_color(color(fill)).text_color(color(text)).font_weight(FontWeight::SEMIBOLD)
+    } else if ready {
+        let (hover, press) = (mix(palette.bg, palette.fg, 0.12), mix(palette.bg, palette.fg, 0.2));
+        d.cursor_pointer().text_color(color(ink.normal)).hover(move |b| b.bg(color(hover))).active(move |b| b.bg(color(press)))
     } else {
-        d.text_color(color(mix(palette.dim, palette.header_bg, 0.35)))
+        d.text_color(color(ink.disabled))
     }
 }
 
@@ -2021,22 +2000,26 @@ impl Render for SqlWindow {
         // view six, also after a resize.
         let height = f32::from(window.viewport_size().height);
         let line = self.line_h();
-        self.pane_room = (height - EDGE).max(0.0);
+        let body_h = (height - self.top_h() - self.status_h()).max(0.0);
+        self.pane_room = (body_h - EDGE).max(0.0);
         self.pane_h = self.sql.layout().pane_lines(self.pane_room / line, 6.0) * line;
         self.window_h = height;
         // The Database panel on the right keeps a third of the window at most; Lenz Code's view, its menu and
         // Back/Forward first, starts at the window's left edge.
         let total_w = f32::from(window.viewport_size().width);
         let char_w = lenz_gpui::cell_w(self.font_size);
-        let panel_w = if self.sql.panel().shown { (f32::from(self.sql.panel().width) * char_w).min(total_w / 3.0).max(0.0) } else { 0.0 };
+        let panel_w = if self.sql.panel().shown { (f32::from(self.sql.panel().width) * char_w).min(total_w / 3.0).floor().max(0.0) } else { 0.0 };
         let right = if self.sql.panel().shown { panel_w + EDGE } else { 0.0 };
         (self.panel_x, self.panel_w) = (total_w - panel_w, panel_w);
         // Lenz Code's view lays out and places its own painted buttons in the room left of the panel and above the
         // pane, not the window.
-        let editor_h = (height - self.pane_h - EDGE).max(0.0);
-        let frame = gpui::Bounds { origin: gpui::point(px(0.0), px(0.0)), size: gpui::size(px((total_w - right).max(0.0)), px(editor_h)) };
-        self.editor.update(cx, |v, _| v.host_frame(frame));
-        let panel = self.sql.panel().shown.then(|| self.panel(panel_w, height, &palette, window, cx));
+        let editor_h = (body_h - self.pane_h - EDGE).max(0.0);
+        let editor_w = (total_w - right).max(0.0);
+        let run = self.run_buttons(editor_w, &palette, cx);
+        let frame = gpui::Bounds { origin: gpui::point(px(0.0), px(self.top_h())), size: gpui::size(px(editor_w), px(editor_h)) };
+        let taken = run.as_ref().map_or(0.0, |r| r.1);
+        self.editor.update(cx, |v, _| v.host_frame(frame, taken));
+        let panel = self.sql.panel().shown.then(|| self.panel(panel_w, body_h, &palette, window, cx));
         if panel.is_none() && !self.logos.is_empty() {
             self.logos.clear();
             self.logo_uploads.keep(Vec::new(), window);
@@ -2046,20 +2029,20 @@ impl Render for SqlWindow {
             .id("panel-edge")
             .debug_selector(|| "panel-edge".into())
             .group("panel-edge")
-            .w(px(EDGE))
-            .h_full()
-            .flex_none()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(editor_w + (EDGE - frame::GRIP) / 2.0))
+            .w(px(frame::GRIP - 1.0))
             .flex()
-            .flex_row()
             .justify_center()
             .cursor_col_resize()
-            .bg(color(if self.panel_drag.is_some() { palette.accent } else { palette.border }))
-            .hover(move |d| d.bg(panel_accent))
+            .child(div().w(px(EDGE)).h_full().bg(color(if self.panel_drag.is_some() { palette.accent } else { palette.border })).group_hover("panel-edge", move |d| d.bg(panel_accent)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
                 cx.stop_propagation();
             })));
-        let (pane, grid) = self.pane(&palette, (total_w - right).max(0.0), cx);
+        let (pane, grid) = self.pane(&palette, editor_w, cx);
         if let Some(grid) = grid { self.grid = grid; }
         // The edge between Lenz Code's view and the pane: a line, and over it a handle three times as tall that
         // reaches into both (drawn last, so it gets the pointer there), lit while the pointer is over it. A double
@@ -2073,8 +2056,8 @@ impl Render for SqlWindow {
             .absolute()
             .left_0()
             .right_0()
-            .top(px(editor_h - EDGE))
-            .h(px(EDGE * 3.0))
+            .top(px(editor_h + (EDGE - frame::GRIP) / 2.0))
+            .h(px(frame::GRIP))
             .flex()
             .flex_col()
             .justify_center()
@@ -2089,6 +2072,9 @@ impl Render for SqlWindow {
                 }
                 this.resizing = Some((f32::from(ev.position.y), this.pane_h));
             }));
+        // Nothing to run yet: what to connect, over the empty panes. Lenz Code's popups are drawn above it.
+        let start = (self.sql.connections().is_empty() && self.session(cx).state().active().is_none())
+            .then(|| self.start(self.editor.read(cx).modal.is_none(), &palette, cx));
         let root = div()
             .id("sql")
             .track_focus(&self.focus)
@@ -2130,19 +2116,25 @@ impl Render for SqlWindow {
             .size_full()
             .relative()
             .flex()
-            .flex_row()
+            .flex_col()
             .overflow_hidden()
             .bg(color(palette.bg))
             .text_color(color(palette.fg))
-            .font(self.font.clone())
-            .text_size(px(self.font_size))
-            .child(div().flex_1().min_w(px(0.0)).h_full().relative().flex().flex_col().overflow_hidden()
-                .child(div().h(px(editor_h)).flex_none().child(self.editor.clone()))
-                .child(divider)
-                .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane))
-                .child(handle))
-            .children(panel_edge)
-            .children(panel);
+            .font(self.ui.font.clone())
+            .text_size(px(self.ui_size))
+            .line_height(px(self.k(20.0)))
+            .child(self.top_bar(total_w, &palette, cx))
+            .child(div().flex_1().min_h(px(0.0)).flex().relative().overflow_hidden()
+                .child(div().w(px(editor_w)).flex_none().h_full().relative().flex().flex_col().overflow_hidden()
+                    .child(div().h(px(editor_h)).flex_none().relative().child(self.editor.clone()).children(run.map(|r| r.0)))
+                    .child(divider)
+                    .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane))
+                    .child(handle)
+                    .children(start))
+                .when(self.sql.panel().shown, |d| d.child(div().w(px(EDGE)).flex_none()))
+                .children(panel)
+                .children(panel_edge))
+            .child(self.status_bar(&palette, cx));
         // The form's cards' logos are kept only while it is open.
         if !matches!(self.sql.dialog(), Some(Dialog::Form(_))) && !self.kind_logos.is_empty() {
             self.kind_logos.clear();
@@ -2190,7 +2182,7 @@ impl Render for SqlWindow {
                     .font(self.font.clone())
                     .children(shown);
                 let close = div().flex().justify_between().items_center().gap_2().p_2()
-                    .child(div().pl_1().text_size(px(self.font_size * 0.9)).text_color(dim).child("Tab or 1–9 turns the pages"))
+                    .child(div().pl_1().text_size(self.small()).text_color(dim).child("Tab or 1–9 turns the pages"))
                     .child(self.button("Close", Command::Dismiss, &palette, cx));
                 div().id("pages").debug_selector(|| "pages".into()).h(px((height * 0.8).min(self.line_h() * 32.0)))
                     .child(Self::title(title.clone()))
@@ -2233,24 +2225,22 @@ impl Render for SqlWindow {
                     _ => None,
                 };
                 let field = field.and_then(|(row, field, text, selector)| {
-                    let label = rows.get(row)?.0.split_once(": ").map(|(head, _)| head.to_owned())?;
-                    let input = div().flex().flex_1().min_w(px(0.0)).px_1().border_1().border_color(color(palette.border)).bg(color(palette.bg))
+                    rows.get(row)?;
+                    let input = div().flex().flex_1().min_w(px(0.0)).items_center().h(px(self.k(30.0))).px(px(self.k(8.0))).rounded(px(5.0)).border_1().border_color(color(palette.accent)).bg(color(palette.bg))
                         .child(self.text_box(field, text, selector.into(), &palette, cx));
-                    Some((row, div().flex().items_center().gap_1().child(label).child(input).into_any_element()))
+                    Some((row, input.into_any_element()))
                 });
                 let rows = rows.into_iter().map(|(label, ready)| (label, ready.err())).collect();
-                div().id("choices").child(Self::title(title)).child(self.list_with("choice", rows, selected, field, &palette, cx))
+                div().id("choices").child(Self::title(title)).child(self.choices(rows, selected, field, &palette, cx))
             }
             Dialog::Pick(p) => {
                 let (title, rows, selected) = self.sql.pick(self.session(cx)).unwrap_or_default();
-                let field = (p.kind != PickKind::CopyAs).then(|| div().flex().mx_3().px_1().border_1().border_color(color(palette.accent)).rounded_sm().bg(color(palette.bg))
-                    .child(div().text_color(color(palette.dim)).pr_1().child("Find"))
-                    .child(self.text_box(TextField::PickFilter, p.filter.clone(), "text-pick".into(), &palette, cx)));
+                let field = (p.kind != PickKind::CopyAs).then(|| self.find_box(TextField::PickFilter, p.filter.clone(), "text-pick", &palette, cx));
                 let hint = match p.kind {
                     PickKind::Snippets => Some("Enter inserts at the caret · Delete removes the selected one"),
                     PickKind::Sessions => Some("Enter cancels its query · Delete ends the session"),
                     _ => None,
-                }.map(|hint| div().px_3().pb_1().text_size(px(self.font_size * 0.9)).text_color(color(palette.dim)).child(hint));
+                }.map(|hint| div().px_3().pb_1().text_size(self.small()).text_color(color(palette.dim)).child(hint));
                 div().id("pick").child(Self::title(title)).children(field).child(self.pick_list(rows, selected, &palette, cx)).children(hint)
             }
             Dialog::Prompt(p) => self.prompt(p, &palette, cx),
@@ -2268,9 +2258,7 @@ impl Render for SqlWindow {
             Dialog::History { selected, filter } => {
                 let mut rows: Vec<(String, Option<&'static str>)> = self.sql.history_rows(self.session(cx)).into_iter().map(|row| (row, None)).collect();
                 if rows.is_empty() { rows.push(("No statements yet".into(), Some("Run a statement on this connection first"))); }
-                let field = div().flex().mx_3().px_1().border_1().border_color(color(palette.border)).bg(color(palette.bg))
-                    .child(div().text_color(color(palette.dim)).pr_1().child("Filter"))
-                    .child(self.text_box(TextField::HistoryFilter, filter.clone(), "text-history".into(), &palette, cx));
+                let field = self.find_box(TextField::HistoryFilter, filter.clone(), "text-history", &palette, cx);
                 div().id("history").child(Self::title("Query History")).child(field).child(self.list("entry", rows, *selected, &palette, cx))
             }
             Dialog::About | Dialog::Value { .. } => {
@@ -2298,7 +2286,7 @@ impl Render for SqlWindow {
                         .child(self.button("value-edit", Command::EditValue, &palette, cx)))
                     .child(self.button("Close", Command::Dismiss, &palette, cx));
                 // The viewer's text in the editor's font, as code; a plan's or details' too.
-                let text = text.when(matches!(&dialog, Dialog::Value { .. }), |t| t.font(self.font.clone()));
+                let text = text.when(matches!(&dialog, Dialog::Value { .. }), |t| t.font(self.font.clone()).text_size(px(self.font_size)));
                 div().id("about-box").child(Self::title(title)).child(text).child(close)
             }
         };

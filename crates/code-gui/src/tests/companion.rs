@@ -88,7 +88,7 @@ fn gui_the_claude_item_says_how_it_stands_and_goes_to_the_terminal(cx: &mut Test
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1200.0), px(500.0)));
     draw(&mut v);
-    let item = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.claude_button());
+    let item = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.status_item(frame::Slot::Claude).map(|(b, _)| (b, r.session().claude_status().unwrap())));
     assert_eq!(item(&mut v).map(|(_, status)| status), Some(ClaudeStatus::NotConnected));
     let _claude = connects(&mut v, &f);
     v.simulate_resize(size(px(700.0), px(500.0)));
@@ -102,7 +102,7 @@ fn gui_the_claude_item_says_how_it_stands_and_goes_to_the_terminal(cx: &mut Test
     v.simulate_resize(size(px(320.0), px(400.0)));
     draw(&mut v);
     assert_eq!(item(&mut v), None);
-    assert!(f.view.read_with(&v, |r, _| r.activity_button().is_some()));
+    assert!(f.view.read_with(&v, |r, _| r.status_item(frame::Slot::Terminal).is_some()));
 }
 
 /// The agents' panel beside the Terminal panel: started from its own button, each with its own grid, keys and buttons.
@@ -118,7 +118,7 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     let button = |v: &VisualTestContext, panel, id| f.view.read_with(v, |r, _| r.terminal_layout(panel).unwrap().buttons.iter().find(|b| b.1 == id).unwrap().0.center());
 
     // The status item opens it, empty, with the button that starts one; the keys stay in the file.
-    let item = f.view.read_with(&v, |r, _| r.claude_button()).unwrap().0.center();
+    let item = f.view.read_with(&v, |r, _| r.status_item(frame::Slot::Claude)).unwrap().0.center();
     v.simulate_click(item, Modifiers::default()); draw(&mut v);
     assert!(bounds(&v)[0].is_none() && bounds(&v)[1].unwrap().size.width == px(1200.0));
     assert_eq!(keys(&v), None);
@@ -375,7 +375,7 @@ fn gui_the_agent_panel_stands_in_its_own_project(cx: &mut TestAppContext) {
     let text = views[0].read_with(&v, |r, _| r.global(r.panes[0].text).origin + point(px(r.panes[0].gutter() + 5.0), px(line_h() * 1.5)));
     v.simulate_click(text, Modifiers::default()); draw(&mut v);
     assert_eq!(views[0].read_with(&v, |r, _| r.session().status_position()), "2:1");
-    let hide = views[1].read_with(&v, |r, _| r.global(r.terminal_layout(Panel::Agents).unwrap().buttons[0].0).center());
+    let hide = views[1].read_with(&v, |r, _| r.global(r.terminal_layout(Panel::Agents).unwrap().buttons.iter().find(|b| b.1 == CommandId::ShowAgentPanel).unwrap().0).center());
     v.simulate_click(hide, Modifiers::default()); draw(&mut v);
     assert_eq!((panel(&v, 0), panel(&v, 1)), (Some(left), None));
 }
@@ -481,8 +481,9 @@ fn gui_the_narrowest_agent_panel_can_be_read(cx: &mut TestAppContext) {
     run(&mut v, CommandId::StartPi);
     f.view.read_with(&v, |r, _| {
         let l = r.terminal_layout(Panel::Agents).unwrap();
+        // Plex Sans sets the name 74 px wide; the tests' text system measures it wider.
         let first = l.buttons.iter().map(|(b, ..)| f32::from(b.left())).fold(f32::MAX, f32::min);
-        assert!(first - f32::from(l.bounds.left()) >= "Claude Code".len() as f32 * r.char_w + 2.0 * r.char_w, "a tab named Claude Code fits: {first}");
+        assert!(first - f32::from(l.bounds.left()) >= 94.0, "a tab named Claude Code fits: {first}");
         assert!(l.buttons.len() == 7 && l.buttons.iter().all(|(b, ..)| f32::from(b.size.width) >= 2.0 * r.char_w));
     });
     // Lower than what it says: no line outside it.
@@ -571,7 +572,7 @@ fn gui_ask_claude_by_the_key_and_from_both_menus(cx: &mut TestAppContext) {
 
     // The explorer's, for the entry under the pointer and not the file in the editor.
     let row = f.view.read_with(&v, |r, _| r.session.state().tree_rows().position(|row| &*row.path == "tax.txt").unwrap() - r.tree_scroll);
-    press(&mut v, point(px(90.0), px(toolbar_h() + line_h() * (row as f32 + 1.5))));
+    press(&mut v, point(px(90.0), px(body_top() + tree_h() * (row as f32 + 0.5))));
     choose(&mut v, CommandId::AskClaudeAboutEntry);
     assert_eq!(asked_about(&mut claude), Some(("tax.txt".into(), None, None)));
     assert_eq!(std::fs::read_to_string(root.join("cart.txt")).unwrap(), "one\ntwo\nthree\nfour\n");

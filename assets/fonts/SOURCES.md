@@ -18,11 +18,22 @@ Fetched 2026-11-29.
 | `Literata-SemiBold.ttf` | same | `ee8f9413ebc974e1c1cfc76f6bdb9d08ddaadc66eeddd7320a65f8c581284d6d` |
 | `Literata-SemiBoldItalic.ttf` | same | `bf22f3e03804210abc5ee62362eb80fdd20829f69ef73fe1213347022b26963d` |
 
+# Inter
+
+The interface font of the desktop apps, embedded by `crates/gpui/src/ui.rs`: the version IntelliJ ships, unmodified, under the
+SIL Open Font License 1.1 ([notice](../../LICENSE-FONTS)). Fetched 2026-12-22 from the `rsms/inter` release v3.19
+(`Inter-3.19.zip`, `Inter Desktop/`).
+
+| File | SHA-256 |
+|---|---|
+| `Inter-Regular.otf` | `a7e791e8f5a0fb02b65663f7fca73e1d1ca9543f772ad480cbd76f4e3fe3f8cc` |
+| `Inter-SemiBold.otf` | `8c1990b6012254ea2b487161697d107357dd0ee55811cfd91c8c11227bbef457` |
+
 # Lenz Icons
 
-`LenzIcons.ttf` (SHA-256 `912ad84ca92d76076ae26b3457bf0aa1b96fcd59355e8b209b73044e4a057e80`) is embedded by
-`lenz_gpui::icon_font` for Lenz SQL's window (the Database panel, the result tabs and toolbar, the grid header, the chart side bar) and the
-find widget of Lenz Code and Lenz Diff, so those icons draw whatever fonts are installed. It is a modified subset of
+`LenzIcons.ttf` (SHA-256 `9acd3b77cc5aabecd76a68c85f27c3929b09961c3af056462253e9761d8c5e43`) is embedded by
+`lenz_gpui::icon_font` for the windows of Lenz Diff, Lenz Code and Lenz SQL (`lenz_gpui::icons` names them), so their icons draw
+whatever fonts are installed. It is a modified subset of
 VS Code's codicons, licensed under CC BY 4.0 ([notice](../../LICENSE-FONTS)): only the glyphs Lenz draws are kept,
 the family is renamed "Lenz Icons", a histogram glyph drawn in codicons' style is added at U+E000, and a blank glyph
 is mapped to space and `m`: GPUI's Linux text system takes a face as a primary font only when it maps `m`, and

@@ -1,0 +1,77 @@
+//! The codicons Lenz's windows draw, by their codicon names, all from the embedded Lenz Icons
+//! ([`crate::icon_font`]), so every icon draws whatever fonts are installed. Each must be in `scripts/lenz-icons.py`'s
+//! list; `every_icon_the_window_draws_is_in_the_embedded_font` (sql-gui) checks [`ALL`].
+
+macro_rules! icons {
+    ($($name:ident = $c:literal,)*) => {
+        $(pub const $name: char = $c;)*
+        /// Every icon above.
+        pub const ALL: &[char] = &[$($name),*];
+    };
+}
+
+icons! {
+    ADD = '\u{ea60}',
+    ARROW_DOWN = '\u{ea9a}',
+    ARROW_LEFT = '\u{ea9b}',
+    ARROW_RIGHT = '\u{ea9c}',
+    ARROW_UP = '\u{eaa1}',
+    CHECK = '\u{eab2}',
+    CHEVRON_DOWN = '\u{eab4}',
+    CHEVRON_LEFT = '\u{eab5}',
+    CHEVRON_RIGHT = '\u{eab6}',
+    CHEVRON_UP = '\u{eab7}',
+    CIRCLE_SLASH = '\u{eabd}',
+    CLOSE = '\u{ea76}',
+    CLOUD = '\u{ebaa}',
+    COLLAPSE_ALL = '\u{eac5}',
+    COMMENT = '\u{ea6b}',
+    DATABASE = '\u{eace}',
+    DIFF = '\u{eae1}',
+    DISCARD = '\u{eae2}',
+    EDIT = '\u{ea73}',
+    ELLIPSIS = '\u{ea7c}',
+    ERROR = '\u{ea87}',
+    EXPORT = '\u{ebac}',
+    EYE = '\u{ea70}',
+    FILE = '\u{ea7b}',
+    FILE_CODE = '\u{eae9}',
+    FILES = '\u{eaf0}',
+    FILTER = '\u{eaf1}',
+    FOLDER = '\u{ea83}',
+    FOLDER_OPENED = '\u{eaf7}',
+    GIT_BRANCH = '\u{ec6f}',
+    GIT_COMMIT = '\u{eafc}',
+    GIT_PULL_REQUEST = '\u{ea64}',
+    GRAPH = '\u{eb03}',
+    HISTORY = '\u{ea82}',
+    KEY = '\u{eb11}',
+    LAYOUT_SIDEBAR_RIGHT = '\u{ebf1}',
+    LINK = '\u{eb15}',
+    LOADING = '\u{eb19}',
+    LOCK = '\u{ea75}',
+    MENU = '\u{eb94}',
+    OUTPUT = '\u{eb9d}',
+    PASS = '\u{eba4}',
+    PLAY = '\u{eb2c}',
+    QUESTION = '\u{eb32}',
+    REDO = '\u{ebb0}',
+    REFRESH = '\u{eb37}',
+    RUN_ALL = '\u{eb9e}',
+    SAVE = '\u{eb4b}',
+    SCREEN_FULL = '\u{eb4c}',
+    SCREEN_NORMAL = '\u{eb4d}',
+    SEARCH = '\u{ea6d}',
+    SERVER = '\u{eb50}',
+    SETTINGS = '\u{eb52}',
+    SETTINGS_GEAR = '\u{eb51}',
+    SHIELD = '\u{eb53}',
+    SPARKLE = '\u{ec10}',
+    SPLIT_HORIZONTAL = '\u{eb56}',
+    STOP = '\u{ead7}',
+    TAG = '\u{ea66}',
+    TARGET = '\u{ebf8}',
+    TERMINAL = '\u{ea85}',
+    UNLOCK = '\u{eb74}',
+    WARNING = '\u{ea6c}',
+}

@@ -66,7 +66,7 @@ impl Viewer {
             Action::File(file)=>{let set=self.set.clone();self.file_action(file,self.comparison.current,&set,cx);},
             Action::Image(index)=>if let Some(entry)=crate::image_session::image_commands().get(index){let viewport=self.image_viewport(window);if let Some(doc)=self.rendering_doc(){self.iview.command(&doc,entry.command,viewport);}},
             Action::Repository(RepoAction::Refresh)=>self.refresh_repository(cx),
-            Action::Repository(RepoAction::Branches)=>self.branch_menu(self.panes.viewport[0]/3.,cx),
+            Action::Repository(RepoAction::Branches)=>self.branch_menu(self.panes.viewport[0],cx),
             Action::Repository(RepoAction::Filter)=>{
                 // from Focus: the panels it hid come back first
                 if self.layout.focused(self.repo.as_ref()){self.layout_command(crate::layout::LayoutCommand::LeaveFocus,cx);}
@@ -128,7 +128,7 @@ impl Viewer {
     }
 
     /// The ☰ menu under its button.
-    pub(super) fn open_app_menu(&mut self,x:f32,cx:&mut Context<Self>){let entries = if self.merge.is_none() && self.picker_v.is_none() { catalog::comparison_app_menu() } else { catalog::app_menu() }; self.open_entry_menu(entries,x,cx);}
+    pub(super) fn open_app_menu(&mut self,x:f32,cx:&mut Context<Self>){let entries = if self.merge.is_none() && self.picker_v.is_none() { catalog::comparison_app_menu() } else { catalog::app_menu() }; self.open_entry_menu(entries,ui_scale(8.).min(x),cx);}
 
     /// A toolbar dropdown of catalog entries under its button; again closes it.
     pub(super) fn open_entry_menu(&mut self,entries:Vec<catalog::Entry>,x:f32,cx:&mut Context<Self>){
@@ -159,9 +159,10 @@ impl Viewer {
     /// x, y, width and the number of entry rows (the query line comes first).
     pub(super) fn palette_layout(&self)->(f32,f32,f32,usize){
         let [vw,vh]=self.panes.viewport;
-        let width=(72.0*self.char_w).min((vw-8.).max(0.));
-        let y=(toolbar_h()+4.).min((vh-line_h()-8.).max(0.));
-        let rows=(((vh-y-8.).max(0.)/line_h()).floor() as usize).saturating_sub(1).min(14);
+        let width=ui_scale(620.).min((vw-8.).max(0.));
+        // it opens over the top bar's search field
+        let y=ui_scale(5.).min((vh-list_h()-8.).max(0.));
+        let rows=(((vh-y-8.).max(0.)/list_h()).floor() as usize).saturating_sub(1).min(14);
         (((vw-width)/2.).max(0.),y,width,rows)
     }
 
@@ -202,10 +203,10 @@ impl Viewer {
     pub(super) fn palette_click(&mut self,x:f32,y:f32,window:&mut Window,cx:&mut Context<Self>)->bool{
         let (px_,py,w,rows)=self.palette_layout();
         let Some(p)=self.command_palette.as_mut() else {return false};
-        let inside=x>=px_&&x<px_+w&&y>=py&&y<py+(rows+1) as f32*line_h()+8.;
+        let inside=x>=px_&&x<px_+w&&y>=py&&y<py+(rows+1) as f32*list_h()+8.;
         if !inside {self.command_palette=None;cx.notify();return true;}
         let range=p.window(rows);
-        let row=((y-py-4.)/line_h()).floor()-1.;
+        let row=((y-py-4.)/list_h()).floor()-1.;
         if row>=0. && (row as usize)<range.len() {
             p.command(PaletteCommand::Select(range.start+row as usize));
             let outcome=p.run();self.palette_outcome(outcome,window,cx);
@@ -221,17 +222,15 @@ impl Viewer {
         let p=self.command_palette.as_mut()?;
         let range=p.window(rows);let selected=p.selected();
         let lines=p.rows().enumerate().skip(range.start).take(range.len()).map(|(i,row)|{
-            let mark=if row.entry.current{"✓ "}else{"  "};
             let reason=row.disabled.as_deref().filter(|_|selected==Some(i)).map_or(String::new(),|why|format!(" — {why}"));
             // macOS: the palette names the Command key the bindings accept
             let key=row.entry.shortcut.map(|k|if cfg!(target_os="macos") {k.replace("ctrl-","cmd-")} else {k.to_string()});
             // the typed words, marked where the filter found them
-            let (mut in_label,in_group)=crate::palette::match_ranges(&row.entry.label,row.entry.group.label(),p.query());
-            for r in &mut in_label {*r=r.start+mark.len()..r.end+mark.len();}
-            PaletteLine{label:format!("{mark}{}{reason}",row.entry.label),group:row.entry.group.label().to_string(),key:key.unwrap_or_default(),disabled:row.disabled.is_some(),selected:selected==Some(i),in_label,in_group}
+            let (in_label,in_group)=crate::palette::match_ranges(&row.entry.label,row.entry.group.label(),p.query());
+            PaletteLine{label:format!("{}{reason}",row.entry.label),current:row.entry.current,group:row.entry.group.label().to_string(),key:key.unwrap_or_default(),disabled:row.disabled.is_some(),selected:selected==Some(i),in_label,in_group}
         }).collect();
         let empty=p.is_empty();
-        let columns=(width/self.char_w.max(1.0)).max(0.0) as usize;
+        let columns=(width/ui_char_w(self.char_w).max(1.0)).max(0.0) as usize;
         let snapshot=if active {self.field_native.snapshot(p.query(),p.input().cursor(),columns)}else{p.input().cursor().snapshot(p.query(),columns)};
         Some(PalettePaint{x,y,width,query:snapshot.text,cursor:snapshot.cursor,lines,empty,first:range.start,total:p.len()})
     }
@@ -242,7 +241,7 @@ pub(super) struct PalettePaint { pub x:f32, pub y:f32, pub width:f32, pub query:
     pub first:usize, pub total:usize }
 /// One palette row: its label (with the selected row's disabled reason), group and shortcut, and where the typed
 /// words sit in the label and the group.
-pub(super) struct PaletteLine { pub label:String, pub group:String, pub key:String, pub disabled:bool, pub selected:bool, pub in_label:Vec<std::ops::Range<usize>>, pub in_group:Vec<std::ops::Range<usize>> }
+pub(super) struct PaletteLine { pub label:String, pub current:bool, pub group:String, pub key:String, pub disabled:bool, pub selected:bool, pub in_label:Vec<std::ops::Range<usize>>, pub in_group:Vec<std::ops::Range<usize>> }
 
 impl Availability for Viewer {
     fn disabled(&self,action:Action)->Option<Cow<'static,str>>{

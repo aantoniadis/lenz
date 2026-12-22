@@ -932,3 +932,21 @@ fn every_theme_has_soft_readable_terminal_colors() {
         }
     }
 }
+
+#[test]
+fn interface_text_levels_read_on_every_surface_of_every_theme() {
+    for entry in super::builtin_entries() {
+        let p = &entry.palette;
+        for fill in [p.bg, p.header_bg, p.sidebar_bg, p.raised().0] {
+            let ink = p.ink(fill);
+            // a theme whose own text is below 4.5:1 there cannot give its hints more
+            let own = contrast(p.fg, fill);
+            assert!(contrast(ink.strong, fill) >= own, "{}: strong", entry.id);
+            assert!(contrast(ink.secondary, fill) >= own.min(4.5), "{}: secondary {:06x} on {fill:06x}", entry.id, ink.secondary);
+            assert!(contrast(ink.disabled, fill) >= own.min(3.0), "{}: disabled {:06x} on {fill:06x}", entry.id, ink.disabled);
+            assert!(contrast(ink.secondary, fill) > contrast(ink.disabled, fill), "{}: a hint and a disabled control look the same on {fill:06x}", entry.id);
+        }
+        let (fill, text) = p.primary();
+        assert!(contrast(text, fill) >= 4.5, "{}: main button", entry.id);
+    }
+}

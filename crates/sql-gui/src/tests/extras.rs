@@ -150,21 +150,50 @@ fn the_diagrams_canvas_selects_a_table_on_a_click_and_opens_it_on_two(cx: &mut T
 fn the_panels_title_buttons_and_the_empty_panes_button_run_their_commands(cx: &mut TestAppContext) {
     let mut f = fixture(cx, Some(SHOP));
     tables(&mut f);
-    for id in ["panel-refresh", "panel-collapse", "panel-filter", "panel-add", "panel-hide"] { assert!(f.v.debug_bounds(id).is_some(), "{id} is drawn"); }
+    for id in ["panel-refresh", "panel-collapse", "panel-filter", "panel-add", "panel-switch"] { assert!(f.v.debug_bounds(id).is_some(), "{id} is drawn"); }
     click(&mut f, "panel-collapse");
     assert_eq!(read(&mut f, |w, _| w.sql.panel().rows().len()), 1);
     click(&mut f, "panel-filter");
     assert_eq!(read(&mut f, |w, _| w.sql.panel().filter().map(str::to_owned)), Some(String::new()), "the filter opens");
 
     let mut f = fixture(cx, None);
-    click(&mut f, "empty-add");
-    assert!(matches!(dialog(&mut f), Some(Dialog::Form(_))));
+    // The start screen's kinds open the form on that kind; a choice in it is picked by a click.
+    click(&mut f, "start-postgresql");
+    let value = |f: &mut Fixture, field| match dialog(f) { Some(Dialog::Form(form)) => (form.kind, form.value(field).to_owned()), other => panic!("{other:?}") };
+    assert_eq!(value(&mut f, sql_core::Field::Name).0, sql_core::connections::Kind::Postgresql);
+    click(&mut f, "kind-sqlite");
+    click(&mut f, "choice-production-1");
+    assert_eq!(value(&mut f, sql_core::Field::Production), (sql_core::connections::Kind::Sqlite, "yes".to_owned()));
     // The form's cards draw the kinds' logos while it is open; closing it releases them.
     assert_eq!(read(&mut f, |w, _| (w.kind_logos.len(), w.kind_uploads.len())), (4, 4));
     // The focused row is lit apart from its section's heading.
     let name = bounds(&mut f, "field-name");
-    assert!(name.size.height < px(read(&mut f, |w, _| w.line_h()) * 2.0), "the row holds no heading: {name:?}");
+    assert!(name.size.height < px(read(&mut f, |w, _| w.k(44.0))), "the row holds no heading: {name:?}");
     f.v.simulate_keystrokes("escape");
     draw(&mut f.v);
     assert_eq!(read(&mut f, |w, _| (w.kind_logos.len(), w.kind_uploads.len())), (0, 0));
+}
+
+/// The top bar's controls: the menu and the commands' field open theirs, the access chip asks before it allows writes,
+/// and Run beside the tabs runs the statement at the caret.
+#[gpui::test]
+fn the_top_bar_opens_the_menu_and_the_commands_and_its_chip_changes_the_access(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select 1;", 0);
+    f.v.simulate_resize(size(px(1200.0), px(700.0)));
+    click(&mut f, "app-menu");
+    assert!(read(&mut f, |w, cx| w.editor.read(cx).modal.is_some()), "Lenz Code's menu");
+    f.v.simulate_keystrokes("escape");
+    click(&mut f, "command-field");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Commands { .. })));
+    f.v.simulate_keystrokes("escape");
+    click(&mut f, "Run");
+    settle(&mut f, |_, _| true);
+    assert_eq!(states(&mut f), [State::Done]);
+    let writes = |f: &mut Fixture| read(f, |w, cx| w.sql.place(w.session(cx)).and_then(|p| p.writes));
+    assert_eq!(writes(&mut f), Some(false));
+    click(&mut f, "access");
+    settle(&mut f, |w, cx| w.sql.place(w.session(cx)).and_then(|p| p.writes) == Some(true));
+    click(&mut f, "access");
+    settle(&mut f, |w, cx| w.sql.place(w.session(cx)).and_then(|p| p.writes) == Some(false));
 }

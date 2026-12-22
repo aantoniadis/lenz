@@ -25,7 +25,7 @@ pub(super) struct PaneSizes {
 impl Default for PaneSizes {
     fn default() -> Self {
         Self { comparison: 0.5, merge: [1.0/3.0,2.0/3.0], navigator: SIDEBAR_W,
-            picker: 240.0, log: (LOG_ROWS+1.0)*line_h(), panel: PANEL_ROWS*line_h(),
+            picker: 240.0, log: hdr_h()+LOG_ROWS*list_h(), panel: PANEL_ROWS*line_h(),
             version: None, version_scroll: 0.0, viewport: [1600.0,900.0], drag: None, bar: None }
     }
 }
@@ -40,7 +40,7 @@ impl Viewer {
     pub(super) fn merge_widths(&self, width: f32) -> [f32; 3] {
         three((width-2.0*GUTTER_W).max(0.0),self.panes.merge,MIN_PANE)
     }
-    pub(super) fn log_rows(&self) -> f32 { (self.log_h()/line_h()-1.0).max(0.0) }
+    pub(super) fn log_rows(&self) -> f32 { ((self.log_h()-hdr_h())/list_h()).max(0.0) }
     pub(super) fn panel_rows(&self) -> f32 { (self.panel_h()/line_h()-1.0).max(0.0) }
     fn pane_handles(&self) -> Vec<(Divider,f32,f32,f32,f32)> {
         let [w,_]=self.panes.viewport;
@@ -124,7 +124,7 @@ impl Viewer {
         match drag.divider {
             Divider::Picker=>self.panes.picker=clamp_size(w,px,100.0,MIN_PANE+self.sidebar_w()),
             Divider::Navigator=>self.panes.navigator=clamp_size((w-self.picker_w()).max(0.0),px-self.nav_x(),100.0,MIN_PANE),
-            Divider::Log=>self.panes.log=clamp_size((h-toolbar_h()-self.panel_h()).max(0.0),py-toolbar_h(),2.0*line_h(),hdr_h()+2.0*line_h()),
+            Divider::Log=>self.panes.log=clamp_size((h-toolbar_h()-self.panel_h()).max(0.0),py-toolbar_h(),hdr_h()+list_h(),hdr_h()+2.0*line_h()),
             Divider::Panel=>self.panes.panel=clamp_size((h-self.top()).max(0.0),h-py,2.0*line_h(),2.0*line_h()),
             Divider::Version=>self.panes.version=Some(clamp_size((h-self.top()-self.panel_h()).max(0.0),h-self.panel_h()-py,3.0*line_h(),2.0*line_h())),
             Divider::Comparison=>{let total=(w-self.diff_x()-GUTTER_W).max(0.0);if total>0.0{self.panes.comparison=split(total,(px-self.diff_x()-GUTTER_W/2.0)/total,MIN_PANE)/total;}},
@@ -146,8 +146,10 @@ impl Viewer {
     pub(super) fn resize_handles(&self)->Vec<gpui::Div> {
         if self.resize_blocked(){return Vec::new();}
         self.available_handles().into_iter().map(|(d,x,y,w,h)|{let handle=div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h));
-            let handle=if matches!(d,Divider::Log|Divider::Panel|Divider::Version){handle.border_t_1()}else{handle.border_l_1()};
-            handle.border_color(rgb(self.palette.border))
+            // the panes draw the divider; the pointer over it shows that it moves
+            let across=matches!(d,Divider::Log|Divider::Panel|Divider::Version);
+            let line=div().absolute().when(across,|l|l.left_0().right_0().top(px(HANDLE-1.0)).h(px(2.0))).when(!across,|l|l.top_0().bottom_0().left(px(HANDLE-1.0)).w(px(2.0)));
+            handle.group("divider").child(line.group_hover("divider",|l|l.bg(rgb(self.palette.accent))))
             .cursor(if matches!(d,Divider::Log|Divider::Panel|Divider::Version){gpui::CursorStyle::ResizeUpDown}else{gpui::CursorStyle::ResizeLeftRight})}).collect()
     }
 }

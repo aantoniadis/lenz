@@ -6,14 +6,19 @@ use std::path::{Path, PathBuf};
 pub struct FontPreferences {
     pub font_family: Option<String>,
     pub font_size: f32,
+    /// The interface around the code; the code's size when not set.
+    pub ui_font_size: Option<f32>,
     pub reading_font: Option<String>,
 }
 impl Default for FontPreferences {
-    fn default() -> Self { Self { font_family: None, font_size: 13.0, reading_font: None } }
+    fn default() -> Self { Self { font_family: None, font_size: 13.0, ui_font_size: None, reading_font: None } }
 }
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
 
 impl FontPreferences {
+    /// The interface's font size.
+    pub fn ui_size(&self) -> f32 { self.ui_font_size.unwrap_or(self.font_size) }
+
     /// Apply one GUI setting. Unknown fields return None for the product's parser to handle.
     pub fn apply_field(&mut self, key: &str, value: &toml::Value) -> Option<Result<(), &'static str>> {
         Some(match key {
@@ -21,8 +26,8 @@ impl FontPreferences {
                 Some(t) => { *if key == "font_family" { &mut self.font_family } else { &mut self.reading_font } = Some(t.to_owned()); Ok(()) },
                 None => Err("must be a font name"),
             },
-            "font_size" => match value.as_float().or_else(|| value.as_integer().map(|i| i as f64)) {
-                Some(n) if n.is_finite() && (8.0..=32.0).contains(&n) => { self.font_size = n as f32; Ok(()) },
+            "font_size" | "ui_font_size" => match value.as_float().or_else(|| value.as_integer().map(|i| i as f64)) {
+                Some(n) if n.is_finite() && (8.0..=32.0).contains(&n) => { if key == "font_size" { self.font_size = n as f32 } else { self.ui_font_size = Some(n as f32) } Ok(()) },
                 Some(_) => Err("must be between 8 and 32"),
                 None => Err("must be a number"),
             },
@@ -92,13 +97,14 @@ mod tests {
 
     #[test]
     fn font_preferences_share_defaults_and_validation() {
-        let (p, n) = parse("[gui]\nfont_family = ' Mono '\nfont_size = 18\nreading_font = 'Inter'\n[view]\nblame = true");
+        let (p, n) = parse("[gui]\nfont_family = ' Mono '\nfont_size = 18\nui_font_size = 15\nreading_font = 'Inter'\n[view]\nblame = true");
         assert!(n.is_empty(), "{n:?}");
-        assert_eq!(p, FontPreferences { font_family: Some("Mono".into()), font_size: 18.0, reading_font: Some("Inter".into()) });
+        assert_eq!(p, FontPreferences { font_family: Some("Mono".into()), font_size: 18.0, ui_font_size: Some(15.0), reading_font: Some("Inter".into()) });
+        assert_eq!((p.ui_size(), parse("[gui]\nfont_size = 18").0.ui_size()), (15.0, 18.0), "the interface follows the code's size until it has its own");
         for value in ["7", "33", "nan", "inf", "'large'"] {
-            let (p, n) = parse(&format!("[gui]\nfont_size = {value}\nfont_family = ''\nreading_font = false"));
+            let (p, n) = parse(&format!("[gui]\nfont_size = {value}\nui_font_size = {value}\nfont_family = ''\nreading_font = false"));
             assert_eq!(p, FontPreferences::default());
-            assert_eq!(n.len(), 3, "{n:?}");
+            assert_eq!(n.len(), 4, "{n:?}");
         }
         for value in [8, 32] {
             let (p, n) = parse(&format!("[gui]\nfont_size = {value}"));

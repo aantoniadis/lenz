@@ -807,6 +807,15 @@ pub struct Page {
     pub lang: highlight::Lang,
 }
 
+/// The active file's connection, for a top bar: what it is, and whether it can write (`None` while it is not open).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub name: String,
+    pub kind: &'static str,
+    pub production: bool,
+    pub writes: Option<bool>,
+}
+
 /// A schema's tables, each with its columns (name, type, key, reference), and its foreign keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Diagram {
@@ -1417,13 +1426,7 @@ impl Sql {
     /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
     /// connection and its state.
     pub fn status(&self, editor: &Session) -> String {
-        if let Some(run) = &self.run {
-            let now = (self.config.clock)();
-            let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.statements.len(), r.statements.iter().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
-            let time = run.sent.map_or(Duration::ZERO, |(_, at)| now.saturating_duration_since(at));
-            let stopping = if run.stopping { "Stopping" } else { "Running" };
-            return format!("{stopping} statement {k} of {n} · {}", statement::seconds(time));
-        }
+        if let Some(running) = self.running_status() { return running; }
         let Some(file) = active_file(editor) else { return String::new() };
         if !is_sql(&file) { return String::new(); }
         let Some(c) = self.connection_of(&file) else { return "No connection".to_owned() };
@@ -1443,6 +1446,22 @@ impl Sql {
             }
             None => format!("{} · {}{tag}", c.name, c.kind.label()),
         }
+    }
+
+    /// A run's progress with its timer, while something runs.
+    pub fn running_status(&self) -> Option<String> {
+        let run = self.run.as_ref()?;
+        let now = (self.config.clock)();
+        let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.statements.len(), r.statements.iter().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
+        let time = run.sent.map_or(Duration::ZERO, |(_, at)| now.saturating_duration_since(at));
+        Some(format!("{} statement {k} of {n} · {}", if run.stopping { "Stopping" } else { "Running" }, statement::seconds(time)))
+    }
+
+    /// The active file's connection in parts, as [`Sql::status`] says them in one line.
+    pub fn place(&self, editor: &Session) -> Option<Place> {
+        let c = active_file(editor).filter(|f| is_sql(f)).and_then(|f| self.connection_of(&f))?;
+        let writes = self.links.iter().find(|l| l.connection.id == c.id && l.catalog.is_some()).filter(|_| !self.failed.contains_key(&c.id)).map(|l| l.writes);
+        Some(Place { name: c.name.clone(), kind: c.kind.label(), production: c.production, writes })
     }
 
     /// Connection `id`'s colour, if it has one: both adapters draw its panel row in it.

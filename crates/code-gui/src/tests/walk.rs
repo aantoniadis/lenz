@@ -123,7 +123,7 @@ fn geometry(v: &mut VisualTestContext, f: &Fixture) -> Vec<[f32; 13]> {
     }).collect())
 }
 
-/// The numbers are those of the version before the Walkthrough.
+/// The numbers are those of a window without the Walkthrough's code.
 #[gpui::test]
 fn gui_nothing_moves_without_a_walkthrough(cx: &mut TestAppContext) {
     let f = fixture(cx, None);
@@ -133,13 +133,13 @@ fn gui_nothing_moves_without_a_walkthrough(cx: &mut TestAppContext) {
     settle(cx, &f, active_is("checkout.py"));
     settle(cx, &f, scanned);
     let mut v = visual(cx, &f);
-    let pane = |x: f32, w: f32, h: f32, rows: f32| [x, 68.0, w, h, rows, 0.0, 0.0, 0.0, 0.0, 0.0, x + w, 68.0, 12.0];
-    for ((w, h), is) in [((260.0, 400.0), pane(0.0, 248.0, 300.0, 15.0)), ((900.0, 640.0), pane(280.0, 608.0, 540.0, 27.0)), ((1440.0, 900.0), pane(280.0, 1148.0, 800.0, 40.0))] {
+    let pane = |x: f32, w: f32, h: f32, rows: f32| [x, 98.0, w, h, rows, 0.0, 0.0, 0.0, 0.0, 0.0, x + w, 98.0, 12.0];
+    for ((w, h), is) in [((260.0, 400.0), pane(0.0, 248.0, 260.0, 13.0)), ((900.0, 640.0), pane(280.0, 608.0, 500.0, 25.0)), ((1440.0, 900.0), pane(280.0, 1148.0, 760.0, 38.0))] {
         v.simulate_resize(size(px(w), px(h)));
         assert_eq!(geometry(&mut v, &f), [is], "{w}x{h}");
     }
     choose_menu_command(&mut v, &f, CommandId::SplitRight);
-    assert_eq!(geometry(&mut v, &f), [pane(280.0, 568.0, 800.0, 40.0), pane(861.0, 567.0, 800.0, 40.0)]);
+    assert_eq!(geometry(&mut v, &f), [pane(280.0, 568.0, 760.0, 38.0), pane(861.0, 567.0, 760.0, 38.0)]);
 }
 
 #[gpui::test]
@@ -295,7 +295,7 @@ fn gui_the_caret_lands_on_wrapped_rows(cx: &mut TestAppContext) {
     let f = &shop.f;
     run(&mut v, f, CommandId::ShowInFiles);
     settle(&mut v, f, active_is("long.py"));
-    v.simulate_resize(size(px(900.0), px(700.0)));
+    v.simulate_resize(size(px(900.0), px(780.0)));
     run(&mut v, f, CommandId::SoftWrap);
     v.simulate_keystrokes("escape");
     assert!(walk(&mut v, f).card.is_none());
@@ -340,7 +340,7 @@ fn gui_the_claude_item_opens_what_arrived(cx: &mut TestAppContext) {
     let f = &shop.f;
     v.simulate_resize(size(px(760.0), px(500.0)));
     assert!(on(&mut v, f).is_none(), "nothing opens over the user's work");
-    let (button, status) = f.view.read_with(&v, |r, _| r.claude_button()).expect("it keeps its place longer, as the question does");
+    let (button, status) = f.view.read_with(&v, |r, _| r.status_item(frame::Slot::Claude).map(|(b, _)| (b, r.session().claude_status().unwrap()))).expect("it keeps its place longer, as the question does");
     assert_eq!(status, ClaudeStatus::NewWalkthrough("Claude"));
     click(&mut v, button.center());
     settle(&mut v, f, active_is("checkout.py"));
@@ -493,7 +493,7 @@ fn gui_wide_and_narrow_panes_show_every_step(cx: &mut TestAppContext) {
         let f = &shop.f;
         for split in [false, true] {
             if split { run(&mut v, f, CommandId::SplitRight); }
-            for (w, h) in [(260.0, 620.0), (480.0, 620.0), (900.0, 620.0), (1440.0, 900.0), (900.0, 300.0)] {
+            for (w, h) in [(260.0, 620.0), (480.0, 620.0), (900.0, 620.0), (1440.0, 900.0), (900.0, if font == 22.0 { 380.0 } else { 300.0 })] {
                 v.simulate_resize(size(px(w), px(h)));
                 draw(&mut v);
                 // Shown again, a canvas is at the step it was left at.

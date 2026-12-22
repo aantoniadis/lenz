@@ -11,8 +11,7 @@ fn gui_activity_log_is_collapsed_scrollable_and_never_edits_the_document(cx: &mu
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(500.0))); draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| !r.session.state().activity_log_shown()));
-    let at = f.view.read_with(&v, |r, _| r.activity_button().unwrap().0.center());
-    v.simulate_click(at, Modifiers::default()); draw(&mut v);
+    v.update(|window, cx| f.view.update(cx, |r, cx| r.run(CommandId::ToggleActivityLog, window, cx))); draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.session.state().activity_log_shown()));
     v.simulate_keystrokes("home up x delete ctrl-c");
     let copied = v.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())).unwrap();

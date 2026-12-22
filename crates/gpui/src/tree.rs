@@ -3,10 +3,10 @@
 //! selection and scroll ([`lenz_content::tree::scroll`]) and paints its title and background.
 use std::ops::Range;
 
-use gpui::{App, Keystroke, Window};
+use gpui::{App, Font, Keystroke, Window};
 use lenz_content::{theme::Palette, tree::{Key, Row, SearchInput}};
 
-use crate::{Metrics, colored_text, fill, text};
+use crate::{Metrics, colored_text, fill, icons, text};
 
 /// The tree key `name` (as GPUI names keys) stands for.
 pub fn key(name: &str) -> Option<Key> {
@@ -46,6 +46,7 @@ pub struct Frame {
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    /// The unit the rows are laid out in, about a letter: a level of depth is two, a chevron one and a half.
     pub char_w: f32,
     /// The panel has the keys: its selected row takes the selection colour, else the fold colour.
     pub focus: bool,
@@ -88,9 +89,10 @@ pub fn background<I>(row: &Row<'_, I>, focus: bool, p: &Palette) -> Option<u32> 
     if row.selected { Some(if focus { p.selected_bg } else { p.fold_bg }) } else if row.marked { Some(p.fold_bg) } else { None }
 }
 
-/// Paint `rows` top down from `f.y`, one per `m.line_h`, inside the caller's clip; `icon` paints an icon at (x, y)
+/// Paint `rows` top down from `f.y`, one per `m.line_h`, inside the caller's clip, their chevrons from `glyphs`; `icon` paints an icon at (x, y)
 /// (the adapter's own icon type `I`) when `f.icon_w` is set.
-pub fn paint<'a, I>(window: &mut Window, cx: &mut App, m: Metrics, p: &Palette, f: &Frame, rows: impl IntoIterator<Item = Row<'a, I>>, mut icon: impl FnMut(&mut Window, &mut App, I, f32, f32)) {
+#[allow(clippy::too_many_arguments)]
+pub fn paint<'a, I>(window: &mut Window, cx: &mut App, m: Metrics, glyphs: &Font, p: &Palette, f: &Frame, rows: impl IntoIterator<Item = Row<'a, I>>, mut icon: impl FnMut(&mut Window, &mut App, I, f32, f32)) {
     for (i, row) in rows.into_iter().enumerate() {
         let y = f.y + i as f32 * m.line_h;
         let bg = background(&row, f.focus, p);
@@ -98,7 +100,8 @@ pub fn paint<'a, I>(window: &mut Window, cx: &mut App, m: Metrics, p: &Palette, 
         // Chevron, icon and label, indented by depth.
         let g = geometry(&row, f);
         if let Some(open) = row.expanded {
-            text(window, cx, m, g.chevron, y, if open { "▾" } else { "▸" }, p.dim);
+            let mut chevron = [0; 4];
+            text(window, cx, Metrics { font: glyphs, ..m }, g.chevron, y, if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.encode_utf8(&mut chevron), p.dim);
         }
         if f.icon_w > 0.0 { icon(window, cx, row.icon, g.icon, y); }
         let (match_bg, match_fg) = f.matched;
@@ -213,7 +216,7 @@ mod tests {
                     rows[3].ends = [Some(("M", 0xff0000)), Some(("•", 0x00ff00)), None, None];
                     rows[3].disabled = Some("Locked");
                     painted.borrow_mut().clear();
-                    paint(window, cx, m, &theme::DARCULA, &f, rows, |_, _, icon, x, y| painted.borrow_mut().push((icon, x, y)));
+                    paint(window, cx, m, &font, &theme::DARCULA, &f, rows, |_, _, icon, x, y| painted.borrow_mut().push((icon, x, y)));
                 }).size_full())
             }
         }

@@ -2,7 +2,20 @@
 use super::*;
 use code_core::navigation::{Chosen, Kind, Scope};
 
-const HEADER: f32 = 3.0;
+/// The popup's parts at a 13 px interface font: the scopes' row, the query's field, a result, and the line of keys below.
+const SCOPES: f32 = 40.0;
+const FIELD: f32 = 30.0;
+const ROW: f32 = 28.0;
+const FOOTER: f32 = 34.0;
+const PAD: f32 = 8.0;
+/// Results shown at most; a longer list scrolls.
+const MOST: usize = 14;
+fn rows_top() -> f32 { ui_scale(SCOPES + FIELD + PAD) }
+
+/// Where Actions' unavailable rows begin, under a heading of their own.
+fn unavailable(search: &code_core::navigation::Search) -> Option<usize> {
+    if search.scope == Scope::Actions && search.query.trim().is_empty() { search.rows.iter().position(|r| r.disabled.is_some()) } else { None }
+}
 
 fn navigation_shortcut(row: &code_core::navigation::Row) -> Option<String> {
     row.shortcut.clone()
@@ -13,6 +26,10 @@ pub(super) struct Frame {
     pub(super) first: usize,
     at: usize,
     char_w: f32,
+    ui: lenz_gpui::ui::Ui,
+    /// The row the "Not available here" heading stands above.
+    heading: Option<usize>,
+    scopes: Vec<(f32, f32)>,
     scope: Scope,
     query: String,
     cursor: lenz_content::field_edit::Cursor,
@@ -146,74 +163,122 @@ impl ReaderView {
         }
     }
 
-    pub(super) fn navigation_bounds(&self) -> Bounds<Pixels> {
-        let width = (self.width - 16.0).clamp(0.0, 720.0);
+    /// Results and their heading that fit, as rows; the popup is as tall as what it lists.
+    fn navigation_slots(&self) -> usize {
+        let listed = self.session.state().navigation().map_or(0, |n| n.rows.len() + usize::from(unavailable(n).is_some()));
         let top = (self.height * 0.12).min(72.0);
-        let height = (self.height - top - 8.0).max(0.0).min(HEADER * line_h() + 12.0 * line_h() * 2.0 + 8.0);
+        let room = ((self.height - top - 8.0 - rows_top() - ui_scale(FOOTER)) / ui_scale(ROW)).floor().max(0.0) as usize;
+        listed.clamp(1, MOST).min(room)
+    }
+
+    pub(super) fn navigation_bounds(&self) -> Bounds<Pixels> {
+        let width = (self.width - 16.0).clamp(0.0, ui_scale(680.0));
+        let top = (self.height * 0.12).min(72.0);
+        let height = (rows_top() + self.navigation_slots() as f32 * ui_scale(ROW) + ui_scale(FOOTER)).min((self.height - top - 8.0).max(0.0));
         Bounds { origin: gpui::point(px((self.width - width) / 2.0), px(top)), size: gpui::size(px(width), px(height)) }
+    }
+
+    /// The query's text inside its field.
+    pub(super) fn navigation_field(&self) -> Bounds<Pixels> {
+        let b = self.navigation_bounds();
+        let lead = ui_scale(PAD + 9.0 + 21.0);
+        Bounds { origin: gpui::point(b.origin.x + px(lead), b.origin.y + px(ui_scale(SCOPES) + (ui_scale(FIELD) - line_h()) / 2.0)), size: gpui::size(px((f32::from(b.size.width) - lead - ui_scale(PAD + 9.0)).max(0.0)), px(line_h())) }
+    }
+
+    /// Each scope's button, from the popup's left edge; none in Recent, which has no others.
+    fn navigation_scopes(&self) -> Vec<(f32, f32)> {
+        let Some(search) = self.session.state().navigation() else { return Vec::new() };
+        let mut x = ui_scale(PAD);
+        let scopes = if search.scope == Scope::Recent { &[Scope::Recent][..] } else { &Scope::ALL[..] };
+        scopes.iter().map(|scope| {
+            let from = x;
+            x += self.ui.width(scope.label(), ui_size(), false) + ui_scale(18.0);
+            (from, x)
+        }).collect()
+    }
+
+    /// The scope whose button is at `x`, `y` from the popup's corner.
+    fn navigation_scope_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.session.state().navigation()?.scope == Scope::Recent || !(0.0..ui_scale(SCOPES)).contains(&y) { return None; }
+        self.navigation_scopes().iter().position(|(a, b)| (*a..*b).contains(&x))
+    }
+
+    /// The result at `y` from the popup's top, counted from the first one shown.
+    fn navigation_row_at(&self, y: f32) -> Option<usize> {
+        let (_, first, visible) = self.navigation_drawn?;
+        if y < rows_top() { return None; }
+        let slot = ((y - rows_top()) / ui_scale(ROW)).floor() as usize;
+        let search = self.session.state().navigation()?;
+        let row = match unavailable(search).and_then(|at| at.checked_sub(first)) {
+            Some(at) if slot == at => return None,
+            Some(at) if slot > at => slot - 1,
+            _ => slot,
+        };
+        (row < visible).then_some(row)
+    }
+
+    /// The middle of the result `row` places below the first one shown, for tests of real input.
+    #[cfg(test)]
+    pub(super) fn navigation_row_center(&self, row: usize) -> gpui::Point<Pixels> {
+        let b = self.navigation_bounds();
+        let y = (0..=MOST).map(|slot| rows_top() + (slot as f32 + 0.5) * ui_scale(ROW)).find(|y| self.navigation_row_at(*y) == Some(row)).unwrap_or(0.0);
+        gpui::point(b.center().x, b.origin.y + px(y))
     }
 
     pub(super) fn navigation_click(&mut self, point: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let bounds = self.navigation_bounds();
         if !bounds.contains(&point) { return self.close_modal(cx); }
-        let x = f32::from(point.x - bounds.origin.x);
-        let y = f32::from(point.y - bounds.origin.y) - 4.0;
-        if y >= 0.0 && y < line_h() && self.session.state().navigation().is_some_and(|n| n.scope != Scope::Recent) {
-            let i = (x / (f32::from(bounds.size.width) / 4.0).max(1.0)).floor() as usize;
-            if let Some(scope) = Scope::ALL.get(i) && let Some(search) = self.session.state().navigation() {
-                let caret = match self.modal { Some(Modal::Navigation { caret, .. }) => caret, _ => None };
-                self.update_navigation(*scope, search.query.clone(), caret, cx);
-            }
-        } else if y >= HEADER * line_h() && let Some((revision, first, visible)) = self.navigation_drawn {
-            let row = ((y - HEADER * line_h()) / (line_h() * 2.0)).floor() as usize;
-            if row < visible {
-                if let Some(Modal::Navigation { at, .. }) = &mut self.modal { *at = first + row; }
-                self.accept_navigation(revision, window, cx);
-            }
+        let (x, y) = (f32::from(point.x - bounds.origin.x), f32::from(point.y - bounds.origin.y));
+        if let Some(scope) = self.navigation_scope_at(x, y).and_then(|i| Scope::ALL.get(i)) && let Some(search) = self.session.state().navigation() {
+            let caret = match self.modal { Some(Modal::Navigation { caret, .. }) => caret, _ => None };
+            self.update_navigation(*scope, search.query.clone(), caret, cx);
+        } else if let Some(row) = self.navigation_row_at(y) && let Some((revision, first, _)) = self.navigation_drawn {
+            if let Some(Modal::Navigation { at, .. }) = &mut self.modal { *at = first + row; }
+            self.accept_navigation(revision, window, cx);
         }
         cx.notify();
     }
 
     /// The pointer over the open search: a result row under it becomes the selected one, as in a menu, and a scope
-    /// tab under it lights (its bounds kept in `modal_hover`). Returns whether anything changed.
+    /// under it lights (its bounds kept in `modal_hover`). Returns whether anything changed.
     pub(super) fn navigation_hover(&mut self, point: gpui::Point<Pixels>) -> bool {
         let bounds = self.navigation_bounds();
-        let (x, y) = (f32::from(point.x - bounds.origin.x), f32::from(point.y - bounds.origin.y) - 4.0);
+        let (x, y) = (f32::from(point.x - bounds.origin.x), f32::from(point.y - bounds.origin.y));
         let inside = bounds.contains(&point);
-        let tabs = self.session.state().navigation().is_some_and(|n| n.scope != Scope::Recent);
-        let tab_w = f32::from(bounds.size.width) / 4.0;
-        let tab = (inside && tabs && (0.0..line_h()).contains(&y)).then(|| (x / tab_w.max(1.0)).floor().clamp(0.0, 3.0));
-        let tab_bounds = tab.map(|i| Bounds { origin: gpui::point(bounds.origin.x + px(i * tab_w), bounds.origin.y), size: gpui::size(px(tab_w), px(line_h() + 4.0)) });
-        let mut changed = self.modal_hover != tab_bounds;
-        self.modal_hover = tab_bounds;
-        if inside && y >= HEADER * line_h() && let Some((_, first, visible)) = self.navigation_drawn {
-            let row = ((y - HEADER * line_h()) / (line_h() * 2.0)).floor() as usize;
-            if row < visible && let Some(Modal::Navigation { at, .. }) = &mut self.modal && *at != first + row {
-                *at = first + row;
-                changed = true;
-            }
+        let scopes = self.navigation_scopes();
+        let scope = self.navigation_scope_at(x, y).filter(|_| inside).and_then(|i| scopes.get(i))
+            .map(|(a, b)| Bounds { origin: gpui::point(bounds.origin.x + px(*a), bounds.origin.y), size: gpui::size(px(b - a), px(ui_scale(SCOPES))) });
+        let mut changed = self.modal_hover != scope;
+        self.modal_hover = scope;
+        if inside && let Some(row) = self.navigation_row_at(y) && let Some((_, first, _)) = self.navigation_drawn
+            && let Some(Modal::Navigation { at, .. }) = &mut self.modal && *at != first + row {
+            *at = first + row;
+            changed = true;
         }
         changed
     }
 
     pub(super) fn navigation_visible(&self, len: usize) -> usize {
-        let rows = (((f32::from(self.navigation_bounds().size.height) - 8.0) / line_h() - HEADER) / 2.0).floor().max(0.0) as usize;
-        rows.min(len)
+        let heading = self.session.state().navigation().is_some_and(|n| unavailable(n).is_some());
+        self.navigation_slots().saturating_sub(usize::from(heading)).min(len)
     }
 
     pub(super) fn navigation_frame(&mut self) -> Option<Frame> {
         let bounds = self.navigation_bounds();
-        let visible = self.navigation_visible(self.session.state().navigation()?.rows.len());
+        let (slots, visible) = (self.navigation_slots(), self.navigation_visible(self.session.state().navigation()?.rows.len()));
         let search = self.session.state().navigation()?;
         let Some(Modal::Navigation { at, .. }) = &mut self.modal else { return None };
         *at = (*at).min(search.rows.len().saturating_sub(1));
         let at = *at;
         let first = self.modal_first(at, at..at + 1, search.rows.len(), visible);
+        // The heading's place goes to one more result while it is scrolled away.
+        let heading = unavailable(search).filter(|h| (first..first + slots).contains(h));
+        let visible = if heading.is_some() { visible } else { slots.min(search.rows.len() - first) };
         self.navigation_drawn = Some((search.revision, first, visible));
-        let snapshot = self.popup_field_snapshot(self.columns((f32::from(bounds.size.width) - 36.0 - 2.0 * self.char_w).max(0.0)))?;
-        let tab_w = f32::from(bounds.size.width) / 4.0;
-        let hover_tab = self.modal_hover.map(|b| (f32::from(b.origin.x - bounds.origin.x) / tab_w.max(1.0)).round() as usize);
-        Some(Frame { bounds, first, at, char_w: self.char_w, scope: search.scope, query: snapshot.text, cursor: snapshot.cursor, status: self.session.navigation_status(), rows: search.rows.iter().skip(first).take(visible).cloned().collect(), total: search.rows.len(), hover_tab })
+        let snapshot = self.popup_field_snapshot(self.columns(f32::from(self.navigation_field().size.width)))?;
+        let scopes = self.navigation_scopes();
+        let hover_tab = self.modal_hover.and_then(|b| { let x = f32::from(b.origin.x - bounds.origin.x); scopes.iter().position(|s| (s.0 - x).abs() < 0.5) });
+        Some(Frame { bounds, first, at, char_w: self.char_w, ui: self.ui.clone(), heading, scopes, scope: search.scope, query: snapshot.text, cursor: snapshot.cursor, status: self.session.navigation_status(), rows: search.rows.iter().skip(first).take(visible).cloned().collect(), total: search.rows.len(), hover_tab })
     }
 
     pub(super) fn navigation_rows(&self) -> Vec<(String, Option<&'static str>)> {
@@ -228,60 +293,77 @@ impl ReaderView {
 impl Frame {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics, p: &lenz_content::theme::Palette, x0: f32, y0: f32, nerd: Option<&gpui::Font>, logos: &std::collections::HashMap<&'static str, Arc<gpui::RenderImage>>) {
+        use lenz_gpui::icons as glyphs;
         let (x, y, w, h) = (x0 + f32::from(self.bounds.origin.x), y0 + f32::from(self.bounds.origin.y), f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
         let bounds = Bounds { origin: gpui::point(px(x), px(y)), size: self.bounds.size };
-        let bg = p.raised().0;
-        let selected = p.menu_selected(bg);
+        let (bg, line) = p.raised();
+        let (ink, selected, ui) = (p.ink(bg), p.menu_selected(bg), &self.ui);
+        let (k, body, small) = (ui_scale(1.0), ui_size(), ui_scale(12.0));
         lenz_gpui::popup::surface(window, x, y, w, h, p);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             let scopes = if self.scope == Scope::Recent { &[Scope::Recent][..] } else { &Scope::ALL[..] };
-            for (i, scope) in scopes.iter().enumerate() {
-                let tx = x + i as f32 * w / scopes.len() as f32;
-                let tab_w = w / scopes.len() as f32;
-                let hovered = self.hover_tab == Some(i) && *scope != self.scope;
-                // A tab under the pointer lights as a button does; the chosen one is underlined in the accent.
-                if hovered { lenz_gpui::popup::row(window, tx, y + 2.0, tab_w, line_h(), lenz_content::theme::mix(bg, selected, 0.6)); }
-                if *scope == self.scope { lenz_gpui::fill(window, tx, y + line_h() + 2.0, tab_w, 2.0, p.accent); }
-                lenz_gpui::text(window, cx, m, tx + 12.0, y + 4.0, scope.label(), if *scope == self.scope { p.accent } else if hovered { p.fg } else { p.dim });
+            let high = SCOPES * k;
+            for (i, (scope, (a, b))) in scopes.iter().zip(&self.scopes).enumerate() {
+                let (chosen, hovered) = (*scope == self.scope && scopes.len() > 1, self.hover_tab == Some(i));
+                if chosen || hovered { lenz_gpui::ui::round(window, x + a, y + (high - 26.0 * k) / 2.0, b - a, 26.0 * k, 5.0, if chosen { selected } else { lenz_content::theme::mix(bg, selected, 0.6) }); }
+                ui.text(window, cx, x + a + 9.0 * k, y, high, scope.label(), body, scopes.len() == 1, if chosen || scopes.len() == 1 { ink.strong } else { ink.normal });
             }
-            let input_y = y + 4.0 + line_h();
+            let hint = "Tab switches";
+            let hint_w = ui.width(hint, small, false);
+            if scopes.len() > 1 && self.scopes.last().is_some_and(|s| s.1 + hint_w + 28.0 * k < w) { ui.text(window, cx, x + w - 17.0 * k - hint_w, y, high, hint, small, false, ink.secondary); }
             // The query's field: outlined in the accent, as a field with the keys is.
-            lenz_gpui::popup::field(window, x + 6.0, input_y, (w - 12.0).max(0.0), line_h(), p.accent, p.bg);
-            lenz_gpui::text(window, cx, m, x + 12.0, input_y, "›", p.dim);
-            lenz_gpui::field::paint(lenz_gpui::field::View { text: &self.query, cursor: self.cursor,
-                bounds: Bounds { origin: gpui::point(px(x + 12.0 + 2.0 * self.char_w), px(input_y)), size: gpui::size(px((w - 36.0 - 2.0 * self.char_w).max(0.0)), px(line_h())) },
-                char_w: self.char_w, active: true }, window, cx, m, p);
-            let hint = if self.scope == Scope::Recent { format!("{} · Enter open · Esc close", self.status) } else if self.query.is_empty() { format!("{} · Tab category · Enter open · Esc close", self.status) } else { self.status.clone() };
-            lenz_gpui::text(window, cx, m, x + 12.0, input_y + line_h(), &hint, p.dim);
-            for (i, row) in self.rows.iter().enumerate() {
-                let top = y + 4.0 + (HEADER + i as f32 * 2.0) * line_h();
-                if self.first + i == self.at { lenz_gpui::popup::row(window, x, top, w, 2.0 * line_h(), selected); }
-                match row.kind {
-                    Kind::File => paint_icon(window, cx, nerd, logos, bounds, p, icons::file(&row.label), x + 10.0, top),
-                    Kind::Symbol => lenz_gpui::text(window, cx, m, x + 10.0, top, "◇", p.accent),
-                    // a setting shows its state where a command shows its chevron
-                    Kind::Action => match row.on {
-                        Some(on) => lenz_gpui::text(window, cx, m, x + 10.0, top, code_core::chrome::toggle_mark(Some(on)).trim_end(), if on { p.accent } else { p.dim }),
-                        None => lenz_gpui::text(window, cx, m, x + 10.0, top, "›", p.dim),
-                    },
-                }
-                let label = &row.label;
-                let color = if row.disabled.is_some() { p.dim } else { p.fg };
-                let matched = highlights(&self.query, &row.label, p.accent);
-                lenz_gpui::colored_text(window, cx, m, color, x + 34.0, top, label, &matched, &[]);
-                let detail = match row.disabled { Some(why) => format!("{} · {why}", row.detail), None => row.detail.clone() };
-                lenz_gpui::text(window, cx, m, x + 34.0, top + line_h(), &detail, p.dim);
-                if let Some(shortcut) = navigation_shortcut(row) {
-                    let width = shortcut.chars().count() as f32 * self.char_w + 16.0;
-                    if w > 320.0 {
-                        // covers a long label, stopping where the highlighted row's rounded end begins
-                        let end = lenz_gpui::popup::ROW_INSET + lenz_gpui::popup::ROW_RADIUS;
-                        lenz_gpui::fill(window, x + w - width - 8.0, top, width + 8.0 - end, line_h(), if self.first + i == self.at { selected } else { bg });
-                        lenz_gpui::text(window, cx, m, x + w - width, top, &shortcut, p.dim);
-                    }
-                }
+            let (fx, fy, fw, fh) = (x + PAD * k, y + SCOPES * k, (w - 2.0 * PAD * k).max(0.0), FIELD * k);
+            lenz_gpui::popup::field(window, fx, fy, fw, fh, p.accent, p.bg);
+            ui.icon(window, cx, fx + 9.0 * k, fy, fh, glyphs::SEARCH, 14.0 * k, p.ink(p.bg).secondary);
+            let text = Bounds { origin: gpui::point(px(fx + 30.0 * k), px(fy + (fh - m.line_h) / 2.0)), size: gpui::size(px((fw - 39.0 * k).max(0.0)), px(m.line_h)) };
+            if self.query.is_empty() {
+                let ask = match self.scope { Scope::Actions => "Type an action's name", Scope::Files => "Type a file's name or path", Scope::Symbols => "Type a symbol's name", Scope::Recent => "Filter recent files", Scope::All => "Type to search files, symbols and actions" };
+                ui.text(window, cx, fx + 34.0 * k, fy, fh, &ui.fit(ask, body, false, fw - 44.0 * k), body, false, p.ink(p.bg).secondary);
             }
-            lenz_gpui::popup::scrollbar(window, x, y + 4.0 + HEADER * line_h(), w, self.rows.len() as f32 * 2.0 * line_h(), lenz_gpui::popup::Scrolled { total: self.total, first: self.first, visible: self.rows.len() }, p);
+            lenz_gpui::field::paint(lenz_gpui::field::View { text: &self.query, cursor: self.cursor, bounds: text, char_w: self.char_w, active: true }, window, cx, m, p);
+            let row_h = ROW * k;
+            let mut top = y + rows_top();
+            for (i, row) in self.rows.iter().enumerate() {
+                if self.heading == Some(self.first + i) {
+                    ui.text(window, cx, x + 17.0 * k, top, row_h, "Not available here", small, false, ink.secondary);
+                    top += row_h;
+                }
+                let at = self.first + i == self.at;
+                if at { lenz_gpui::popup::row(window, x, top, w, row_h, selected); }
+                let ink = if at { p.ink(selected) } else { ink };
+                match row.kind {
+                    Kind::File => paint_icon(window, cx, nerd, logos, bounds, p, icons::file(&row.label), x + 17.0 * k, top, row_h),
+                    Kind::Symbol => ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::FILE_CODE, 16.0 * k, ink.secondary),
+                    // a setting that is on shows a check mark
+                    Kind::Action => if row.on == Some(true) { ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::CHECK, 16.0 * k, p.readable_on(p.accent, bg)); },
+                }
+                let (from, end) = (x + 42.0 * k, x + w - 17.0 * k);
+                // At the right a command's keys, or why it cannot run; it leaves the name three fifths of the row.
+                let side = row.disabled.map(str::to_owned).or_else(|| navigation_shortcut(row)).filter(|_| w > 320.0 * k).unwrap_or_default();
+                let side = ui.fit(&side, small, false, (end - from) * if row.disabled.is_some() { 0.6 } else { 0.4 });
+                let side_w = ui.width(&side, small, false);
+                ui.text(window, cx, end - side_w, top, row_h, &side, small, false, ink.secondary);
+                let room = end - from - if side_w > 0.0 { side_w + 14.0 * k } else { 0.0 };
+                let label = ui.fit(&row.label, body, false, room);
+                let color = if row.disabled.is_some() { ink.secondary } else { ink.strong };
+                let matched = if label.len() == row.label.len() { highlights(&self.query, &row.label, p.readable_on(p.accent, if at { selected } else { bg })) } else { Vec::new() };
+                lenz_gpui::colored_text(window, cx, Metrics { font: &ui.font, font_size: body, line_h: row_h, num_w: 0.0 }, color, from, top, &label, &matched, &[]);
+                // Then the action's group, or the file's folder.
+                let after = from + ui.width(&label, body, false) + 10.0 * k;
+                if row.disabled.is_none() { ui.text(window, cx, after, top, row_h, &ui.fit(&row.detail, small, false, from + room - after), small, false, ink.secondary); }
+                top += row_h;
+            }
+            lenz_gpui::popup::scrollbar(window, x, y + rows_top(), w, top - y - rows_top(), lenz_gpui::popup::Scrolled { total: self.total, first: self.first, visible: self.rows.len() }, p);
+            let foot = y + h - FOOTER * k;
+            lenz_gpui::fill(window, x, foot, w, FOOTER * k, bg);
+            lenz_gpui::fill(window, x, foot, w, 1.0, line);
+            let keys = match self.scope { Scope::Actions => "Enter to run    Esc to close", Scope::Recent => "Enter to open    Delete to forget    Esc to close", _ => "Enter to open    Esc to close" };
+            let keys_w = ui.width(keys, small, false);
+            // What was found, and what the results leave out, before the keys where both do not fit.
+            let status = ui.fit(&self.status, small, false, w - 34.0 * k);
+            let status_w = ui.width(&status, small, false);
+            ui.text(window, cx, x + w - 17.0 * k - status_w, foot, FOOTER * k, &status, small, false, ink.secondary);
+            if keys_w + status_w + 58.0 * k < w { ui.text(window, cx, x + 17.0 * k, foot, FOOTER * k, keys, small, false, ink.secondary); }
         });
     }
 }

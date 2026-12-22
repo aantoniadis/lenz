@@ -416,9 +416,9 @@ impl ReaderView {
         if self.field_target().is_some() {
             if !self.focus.is_focused(window) { self.cancel_field_native(); return None; }
             let bounds = self.field_bounds()?;
-            let columns = (f32::from(bounds.size.width) / self.char_w.max(1.0)) as usize;
+            let columns = (f32::from(bounds.size.width) / self.field_cell().max(1.0)) as usize;
             let (snapshot, range) = self.with_field_native(|native, text, cursor| native.snapshot_range(text, cursor, range, columns)).flatten()?;
-            return lenz_gpui::field::bounds_for_range(lenz_gpui::field::View { text: &snapshot.text, cursor: snapshot.cursor, bounds, char_w: self.char_w, active: true }, range, window, self.metrics());
+            return lenz_gpui::field::bounds_for_range(lenz_gpui::field::View { text: &snapshot.text, cursor: snapshot.cursor, bounds, char_w: self.field_cell(), active: true }, range, window, self.field_metrics());
         }
         if self.session.state().terminal().focused() {
             if !self.terminal_active() || !self.focus.is_focused(window) { return None; }
@@ -449,9 +449,9 @@ impl ReaderView {
         if self.field_target().is_some() {
             if !self.focus.is_focused(window) { self.cancel_field_native(); return None; }
             let bounds = self.field_bounds().filter(|b| b.contains(&point))?;
-            let columns = (f32::from(bounds.size.width) / self.char_w.max(1.0)) as usize;
+            let columns = (f32::from(bounds.size.width) / self.field_cell().max(1.0)) as usize;
             let (snapshot, caret_units) = self.with_field_native(|native, text, cursor| Some((native.snapshot(text, cursor, columns), native.selected(text, cursor)?))).flatten()?;
-            let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text: &snapshot.text, cursor: snapshot.cursor, bounds, char_w: self.char_w, active: true }, point, window, self.metrics());
+            let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text: &snapshot.text, cursor: snapshot.cursor, bounds, char_w: self.field_cell(), active: true }, point, window, self.field_metrics());
             let caret = snapshot.cursor.caret(&snapshot.text);
             let global_caret = if caret_units.1 { caret_units.0.start } else { caret_units.0.end };
             let offset = global_caret.checked_sub(snapshot.text.get(..caret)?.encode_utf16().count())?;

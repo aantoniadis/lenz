@@ -11,8 +11,8 @@ from AWS's documentation and **untested against a live cluster**). Every connect
 ## First steps
 
 1. Start it with `lenz sql`, or `lenz sql path/to/file.sql` to open a file.
-2. Press F7 and choose **Add Connection…** (or the + in the Database panel's title). Pick a kind with Left/Right
-   (or click its card), fill in its fields (Tab moves between them; on a server, F4 or Alt+Down in **Database** lists
+2. Pick a kind of database on the start screen, or press F7 and choose **Add Connection…** (or the + in the Database
+   panel's title). Change the kind with Left/Right (or click it), fill in its fields (Tab moves between them; on a server, F4 or Alt+Down in **Database** lists
    the server's databases to choose from), press **Test**, then **Save**. The connection appears in the **Database panel** on the right with an empty
    `console.sql`.
 3. Type a statement in the console and press Ctrl+Enter (F9 in the terminal) to run the statement at the caret, or
@@ -72,7 +72,8 @@ control shows its outcome (✓ done, ✗ failed, ○ stopped or skipped); clicki
 The **F7 menu** groups the commands under headings and narrows as you type; each row shows its key.
 
 The **results pane** has a tab per statement of the last run, named for its table or its statement, the shown one
-marked, with a × to close it, and a toolbar with Run, Run File, Stop, Table | Chart, Filter and Export, then Maximize. The pane's top edge drags its height and a double click there resets it; F7 has Taller, Shorter and
+marked, with a × to close it, then Table | Chart, Filter, Export and Maximize. Run, Run File and Stop are at the end of the
+console's tabs (in the terminal, in the results heading). The pane's top edge drags its height and a double click there resets it; F7 has Taller, Shorter and
 Reset Results Pane Height too. Each
 tab is a table fetched 500 rows at a time (Fetch More, or moving past the last row), bounded at 200,000 rows or
 64 MiB, with view-only sort and filter and a value viewer.
@@ -82,12 +83,12 @@ Select values by click, drag or Shift+arrows and copy them as
 tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal); the summary adds the
 selection's count, sum, mean, least and greatest. `=` keeps the rows holding the cursor's value in its column and
 `F` asks for text a column must hold; **Clear Column Filters** drops them. A right-click on a value (Shift+F10 from
-the keys) opens the grid's menu. The toolbar's **Table |
+the keys) opens the grid's menu. The heading's **Table |
 Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
 the first time; a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
 Y columns are listed in their series' colours; its edge drags its width. Dates on the X axis may carry a UTC offset,
 as `timestamptz` prints them; over text categories a chart draws the first 1,000 and says how many it leaves out.
-**Export Result…**, or the toolbar's **Export** button, writes CSV,
+**Export Result…**, or the heading's **Export** button, writes CSV,
 TSV, JSON, JSON Lines, Markdown, HTML, SQL INSERT statements or Excel (XLSX), either the fetched rows or the whole
 result read again; **Copy As…** copies the selected values in the same text formats. **Fetch All** (`A`) and **Count
 Rows** (`#`) read the rest of a result or count it. The value viewer (`v`) shows a value as text, indented JSON or
@@ -108,7 +109,7 @@ A result of one table's own columns, when the table has a primary key the result
 types in a cell (Enter, Tab or an arrow keeps the value), `n` sets NULL, Delete marks rows for deletion, `u` reverts
 the selection. **Insert Row** (Insert) adds a row and **Duplicate Row** (`D`) copies the cursor's one. Edits stay
 marked until **Apply Edits** (Ctrl+S, or the run key in the grid) sends them by key in the connection's transaction,
-which needs **Allow Writes…** first (the toolbar offers it where Apply goes); Commit or Rollback ends it. **Preview
+which needs **Allow Writes…** first (offered where Apply goes; in the desktop app the lock beside the connection's name in the top bar changes it too); Commit or Rollback ends it. **Preview
 Pending Changes** (`P`) shows the statements Apply would send. **Go to Referenced Row**
 (`g`) follows a foreign key to the row it references.
 

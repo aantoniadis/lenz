@@ -74,7 +74,7 @@ use crate::{moves,write::{self,Snapshot}};
 #[cfg(test)]
 use lenz_engine::Budget;
 use crate::document::{TextDocument, LONG_LINE};
-use lenz_gpui::{clip, fill};
+use lenz_gpui::{clip, fill, icons, ui::Ui};
 
 /// Text is shared with the terminal adapter; image renderer resources stay in GPUI.
 pub struct Doc {
@@ -128,21 +128,41 @@ impl Doc {
 fn scaled(font_size: f32, at_13: f32) -> f32 { at_13 * font_size / 13.0 }
 fn scale_of(at_13: f32) -> f32 { scaled(crate::settings::get().gui.font_size, at_13) }
 fn line_h() -> f32 { scale_of(20.0) }
+
+/// The interface around the code has its own size (`ui_font_size`): its text, rows, bars, menus and typed fields.
+fn ui_size() -> f32 {
+    #[cfg(test)]
+    if let Some(size) = UI_SIZE.get() { return size; }
+    crate::settings::get().gui.ui_size()
+}
+#[cfg(test)]
+thread_local! { static UI_SIZE: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) }; }
+fn ui_scale(at_13: f32) -> f32 { scaled(ui_size(), at_13) }
+fn ui_line_h() -> f32 { ui_scale(20.0) }
+/// The code font at the interface's size, for what is typed there, and its cell from the code's `char_w`.
+fn ui_metrics(font: &Font) -> lenz_gpui::Metrics<'_> {
+    lenz_gpui::Metrics { font, font_size: ui_size(), line_h: ui_line_h(), num_w: 0.0 }
+}
+fn ui_char_w(char_w: f32) -> f32 { char_w * ui_size() / font_size() }
 /// A pane's text width: less its line numbers, margins and scrollbar strip.
 fn text_width(w: f32) -> f32 { (w - num_w() - 16.0 - scrollbars::strip_w(w, num_w())).max(0.0) }
 fn font_size() -> f32 { crate::settings::get().gui.font_size }
 const GUTTER_W: f32 = 72.0;
 fn num_w() -> f32 { scale_of(56.0) }
 
-fn hdr_h() -> f32 { scale_of(24.0) }
-/// The bottom bar with the panel switches.
-fn footer_h() -> f32 { hdr_h() }
-fn toolbar_h() -> f32 { scale_of(30.0) }
+/// A panel's header, and the comparison's.
+fn hdr_h() -> f32 { ui_scale(lenz_gpui::ui::PANEL_HEADER_H) }
+/// The status bar with the panel switches.
+fn footer_h() -> f32 { ui_scale(lenz_gpui::ui::STATUS_BAR_H) }
+fn toolbar_h() -> f32 { ui_scale(lenz_gpui::ui::TOP_BAR_H) }
+/// A row of the file, history and branch lists, and of menus.
+fn list_h() -> f32 { ui_scale(lenz_gpui::ui::LIST_ROW_H) }
 /// Window y where the panes' rows start.
 /// The commit log's height in rows, when the Change Set Picker shows.
 const LOG_ROWS: f32 = 14.0;
 const SIDEBAR_W: f32 = 300.0;
-const MENU_W: f32 = 320.0;
+/// A menu's least width, at a 13 px font.
+const MENU_W: f32 = 220.0;
 /// Blame Annotation column width.
 const BLAME_W: f32 = 230.0;
 const POPUP_W: f32 = 760.0;
@@ -284,7 +304,6 @@ const LOADED_CACHE_BYTES: usize = 128 << 20;
 struct Labels {
     left: String,
     right: String,
-    status: &'static str,
 }
 
 pub struct Viewer {
@@ -352,6 +371,8 @@ pub struct Viewer {
     file_search_scroll: Option<f32>,
     log_search_scroll: Option<f32>,
     /// File Navigator row under the pointer (for the rename tooltip).
+    /// The interface's font and its measure; `font` is for code.
+    ui: Ui,
     nav_hover: Option<usize>,
     switcher: Option<Switcher>,
     /// Collapsed Regions on/off for every Comparison (on by default).
@@ -560,6 +581,8 @@ enum Tool {
     DiffOptions,
     /// The ☰ menu: settings, theme, keys, about.
     AppMenu,
+    /// Every command, by name.
+    Palette,
     /// Back and Forward over the places the view has been.
     Back,
     Forward,
@@ -648,7 +671,7 @@ fn help_rows(viewport:gpui::Size<Pixels>,char_w:f32)->Vec<(String,bool)>{
 }
 
 /// A toolbar button's tooltip.
-struct Tip(SharedString, Arc<theme::Palette>);
+struct Tip(SharedString, Arc<theme::Palette>, Font);
 
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -656,7 +679,8 @@ impl Render for Tip {
             .px_2()
             .py_1()
             .text_color(rgb(self.1.fg))
-            .text_size(px(12.0))
+            .text_size(px(ui_scale(12.0)))
+            .font(self.2.clone())
             .child(self.0.clone())
     }
 }
@@ -727,25 +751,24 @@ fn popup_layout(rows:usize,viewport:[f32;2],char_w:f32)->(Rect,Vec<Rect>,usize) 
 
 impl Menu {
     fn start(&self,rows:usize)->usize{self.hover.unwrap_or(0).saturating_sub(rows.saturating_sub(1))}
-    fn width(&self, char_w: f32) -> f32 {
-        if !self.items.is_empty() {
-            let chars = self.items.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0);
-            MENU_W.max(chars as f32 * char_w + 24.0)
-        } else { MENU_W }
-    }
-
-    fn layout(&self,viewport:[f32;2],char_w:f32)->(f32,f32,f32,usize) {
-        let width=self.width(char_w).min((viewport[0]-8.).max(0.));
-        let rows=(((viewport[1]-10.).max(0.)/line_h()).floor() as usize).min(16).min(self.items.len());
-        let height=rows as f32*line_h()+8.;
+    /// The entries carry current values: a mark's room is left before every label.
+    fn marked(&self) -> bool { self.items.iter().any(|(label, _)| label.starts_with("✓ ")) }
+    fn layout(&self,viewport:[f32;2],ui:&Ui)->(f32,f32,f32,usize) {
+        let widest = self.items.iter().map(|(label, _)| ui.width(menu_label(label).0, ui_size(), false)).fold(0.0, f32::max);
+        let width = (widest + ui_scale(if self.marked() { 46.0 } else { 26.0 })).max(ui_scale(MENU_W)).min((viewport[0]-8.).max(0.));
+        let rows=(((viewport[1]-10.).max(0.)/list_h()).floor() as usize).min(16).min(self.items.len());
+        let height=rows as f32*list_h()+8.;
         (self.x.clamp(4.,(viewport[0]-width-4.).max(4.)),self.y.clamp(1.,(viewport[1]-height-1.).max(1.)),width,rows)
     }
-    fn item_at(&self, x: f32, y: f32, char_w: f32,viewport:[f32;2]) -> Option<usize> {
-        let (mx,my,width,rows)=self.layout(viewport,char_w);
-        let i = ((y - my - 4.0) / line_h()).floor();
+    fn item_at(&self, x: f32, y: f32, ui: &Ui,viewport:[f32;2]) -> Option<usize> {
+        let (mx,my,width,rows)=self.layout(viewport,ui);
+        let i = ((y - my - 4.0) / list_h()).floor();
         (x >= mx && x < mx+width && i >= 0.0 && (i as usize) < self.items.len().saturating_sub(self.start(rows)).min(rows)).then_some(i as usize+self.start(rows))
     }
 }
+
+/// A menu entry's text, and whether it is the current value.
+fn menu_label(label: &str) -> (&str, bool) { label.strip_prefix("✓ ").map_or((label.trim_start(), false), |l| (l, true)) }
 
 /// The `ctrl-p` fuzzy file switcher.
 struct Switcher {
@@ -800,6 +823,7 @@ impl Viewer {
             name: name.filter(|n| !n.is_empty()),
             loaded: HashMap::new(),
             font,
+            ui: Ui::new(cx),
             focus: cx.focus_handle(),
             started,
             timings,
@@ -895,13 +919,12 @@ impl Viewer {
 
     fn labels(&self, index: usize) -> Labels {
         let Some(c) = self.set.comparisons.get(index) else {
-            return Labels { left: String::new(), right: String::new(), status: "" };
+            return Labels { left: String::new(), right: String::new() };
         };
         let named = |p: &str| self.name.clone().unwrap_or_else(|| p.to_string());
-        let status = navigator::badge(&c.status);
         let left = if matches!(c.status, Status::Added | Status::Untracked) { "(absent)".into() } else { named(&c.old_path) };
         let right = if c.status == Status::Deleted { "(deleted)".into() } else { named(&c.path) };
-        Labels { left, right, status }
+        Labels { left, right }
     }
 
     /// Give the window a Change Set Picker over the repository at `root`, shown (or in Focus Mode).
@@ -1214,6 +1237,7 @@ impl Viewer {
         match tool {
             Tool::DiffOptions=>self.toggle_diff_options(x,cx),
             Tool::AppMenu=>self.open_app_menu(x,cx),
+            Tool::Palette=>self.open_palette(cx),
             Tool::Help=>self.run_action(crate::catalog::Action::Help(crate::catalog::HelpAction::Shortcuts),window,cx),
             Tool::Run(action)=>self.run_action(action,window,cx),
             Tool::Back=>self.navigate(false,cx),
@@ -1829,6 +1853,9 @@ impl Viewer {
         if self.layout.files() && !self.pr_details_shown() { crate::pane_layout::clamp_size((self.panes.viewport[0]-self.picker_w()).max(0.0),self.panes.navigator,100.0,self.comparison_min_width()) } else { 0.0 }
     }
 
+    /// Rows of the Files list in view: the panes' height in its own, taller rows.
+    fn nav_rows(&self) -> f32 { self.comparison.view.viewport_rows() * line_h() / list_h() }
+
     /// Window x where the File Navigator starts (right of the picker's sidebar).
     fn nav_x(&self) -> f32 {
         self.picker_w()
@@ -1846,8 +1873,8 @@ impl Viewer {
     /// The Files list's scrollbar: its track's top and height in the window, and the rows it stands for (one past
     /// the last, as the list scrolls). `None` while the list is hidden.
     fn nav_bar(&self) -> Option<(f32, f32, lenz_gpui::popup::Scrolled)> {
-        let visible = self.comparison.view.viewport_rows().floor().max(0.0) as usize;
-        (self.sidebar_w() > 0.0 && visible > 0).then(|| (self.nav_top(), visible as f32 * line_h(), lenz_gpui::popup::Scrolled { total: self.nav.len() + 1, first: self.nav_scroll.round() as usize, visible }))
+        let visible = self.nav_rows().floor().max(0.0) as usize;
+        (self.sidebar_w() > 0.0 && visible > 0).then(|| (self.nav_top(), visible as f32 * list_h(), lenz_gpui::popup::Scrolled { total: self.nav.len() + 1, first: self.nav_scroll.round() as usize, visible }))
     }
 
     /// Hold the Files list's thumb `grab` px below its top at window `y`.
@@ -1873,7 +1900,7 @@ impl Viewer {
         let Some(row) = row else {
             return;
         };
-        let visible = self.comparison.view.viewport_rows() - 1.0;
+        let visible = self.nav_rows() - 1.0;
         let row = row as f32;
         if row < self.nav_scroll || row > self.nav_scroll + visible {
             self.nav_scroll = (row - visible / 3.0).max(0.0);
@@ -1902,7 +1929,7 @@ impl Viewer {
         let at = cursor.and_then(|row| walkable.iter().position(|&r| r == row));
         let step = |delta: isize| walkable.get(at.map_or(0, |a| a.saturating_add_signed(delta).min(walkable.len().saturating_sub(1)))).copied();
         let heading = cursor.and_then(|row| match &self.nav[row] { NavRow::Dir { path, collapsed, .. } => Some((path.clone(), *collapsed)), _ => None });
-        let page = (self.comparison.view.viewport_rows() - 1.0).max(1.0) as isize;
+        let page = (self.nav_rows() - 1.0).max(1.0) as isize;
         let plain = !ev.keystroke.modifiers.modified();
         let row = match ev.keystroke.key.as_str() {
             // ↓ from the last file gives the commit message panel the keyboard, headings above it or not
@@ -2166,7 +2193,7 @@ impl Viewer {
         let (bx, by, bw, bh) = if let Some(s) = &self.switcher {
             let (x0, w) = (self.picker_w(), vw - self.picker_w());
             let bw = 720.0f32.min(w - 40.0);
-            (x0 + (w - bw) / 2.0, top + 60.0, bw, (s.hits.len() as f32 + 1.0) * line_h() + 16.0)
+            (x0 + (w - bw) / 2.0, top + 60.0, bw, (s.hits.len().min(14) as f32 + 1.0) * list_h() + 16.0)
         } else if self.goto_prompt().or_else(|| self.search_prompt()).is_some() {
             let (x0, w) = (self.diff_x(), vw - self.diff_x());
             let bw = prompt_w(w, self.text_char_w());
@@ -2293,7 +2320,7 @@ impl Viewer {
             return;
         }
         if let Some(menu) = self.menu.take() {
-            if let Some(i) = menu.item_at(x, y, self.char_w,self.panes.viewport) {
+            if let Some(i) = menu.item_at(x, y, &self.ui,self.panes.viewport) {
                 self.menu_item(&menu,i,window,cx);
             }
             cx.notify();
@@ -2373,11 +2400,11 @@ impl Viewer {
             self.panel_focused = false;
             self.dragging = false;
             cx.notify();
-            let row = ((y - self.nav_top()) / line_h() + self.nav_scroll) as usize;
+            let row = ((y - self.nav_top()) / list_h() + self.nav_scroll) as usize;
             if let Some(NavRow::File { index, .. }) = self.nav.get(row) {
                 let index = *index;
                 // the Viewed Mark box at the start of the row
-                if self.repo.as_ref().is_some_and(|r| r.pr.is_some()) && x < self.nav_x() + 16.0 + 8.0 + 2.0 * self.char_w {
+                if self.repo.as_ref().is_some_and(|r| r.pr.is_some()) && x < self.nav_x() + ui_scale(30.0 + VIEWED_W) {
                     self.toggle_viewed(index, false, cx);
                     return;
                 }
@@ -2390,7 +2417,7 @@ impl Viewer {
             } else if let Some(NavRow::Dir { path, .. }) = self.nav.get(row) {
                 // the arrow collapses or expands; the name shows the folder's summary
                 let path = path.clone();
-                if x < self.nav_x() + 8.0 + (2.0 * self.char_w).max(16.0) {
+                if x < self.nav_x() + ui_scale(28.0) {
                     self.toggle_folder(&path, cx);
                 } else {
                     let group = self.nav[..row].iter().filter(|r| matches!(r, NavRow::Group(..))).count().checked_sub(1);
@@ -2589,7 +2616,7 @@ impl Viewer {
             return;
         }
         if self.in_nav(x) && y >= self.nav_top() && self.switcher.is_none() {
-            let row = ((y - self.nav_top()) / line_h() + self.nav_scroll) as usize;
+            let row = ((y - self.nav_top()) / list_h() + self.nav_scroll) as usize;
             if let Some(NavRow::File { index, .. }) = self.nav.get(row) {
                 let index = *index;
                 let deleted = self.set.comparisons[index].status == Status::Deleted;
@@ -2664,8 +2691,7 @@ impl Viewer {
         } else if self.set.comparisons.get(self.comparison.current).is_some_and(|c|blame::version(&self.spec,c,side).is_some()) {
             items.push((crate::catalog::pointer::ANNOTATE_WITH_BLAME.into(), MenuAction::ToggleBlame));
         }
-        let w = f32::from(window.viewport_size().width);
-        self.show_menu(Menu { x: x.min(w - MENU_W - 4.0), y, items, hover: None });
+        self.show_menu(Menu { x, y, items, hover: None });
         cx.notify();
     }
 
@@ -2682,7 +2708,7 @@ impl Viewer {
             return;
         }
         if let Some(menu) = self.menu.as_mut() {
-            let hover = menu.item_at(x, y, self.char_w,self.panes.viewport);
+            let hover = menu.item_at(x, y, &self.ui,self.panes.viewport);
             if hover != menu.hover {
                 menu.hover = hover;
                 cx.notify();
@@ -2722,7 +2748,7 @@ impl Viewer {
             }
             return;
         }
-        let hover = (self.in_nav(x) && y >= self.nav_top() && y < self.content_bottom()).then(|| ((y - self.nav_top()) / line_h() + self.nav_scroll) as usize);
+        let hover = (self.in_nav(x) && y >= self.nav_top() && y < self.content_bottom()).then(|| ((y - self.nav_top()) / list_h() + self.nav_scroll) as usize);
         if hover != self.nav_hover {
             self.nav_hover = hover;
             cx.notify();
@@ -3309,7 +3335,7 @@ impl Viewer {
             return;
         }
         if self.in_nav(x) {
-            let max = (self.nav.len() as f32 - self.comparison.view.viewport_rows() + 1.0).max(0.0);
+            let max = (self.nav.len() as f32 - self.nav_rows() + 1.0).max(0.0);
             self.nav_scroll = (self.nav_scroll + rows).clamp(0.0, max);
             cx.notify();
             return;
@@ -3347,13 +3373,24 @@ impl Viewer {
     }
 }
 
-/// A File Navigator row ready to paint: text parts with colours, and whether it's the current file.
+/// A File Navigator row ready to paint: text parts with colours, what stands before and after them, and whether it's
+/// the current file.
 struct SideRow {
+    /// A folder heading's arrow: open or collapsed.
+    open: Option<bool>,
+    icon: Option<(char, u32)>,
+    /// A pull request file's "viewed" box.
+    viewed: Option<pr::ViewStatus>,
     parts: Vec<(String, u32)>,
+    /// At the row's end: the status letter, a conflict's tag.
+    end: Option<(String, u32)>,
     indent: f32,
     current: bool,
     found: Vec<Range<usize>>,
 }
+
+/// Width of a pull request file's "viewed" box and the space after it, at a 13 px font.
+const VIEWED_W: f32 = 20.0;
 
 impl Viewer {
     /// Lenz wrote one of Comparison `index`'s files this session.
@@ -3366,43 +3403,45 @@ impl Viewer {
         // a shown Folder Summary marks its heading, not the file behind it
         let summary=self.comparison.folders.summary_row(&self.set, &self.nav);
         let candidate=self.file_search.current().or(if summary.is_some(){None}else{Some(self.comparison.current)}).unwrap_or(usize::MAX);
+        let ink = self.palette.ink(self.palette.sidebar_bg);
+        let row = |parts, current| SideRow { open: None, icon: None, viewed: None, parts, end: None, indent: 0.0, current, found: Vec::new() };
         let mut rows:Vec<SideRow>=self.nav
             .iter().enumerate()
-            .map(|(row_index,row)| match row {
-                NavRow::Group(name, n) => SideRow { parts: vec![(format!("{} · {n}", name.to_uppercase()), self.palette.accent)], indent: 0.0, current: false, found:Vec::new() },
+            .map(|(row_index,r)| match r {
+                NavRow::Group(name, n) => row(vec![(name.clone(), ink.strong), (format!("  {n}"), ink.secondary)], false),
                 // the heading whose summary shows reads as the current row, in the text colour
-                NavRow::Dir { path, collapsed: false, .. } => { let current = summary==Some(row_index); SideRow { parts: vec![(format!("▾ {path}"), if current { self.palette.fg } else { self.palette.dim })], indent: 0.0, current, found:Vec::new() } }
-                NavRow::Dir { path, files, .. } => { let current = summary==Some(row_index); SideRow { parts: vec![(format!("▸ {path}"), if current { self.palette.fg } else { self.palette.dim }), (format!(" · {files} file{}", if *files == 1 { "" } else { "s" }), self.palette.num_fg)], indent: 0.0, current, found:Vec::new() } }
+                NavRow::Dir { path, collapsed, files, .. } => {
+                    let current = summary==Some(row_index);
+                    let mut parts = vec![(path.clone(), if current { ink.strong } else { ink.secondary })];
+                    if *collapsed { parts.push((format!(" · {files} file{}", if *files == 1 { "" } else { "s" }), ink.secondary)); }
+                    SideRow { open: Some(!collapsed), ..row(parts, current) }
+                }
                 NavRow::File { index, name, from } => {
+                    let current = *index == candidate;
                     if let Some(parts) = self.conflict_row(*index) {
-                        return SideRow { parts, indent: 16.0, current: *index == candidate, found:Vec::new() };
+                        let [(mark, color), name, (tag, _)] = <[_; 3]>::try_from(parts).unwrap_or_default();
+                        let icon = match mark.chars().next() { Some('●') => icons::WARNING, Some('○') => icons::PASS, _ => icons::CHECK };
+                        let left = mark.trim_start_matches(['●', '○', '✓', ' ']).trim_end().to_string();
+                        let end = if left.is_empty() { (tag.trim().to_string(), ink.secondary) } else { (format!("{left} left"), color) };
+                        return SideRow { icon: Some((icon, color)), end: Some(end), indent: 18.0, ..row(vec![name], current) };
                     }
                     let c = &self.set.comparisons[*index];
-                    let color = status_color(&self.palette, &c.status);
                     let name=if self.file_search.query().is_empty(){name.as_str()}else{c.path.as_str()};
-                    let mut parts = vec![(navigator::badge(&c.status).to_string(), color), (format!(" {name}"), color)];
-                    if let Some(st) = self.view_status(*index) {
-                        let (mark, mc) = match st {
-                            pr::ViewStatus::Viewed => ("☑ ", self.palette.status[0]),
-                            pr::ViewStatus::ChangedSinceViewed => ("◐ ", self.palette.accent),
-                            pr::ViewStatus::Unviewed => ("☐ ", self.palette.dim),
-                        };
-                        parts.insert(0, (mark.to_string(), mc));
-                    }
+                    let mut parts = vec![(name.to_string(), ink.normal)];
                     if let Some(from) = from {
-                        parts.push((format!("  ← {from}"), self.palette.dim));
+                        parts.push((format!("  from {from}"), ink.secondary));
                     }
                     if self.edits.dirty(*index) {
-                        parts.push(("  ● unsaved".into(),self.palette.accent));
+                        parts.push(("  unsaved".into(),self.palette.accent));
                     } else if self.edited_in_lenz(*index) {
-                        parts.push(("  ●".into(), self.palette.accent));
+                        parts.push(("  edited".into(), self.palette.accent));
                     }
-                    SideRow { parts, indent: 16.0, current: *index == candidate, found:Vec::new() }
+                    SideRow { viewed: self.view_status(*index), end: Some((navigator::badge(&c.status).to_string(), status_color(&self.palette, &c.status))), indent: 18.0, ..row(parts, current) }
                 }
             })
             .collect();
         if !self.file_search.query().is_empty() {
-            for row in rows.iter_mut().skip(self.nav_scroll.floor() as usize).take(self.comparison.view.viewport_rows().ceil() as usize+2) {
+            for row in rows.iter_mut().skip(self.nav_scroll.floor() as usize).take(self.nav_rows().ceil() as usize+2) {
                 let text:String=row.parts.iter().map(|p|p.0.as_str()).collect();
                 row.found=self.file_search.ranges(&text);
             }
@@ -3411,32 +3450,57 @@ impl Viewer {
     }
 }
 
+/// The Files panel under its header, which is an element of its own.
 #[allow(clippy::too_many_arguments)] // Palette plus adapter layout inputs.
 fn paint_sidebar(palette: &theme::Palette,
     window: &mut Window,
     cx: &mut App,
-    font: &Font,
+    ui: &Ui,
     bounds: Bounds<Pixels>,
     sidebar_w: f32,
-    (rows, header): &(Vec<SideRow>, String),
+    rows: &[SideRow],
     scroll: f32,
     tooltip: Option<&(usize, String)>,
-    char_w: f32,
     bar: Option<(f32, f32, lenz_gpui::popup::Scrolled)>,
 ) {
     let (x0, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let h = f32::from(bounds.size.height);
+    let k = ui_scale(1.0);
+    let m = lenz_gpui::Metrics { font: &ui.font, font_size: ui_size(), line_h: list_h(), num_w: 0.0 };
     fill(window, x0, top, sidebar_w, h, palette.sidebar_bg);
-    fill(window, x0, top, sidebar_w, hdr_h(), palette.header_bg);
-    window.with_content_mask(Some(clip(bounds, x0, sidebar_w - 1.0)), |window| text(window, cx, font, x0 + 8.0, top + 2.0, header, palette.dim));
+    header_strip(window, palette, x0, top, sidebar_w);
     let list_top = top + hdr_h();
     let list = Bounds { origin: point(px(x0), px(list_top)), size: size(px(sidebar_w), px((h - hdr_h()).max(0.0))) };
     window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
         let first = scroll.floor() as usize;
-        for (i, row) in rows.iter().enumerate().skip(first).take(((h - hdr_h()) / line_h()) as usize + 2) {
-            let y = list_top + (i as f32 - scroll) * line_h();
-            if row.current {
-                fill(window, x0, y, sidebar_w, line_h(), palette.selected_bg);
+        for (i, row) in rows.iter().enumerate().skip(first).take(((h - hdr_h()) / list_h()) as usize + 2) {
+            let y = list_top + (i as f32 - scroll) * list_h();
+            let ground = if row.current { palette.selected_bg } else { palette.sidebar_bg };
+            if row.current { fill(window, x0, y, sidebar_w, list_h(), ground); }
+            let mut x = x0 + (12.0 + row.indent) * k;
+            if let Some(open) = row.open {
+                ui.icon(window, cx, x - 2.0 * k, y, list_h(), if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 14.0 * k, palette.ink(ground).secondary);
+                x += 18.0 * k;
+            }
+            if let Some(viewed) = row.viewed {
+                let (side, ink) = (12.0 * k, palette.ink(ground));
+                lenz_gpui::ui::outline(window, x, y + (list_h() - side) / 2.0, side, side, 2.0, ground, ink.secondary);
+                match viewed {
+                    pr::ViewStatus::Viewed => ui.icon(window, cx, x + k, y, list_h(), icons::CHECK, 10.0 * k, palette.readable_on(palette.status[0], ground)),
+                    pr::ViewStatus::ChangedSinceViewed => fill(window, x + 3.0 * k, y + (list_h() - side) / 2.0 + 3.0 * k, side - 6.0 * k, side - 6.0 * k, palette.accent),
+                    pr::ViewStatus::Unviewed => {}
+                }
+                x += VIEWED_W * k;
+            }
+            if let Some((icon, c)) = row.icon {
+                ui.icon(window, cx, x, y, list_h(), icon, 14.0 * k, palette.readable_on(c, ground));
+                x += 20.0 * k;
+            }
+            let mut right = x0 + sidebar_w - 14.0 * k;
+            if let Some((end, c)) = row.end.as_ref().filter(|e| !e.0.is_empty()) {
+                right -= ui.width(end, 12.0 * k, true);
+                ui.text(window, cx, right, y, list_h(), end, 12.0 * k, true, palette.readable_on(*c, ground));
+                right -= 8.0 * k;
             }
             let s: String = row.parts.iter().map(|p| p.0.as_str()).collect();
             let mut at = 0;
@@ -3445,21 +3509,26 @@ fn paint_sidebar(palette: &theme::Palette,
                 .iter()
                 .map(|(t, c)| {
                     at += t.len();
-                    (at - t.len()..at, *c)
+                    (at - t.len()..at, if row.current { palette.readable_on(*c, ground) } else { *c })
                 })
                 .collect();
             let found:Vec<_>=row.found.iter().cloned().map(|r|(r,palette.found_bg)).collect();
-            colored_text(palette, window, cx, font, x0 + 8.0 + row.indent, y, &s, &spans, &found);
+            window.with_content_mask(Some(clip(list, x, (right - x).max(0.0))), |window| lenz_gpui::colored_text(window, cx, m, palette.fg, x, y, &s, &spans, &found));
         }
     });
     if let Some((bar_top, bar_h, list)) = bar { lenz_gpui::popup::scrollbar(window, x0, bar_top, sidebar_w - 1.0, bar_h, list, palette); }
     fill(window, x0 + sidebar_w - 1.0, top, 1.0, h, palette.border);
     if let Some((row, tip)) = tooltip {
-        let y = list_top + (*row as f32 + 1.0 - scroll) * line_h();
-        let tw = tip.chars().count() as f32 * char_w + 16.0;
-        paint_raised(window, x0 + 24.0, y, tw, line_h(), palette);
-        text(window, cx, font, x0 + 32.0, y, tip, palette.fg);
+        let y = list_top + (*row as f32 + 1.0 - scroll) * list_h();
+        paint_raised(window, x0 + 24.0, y, ui.width(tip, 12.0 * k, false) + 16.0 * k, list_h(), palette);
+        ui.text(window, cx, x0 + 24.0 + 8.0 * k, y, list_h(), tip, 12.0 * k, false, palette.fg);
     }
+}
+
+/// A panel header's ground, with the line under it.
+fn header_strip(window: &mut Window, palette: &theme::Palette, x: f32, y: f32, w: f32) {
+    fill(window, x, y, w, hdr_h(), palette.header_bg);
+    fill(window, x, y + hdr_h() - 1.0, w, 1.0, palette.border);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3467,6 +3536,7 @@ fn paint_switcher(palette: &theme::Palette,
     window: &mut Window,
     cx: &mut App,
     font: &Font,
+    ui: &Ui,
     x0: f32,
     top: f32,
     w: f32,
@@ -3474,24 +3544,33 @@ fn paint_switcher(palette: &theme::Palette,
     cursor: crate::field_edit::Cursor,
     char_w:f32,
     selected: usize,
-    hits: &[(String, String, u32)],
+    hits: &[(&'static str, String, String, u32)],
 ) {
+    let k = ui_scale(1.0);
     let bw = 720.0f32.min(w - 40.0);
     let (bx, by) = (x0 + (w - bw) / 2.0, top + 60.0);
-    let bh = (hits.len() as f32 + 1.0) * line_h() + 16.0;
+    let bh = (hits.len() as f32 + 1.0) * list_h() + 16.0;
     paint_raised(window, bx, by, bw, bh, palette);
-    text(window,cx,font,bx+10.0,by+6.0,"File:",palette.dim);
-    lenz_gpui::field::paint(lenz_gpui::field::View{text:query,cursor,bounds:Bounds{origin:point(px(bx+70.0),px(by+6.0)),size:size(px((bw-80.0).max(0.0)),px(line_h()))},char_w,active:true},window,cx,metrics(font),palette);
-    for (i, (name, dir, color)) in hits.iter().enumerate() {
-        let y = by + 8.0 + (i as f32 + 1.0) * line_h();
-        if i == selected {
-            lenz_gpui::popup::row(window, bx, y, bw, line_h(), lenz_gpui::popup::selected(palette));
-        }
-        let line = format!("{name}  {dir}");
-        let spans = [(0..name.len(), *color), (name.len()..line.len(), palette.dim)];
-        colored_text(palette, window, cx, font, bx + 10.0, y, &line, &spans, &[]);
+    let raised = lenz_gpui::popup::colors(palette).0;
+    ui.text(window, cx, bx + 14.0, by + 6.0, ui_line_h(), "Go to file", ui_size(), false, palette.ink(raised).secondary);
+    lenz_gpui::field::paint(lenz_gpui::field::View{text:query,cursor,bounds:Bounds{origin:point(px(bx+SWITCHER_FIELD*k),px(by+6.0)),size:size(px((bw-(SWITCHER_FIELD+10.0)*k).max(0.0)),px(ui_line_h()))},char_w:ui_char_w(char_w),active:true},window,cx,ui_metrics(font),palette);
+    for (i, (badge, name, dir, color)) in hits.iter().enumerate() {
+        let y = by + 8.0 + (i as f32 + 1.0) * list_h();
+        let ground = if i == selected { lenz_gpui::popup::selected(palette) } else { raised };
+        if i == selected { lenz_gpui::popup::row(window, bx, y, bw, list_h(), ground); }
+        let ink = palette.ink(ground);
+        let end = bx + bw - 14.0 * k - ui.width(badge, 12.0 * k, true);
+        ui.text(window, cx, end, y, list_h(), badge, 12.0 * k, true, palette.readable_on(*color, ground));
+        let x = bx + 14.0;
+        let name = ui.fit(name, ui_size(), false, end - x - 8.0 * k);
+        ui.text(window, cx, x, y, list_h(), &name, ui_size(), false, ink.normal);
+        let x = x + ui.width(&name, ui_size(), false) + 8.0 * k;
+        ui.text(window, cx, x, y, list_h(), &ui.fit(dir, ui_size(), false, end - x - 8.0 * k), ui_size(), false, ink.secondary);
     }
 }
+
+/// Where the file switcher's query starts, past its label, at a 13 px font.
+const SWITCHER_FIELD: f32 = 84.0;
 
 /// One painted row with its text resolved.
 struct Painted {
@@ -3636,7 +3715,7 @@ impl Render for Viewer {
         self.applied_scroll=self.applied_scroll.min((self.edits.applied(self.comparison.current).len() as f32-visible).max(0.0));
         let rows = ((self.content_bottom() - self.top() - panel_h - self.picker_v_height()) / line_h()).max(0.0);
         self.comparison.view.set_viewport_rows(rows);
-        self.nav_scroll=self.nav_scroll.clamp(0.0,(self.nav.len() as f32-rows+1.0).max(0.0));
+        self.nav_scroll=self.nav_scroll.clamp(0.0,(self.nav.len() as f32-self.nav_rows()+1.0).max(0.0));
         self.poll_pane_search(window, cx);
         // A paused log resumes once scrolling or selection nears its end (the poll loop stopped at the pause).
         let log_rows = self.log_rows();
@@ -3685,7 +3764,6 @@ impl Render for Viewer {
         let command_palette=self.palette_paint();
         let log_frame = self.shown_log_frame();
         let diff_options=self.diff_options_paint();
-        let header_switch=self.header_switch();
         let loaded = self.loaded.get(&self.comparison.current);
         let (left, right, line_endings) = match loaded.filter(|l| markdown_frame.is_none() && self.merge.is_none() && l.doc.placeholder.is_none()) {
             Some(l) => (
@@ -3766,7 +3844,6 @@ impl Render for Viewer {
         for n in self.status_notes().into_iter().rev() {
             status = if status.is_empty() { n } else { format!("{n} · {status}") };
         }
-        let encodings = loaded.map_or([None, None], |l| l.doc.encodings.clone());
         let banner = self.banner();
         let arrows = loaded.map_or([false, false], |l| l.doc.writable.each_ref().map(|w| w.is_ok()));
         let placeholder = loaded.and_then(|l| l.doc.placeholder.as_ref()).map(|p| match p {
@@ -3779,50 +3856,40 @@ impl Render for Viewer {
             Placeholder::Large { bytes } => format!("Large file ({}) — press Enter or click here to Compare anyway", megabytes(*bytes)),
             Placeholder::Unreadable(e) => format!("Cannot read this file: {e}"),
         });
-        let sidebar = self.layout.files().then(|| (self.sidebar_rows(), self.file_search_header()));
+        let sidebar = self.layout.files().then(|| self.sidebar_rows());
         let message = self.message_paint();
+        let message_h = message.1;
         let tooltip = self.nav_hover.and_then(|row| {
             let NavRow::File { index, from, .. } = self.nav.get(row)? else { return None };
             let renamed = match (from, &self.set.comparisons[*index].status) {
                 (Some(from), Status::Renamed { similarity }) => Some(format!("renamed from {from} ({similarity}% similar)")),
                 _ => None,
             };
-            let edited = self.edited_in_lenz(*index).then(|| "● edited in Lenz".to_string());
+            let edited = self.edited_in_lenz(*index).then(|| "edited in Lenz".to_string());
             let tip: Vec<String> = renamed.into_iter().chain(edited).collect();
             (!tip.is_empty()).then(|| (row, tip.join(" · ")))
         });
         let switcher_input=self.field_snapshot((self.panes.viewport[0]/char_w.max(1.0)).max(0.0) as usize);
         let self_cursor=switcher_input.as_ref().map_or_else(||self.field_inputs.cursor(Modal::Switcher as u64,0).unwrap_or_default(),|s|s.cursor);
         let switcher = self.switcher.as_ref().map(|sw| {
-            let hits: Vec<(String, String, u32)> = sw
+            let hits: Vec<(&'static str, String, String, u32)> = sw
                 .hits
                 .iter()
                 .take(14)
                 .filter_map(|&i| {
                     let c = self.set.comparisons.get(i)?;
                     let (dir, name) = c.path.rsplit_once('/').unwrap_or(("", c.path.as_str()));
-                    Some((format!("{} {name}", navigator::badge(&c.status)), dir.to_string(), status_color(&palette, &c.status)))
+                    Some((navigator::badge(&c.status), name.to_string(), dir.to_string(), status_color(&palette, &c.status)))
                 })
                 .collect();
             (switcher_input.as_ref().map_or_else(||sw.query.clone(),|s|s.text.clone()), sw.selected, hits)
         });
         let (sw_w, nav_scroll, nav_bar) = (self.sidebar_w(), self.nav_scroll, self.nav_bar());
-        let labels = self.labels(self.comparison.current);
-        let mut position = if self.set.comparisons.len() > 1 {
-            format!("   file {}/{}", self.comparison.current + 1, self.set.comparisons.len())
-        } else {
-            String::new()
-        };
-        let changes = self.comparison.view.change_count();
-        if changes > 0 {
-            let at = self.comparison.view.current_change().map_or("–".into(), |j| (j + 1).to_string());
-            position += &format!("   change {at}/{changes}");
-        }
         let menu=self.menu.as_ref().map(|m| {
-            let (x,y,width,rows)=m.layout(self.panes.viewport,char_w);let start=m.start(rows);
+            let (x,y,width,rows)=m.layout(self.panes.viewport,&self.ui);let start=m.start(rows);
             // a catalog action that cannot run now is dim; its label already carries the reason
             let disabled=|action:&MenuAction|matches!(action,MenuAction::Run(a) if crate::catalog::Availability::disabled(self,*a).is_some());
-            (x,y,width,m.items.iter().skip(start).take(rows).map(|i|(i.0.clone(),disabled(&i.1))).collect::<Vec<_>>(),m.hover.map(|i|i-start),start, m.items.len())
+            (x,y,width,m.items.iter().skip(start).take(rows).map(|i|(i.0.clone(),disabled(&i.1))).collect::<Vec<_>>(),m.hover.map(|i|i-start),start, m.items.len(), m.marked())
         });
         let goto = self.goto_prompt();
         let field_snapshot = self.field_snapshot((self.panes.viewport[0]/char_w.max(1.0)).max(0.0) as usize);
@@ -3905,14 +3972,18 @@ impl Render for Viewer {
                     });
                 }).size_full())
         });
-        let toolbar = self.toolbar(cx);
+        let mut slots = self.slots();
+        let toolbar = self.toolbar(&mut slots, cx);
+        let headers = self.headers(&mut slots, cx);
+        let (ui, ui_top) = (self.ui.clone(), self.ui.clone());
+        let (palette_top, font_top) = (palette.clone(), font.clone());
         self.sync_native_field();
         let native_changes=std::mem::take(&mut self.field_native_changes);
         if native_changes&1!=0 {window.notify_text_input_changed(&self.focus);}
         if native_changes&2!=0 {window.notify_text_selection_changed(&self.focus);}
         self.field_native_registered.set(false);
         let native_input=self.native_field().is_some().then(||(self.focus.clone(),cx.entity().clone(),self.field_native_registered.clone()));
-        let footer = self.footer();
+        let footer = self.footer(status);
         if let Some(about)=&mut self.about{about.scroll=about.scroll.min(about::About::max_scroll(window.viewport_size(),self.char_w));}
         let about_palette=palette.clone();
         let discard_overlay=self.discard_overlay(cx);
@@ -3952,17 +4023,17 @@ impl Render for Viewer {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(
+            .child(div().relative().w_full().flex_1().min_h(px(0.0)).child(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
                         // the Change Set Picker takes the left column and the top band; the rest is as before
                         let (ox, oy, ow, oh) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height));
                         if let Some(f) = &log_frame {
-                            picker::paint_log(&palette, window, cx, &font, ox + picker_w, oy, ow - picker_w, f);
+                            picker::paint_log(&palette, window, cx, &font, &ui, ox + picker_w, oy, ow - picker_w, f);
                         }
                         if let Some(f) = &sidebar_frame {
-                            picker::paint_picker_sidebar(&palette, window, cx, &font, ox, oy, oh, picker_w, f);
+                            picker::paint_picker_sidebar(&palette, window, cx, &ui, ox, oy, oh, picker_w, f);
                         }
                         let bounds = Bounds { origin: point(px(ox + picker_w), px(oy + log_h)), size: size(px((ow - picker_w).max(0.0)), px((oh - log_h - message.1).max(0.0))) };
                         if message.1 > 0.0 {
@@ -3983,48 +4054,25 @@ impl Render for Viewer {
                         let h = f32::from(bounds.size.height);
                         let (left_edge, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
                         if let Some(rows) = &sidebar {
-                            paint_sidebar(&palette, window, cx, &font, bounds, sw_w, rows, nav_scroll, tooltip.as_ref(), char_w, nav_bar);
+                            paint_sidebar(&palette, window, cx, &ui, bounds, sw_w, rows, nav_scroll, tooltip.as_ref(), nav_bar);
                         }
                         // the diff area sits right of the File Navigator
                         let x0 = left_edge + sw_w;
                         let w = (full_w - sw_w).max(0.0);
                         let bounds = Bounds { origin: point(px(x0), bounds.origin.y), size: size(px(w.max(0.0)), bounds.size.height) };
                         let pane_w = widths[0];
-                        // header: status, both Sides' paths, position in the Change Set
-                        fill(window, x0, top, w, hdr_h(), palette.header_bg);
-                        let tag = |e: &Option<String>| e.as_ref().map_or(String::new(), |e| format!("  [{e}]"));
-                        let header_left = format!("{} {}{}{}", labels.status, labels.left, tag(&encodings[0]), position);
-                        // a PR tab covers the diff: its file labels go too, the tabs stay
-                        // the labels keep clear of the header switch: the left one ends before it, the right one starts
-                        // after the tabs that reach into the right pane and ends before the next cell
-                        let left_w = header_switch.first().map_or(pane_w, |c| pane_w.min(c.0 - x0 - 8.0)).max(0.0);
-                        if pr_details.is_none() { window.with_content_mask(Some(clip(bounds, x0, left_w)), |window| {
-                            text(window, cx, &font, x0 + 8.0, top + 2.0, &header_left, palette.fg)
-                        }); }
-                        let rx_h = x0 + pane_w + GUTTER_W;
-                        let rx = header_switch.iter().filter(|c| c.0 < rx_h + 8.0).map(|c| c.0 + c.1).fold(rx_h, f32::max);
-                        let next = header_switch.iter().map(|c| c.0).filter(|cx_| *cx_ > rx).fold(rx_h + widths[1], f32::min);
-                        let right_w = (next - rx - 8.0).clamp(0.0, widths[1]);
-                        if pr_details.is_none() { window.with_content_mask(Some(clip(bounds, rx, right_w)), |window| {
-                            text(window, cx, &font, rx + 8.0, top + 2.0, &format!("{}{}", labels.right, tag(&encodings[1])), palette.fg)
-                        }); }
-                        for (sx, sw, label, on, _) in &header_switch {
-                            fill(window, *sx, top + 2.0, *sw, hdr_h() - 4.0, if *on { palette.selected_bg } else { palette.header_bg });
-                            text(window, cx, &font, sx + char_w, top + 2.0, label, if *on { palette.fg } else { palette.dim });
-                        }
+                        // the header's text and buttons are elements over this
+                        if nothing.is_none() { header_strip(window, &palette, x0, top, w); }
                         let y0 = top + hdr_h();
                         let bounds = Bounds { origin: point(px(x0), px(y0)), size: size(bounds.size.width, px((h - hdr_h() - panel_h).max(0.0))) };
                         let h = (h - hdr_h() - panel_h).max(0.0);
-                        if let Some(n) = &nothing {
-                            text(window, cx, &font, x0 + 24.0, y0 + 24.0, n, palette.dim);
-                        }
                         if loading {
-                            text(window, cx, &font, x0 + 16.0, y0 + 8.0, "Loading…", palette.num_fg);
+                            ui.text(window, cx, x0 + 16.0, y0 + 8.0, ui_line_h(), "Loading…", ui_size(), false, palette.ink(palette.bg).secondary);
                         }
                         let gx = x0 + pane_w;
                         let rx = gx + GUTTER_W;
                         if let Some(f) = &merge_frame {
-                            merge_view::paint(&palette, window, cx, &font, x0, top, w, h + hdr_h(), f);
+                            merge_view::paint(&palette, window, cx, &font, &ui, x0, top, w, h + hdr_h(), f);
                         } else if let Some(f) = &image_frame {
                             image_view::paint_images(&palette, window, cx, &font, (x0, y0, w, (h-version_h).max(0.0)), f);
                         } else if let Some(frame)=&markdown_frame {
@@ -4042,30 +4090,24 @@ impl Render for Viewer {
                             paint_side(&palette, window, cx, &font, bounds, rx, text_ws[1], hscroll[1], ann_w[1], &right);
                             paint_sticky(&palette, window, cx, &font, bounds, x0, text_ws[0], hscroll[0], ann_w[0], &sticky[0]);
                             paint_sticky(&palette, window, cx, &font, bounds, rx, text_ws[1], hscroll[1], ann_w[1], &sticky[1]);
-                            fill(window, gx, y0, GUTTER_W, h, palette.gutter_bg);
+                            fill(window, gx, y0, GUTTER_W, h, palette.bg);
                             paint_connectors(&palette, window, bounds, x0, widths, &connectors, arrows);
+                        }
+                        if let Some(n) = &nothing {
+                            let ink = palette.ink(palette.bg);
+                            let (cx_, cy, size) = (x0 + w / 2.0, y0 + h * 0.4, ui_scale(16.0));
+                            ui.icon(window, cx, cx_ - ui_scale(14.0), cy - ui_scale(44.0), ui_scale(32.0), icons::DIFF, ui_scale(28.0), ink.secondary);
+                            ui.text(window, cx, cx_ - ui.width(n, size, true) / 2.0, cy, ui_scale(24.0), n, size, true, ink.strong);
                         }
                         for bar in &bars { scrollbars::paint(&palette, window, bar); }
                         if let Some(f) = &picker_v_frame {
                             version_picker::paint(&palette, window, cx, &font, x0, y0 + h - f.height(), w, f);
-                        }
-                        if !status.is_empty() {
-                            let sw = status.chars().count() as f32 * 7.8 + 16.0;
-                            let (sx, sy) = (x0 + w - sw - 8.0, y0 + h - line_h() - 8.0 - picker_v_frame.as_ref().map_or(0.0, |f| f.height()));
-                            fill(window, sx, sy, sw, line_h(), palette.status_bg);
-                            text(window, cx, &font, sx + 8.0, sy, &status, palette.fg);
                         }
                         // a details tab covers the diff, under toasts, menus, the palette and popups
                         if let Some((page, scroll, sel, rect, char_w, reading)) = &pr_details {
                             pr_details::Dialog { page: page.clone(), scroll: *scroll, sel: *sel, reading: reading.clone(), ..Default::default() }.paint(&palette, *rect, &font, *char_w, window, cx);
                         }
                         if let Some(summary) = &summary_frame { summary.paint(&palette, &font, char_w, window, cx); }
-                        if let Some(message) = &toast {
-                            let tw = message.chars().count() as f32 * char_w + 24.0;
-                            let (tx, ty) = (x0 + (w - tw) / 2.0, y0 + h - line_h() * 3.0);
-                            paint_raised(window, tx, ty, tw, line_h() + 8.0, &palette);
-                            text(window, cx, &font, tx + 12.0, ty + 4.0, message, palette.fg);
-                        }
                         if let Some(message) = &placeholder {
                             text(window, cx, &font, x0 + 24.0, y0 + 40.0, message, palette.fg);
                         }
@@ -4094,6 +4136,25 @@ impl Render for Viewer {
                                 }
                             });
                         }
+                    },
+                )
+                .absolute().size_full(),
+            ).children(headers).child(
+                // popups, over the headers too
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        let (palette, font, ui) = (palette_top, font_top, ui_top);
+                        let (left_edge, top) = (f32::from(bounds.origin.x) + picker_w, f32::from(bounds.origin.y) + log_h);
+                        let full_w = (f32::from(bounds.size.width) - picker_w).max(0.0);
+                        let (x0, w) = (left_edge + sw_w, (full_w - sw_w).max(0.0));
+                        let bottom = f32::from(bounds.origin.y) + f32::from(bounds.size.height) - message_h - panel_h;
+                        if let Some(message) = &toast {
+                            let tw = ui.width(message, ui_size(), false) + 24.0;
+                            let (tx, ty) = (x0 + (w - tw) / 2.0, bottom - line_h() * 3.0);
+                            paint_raised(window, tx, ty, tw, ui_line_h() + 8.0, &palette);
+                            ui.text(window, cx, tx + 12.0, ty + 4.0, ui_line_h(), message, ui_size(), false, palette.fg);
+                        }
                         if let Some(prompt) = &search_prompt {
                             let bw = prompt_w(w, char_w);
                             let (bx, by) = (x0 + (w - bw) / 2.0, top + 60.0);
@@ -4118,62 +4179,86 @@ impl Render for Viewer {
                                 lenz_gpui::field::paint(lenz_gpui::field::View{text:&field.text,cursor:field.cursor,bounds:Bounds{origin:point(px(bx+12.0),px(by+6.0+line_h())),size:size(px((bw-24.0).max(0.0)),px(line_h()))},char_w,active:true},window,cx,metrics(&font),&palette);
                             }
                         }
-                        if let Some((mx, my, mw, items, hover, start, total)) = &menu {
-                            let mh = items.len() as f32 * line_h() + 8.0;
+                        let k = ui_scale(1.0);
+                        let raised = lenz_gpui::popup::colors(&palette).0;
+                        let on = lenz_gpui::popup::selected(&palette);
+                        if let Some((mx, my, mw, items, hover, start, total, marked)) = &menu {
+                            let mh = items.len() as f32 * list_h() + 8.0;
                             paint_raised(window, *mx, *my, *mw, mh, &palette);
                             for (i, (label, disabled)) in items.iter().enumerate() {
-                                let iy = my + 4.0 + i as f32 * line_h();
-                                if *hover == Some(i) {
-                                    lenz_gpui::popup::row(window, *mx, iy, *mw, line_h(), lenz_gpui::popup::selected(&palette));
-                                }
-                                let bounds=Bounds{origin:point(px(*mx),px(iy)),size:size(px(*mw),px(line_h()))};
-                                window.with_content_mask(Some(ContentMask{bounds}),|window|text(window,cx,&font,mx+12.,iy,label,if *disabled {palette.dim} else {palette.fg}));
+                                let iy = my + 4.0 + i as f32 * list_h();
+                                let ground = if *hover == Some(i) { on } else { raised };
+                                if *hover == Some(i) { lenz_gpui::popup::row(window, *mx, iy, *mw, list_h(), ground); }
+                                let ink = palette.ink(ground);
+                                let (label, current) = menu_label(label);
+                                if current { ui.icon(window, cx, mx + 12.0 * k, iy, list_h(), icons::CHECK, 14.0 * k, ink.strong); }
+                                let x = mx + if *marked { 34.0 } else { 14.0 } * k;
+                                let color = if *disabled { ink.disabled } else if current { ink.strong } else { ink.normal };
+                                ui.text(window, cx, x, iy, list_h(), &ui.fit(label, ui_size(), false, mx + mw - 10.0 - x), ui_size(), false, color);
                             }
-                            lenz_gpui::popup::scrollbar(window, *mx, my + 4.0, *mw, items.len() as f32 * line_h(), lenz_gpui::popup::Scrolled { total: *total, first: *start, visible: items.len() }, &palette);
+                            lenz_gpui::popup::scrollbar(window, *mx, my + 4.0, *mw, items.len() as f32 * list_h(), lenz_gpui::popup::Scrolled { total: *total, first: *start, visible: items.len() }, &palette);
                         }
                         if let Some(d) = &diff_options {
                             paint_raised(window, d.x, d.y, d.width, d.height, &palette);
+                            let row_h = ui_scale(toolbar::OPTION_H);
                             for (r, (label, choices)) in d.rows.iter().enumerate() {
-                                let ry = d.y + 4.0 + r as f32 * line_h();
-                                text(window, cx, &font, d.x + 12.0, ry, label, palette.dim);
-                                for (choice, cx_, current, focused) in choices {
-                                    let cw = (choice.chars().count() + 2) as f32 * char_w;
-                                    if *current { fill(window, *cx_, ry, cw, line_h(), lenz_gpui::popup::selected(&palette)); }
-                                    if *focused { fill(window, *cx_, ry + line_h() - 2.0, cw, 2.0, palette.accent); }
-                                    text(window, cx, &font, cx_ + char_w, ry, choice, palette.fg);
+                                let ry = d.y + 4.0 + r as f32 * row_h;
+                                ui.text(window, cx, d.x + 14.0 * k, ry, row_h, label, ui_size(), false, palette.ink(raised).secondary);
+                                for c in choices {
+                                    let filled = c.on && !c.toggle;
+                                    let ground = if filled { on } else { raised };
+                                    let (top, h) = (ry + 3.0 * k, row_h - 6.0 * k);
+                                    if c.focused { lenz_gpui::ui::outline(window, c.x, top, c.w, h, 4.0, ground, palette.accent); }
+                                    else if filled { lenz_gpui::ui::round(window, c.x, top, c.w, h, 4.0, ground); }
+                                    let ink = palette.ink(ground);
+                                    let mut x = c.x + 10.0 * k;
+                                    if c.toggle {
+                                        let side = 13.0 * k;
+                                        let (fill, mark) = if c.on { palette.primary() } else { (ground, ink.normal) };
+                                        lenz_gpui::ui::outline(window, x, ry + (row_h - side) / 2.0, side, side, 3.0, fill, if c.on { fill } else { ink.secondary });
+                                        if c.on { ui.icon(window, cx, x + k, ry, row_h, icons::CHECK, 11.0 * k, mark); }
+                                        x += toolbar::BOX_W * k;
+                                    }
+                                    ui.text(window, cx, x, ry, row_h, &c.label, ui_size(), false, if c.on { ink.strong } else { ink.normal });
                                 }
                             }
                         }
                         if let Some(cp) = &command_palette {
-                            let mh = (cp.lines.len().max(1) + 1) as f32 * line_h() + 8.0;
+                            let row_h = list_h();
+                            let mh = (cp.lines.len().max(1) + 1) as f32 * row_h + 8.0;
                             paint_raised(window, cp.x, cp.y, cp.width, mh, &palette);
                             let bounds=Bounds{origin:point(px(cp.x),px(cp.y)),size:size(px(cp.width),px(mh))};
                             window.with_content_mask(Some(ContentMask{bounds}),|window| {
+                                let m = lenz_gpui::Metrics { font: &ui.font, font_size: ui_size(), line_h: row_h, num_w: 0.0 };
+                                let quiet = palette.ink(raised).secondary;
                                 lenz_gpui::field::paint(lenz_gpui::field::View{text:&cp.query,cursor:cp.cursor,
-                                    bounds:Bounds{origin:point(px(cp.x+12.),px(cp.y+4.)),size:size(px((cp.width-24.).max(0.)),px(line_h()))},char_w,active:true},window,cx,
-                                    lenz_gpui::Metrics{font:&font,font_size:font_size(),line_h:line_h(),num_w:0.},&palette);
-                                if cp.query.is_empty() {text(window, cx, &font, cp.x + 12.0, cp.y + 4.0, "Type a command", palette.dim);}
+                                    bounds:Bounds{origin:point(px(cp.x+12.),px(cp.y+4.+(row_h-ui_line_h())/2.)),size:size(px((cp.width-24.).max(0.)),px(ui_line_h()))},char_w:ui_char_w(char_w),active:true},window,cx,
+                                    ui_metrics(&font),&palette);
+                                if cp.query.is_empty() {ui.text(window, cx, cp.x + 14.0, cp.y + 4.0, row_h, "Type a command", ui_size(), false, quiet);}
                                 // the query and the list read as two parts of the box
-                                fill(window, cp.x, cp.y + 4.0 + line_h() - 1.0, cp.width, 1.0, lenz_gpui::popup::colors(&palette).1);
-                                if cp.empty {text(window, cx, &font, cp.x + 12.0, cp.y + 4.0 + line_h(), "No matching commands", palette.dim);}
+                                fill(window, cp.x, cp.y + 4.0 + row_h - 1.0, cp.width, 1.0, lenz_gpui::popup::colors(&palette).1);
+                                if cp.empty {ui.text(window, cx, cp.x + 14.0, cp.y + 4.0 + row_h, row_h, "No matching commands", ui_size(), false, quiet);}
                                 // shortcuts share one right-aligned column; the group sits left of it
-                                let key_w = cp.lines.iter().map(|l| l.key.chars().count()).max().unwrap_or(0) as f32 * char_w;
-                                for (i, palette_view::PaletteLine { label, group, key, disabled, selected, in_label, in_group }) in cp.lines.iter().enumerate() {
-                                    let iy = cp.y + 4.0 + (i + 1) as f32 * line_h();
-                                    let fill = if *selected { lenz_gpui::popup::selected(&palette) } else { lenz_gpui::popup::colors(&palette).0 };
-                                    if *selected { lenz_gpui::popup::row(window, cp.x, iy, cp.width, line_h(), fill); }
-                                    let matched = palette.readable_on(palette.accent, fill);
+                                let small = 12.0 * k;
+                                let key_w = cp.lines.iter().map(|l| ui.width(&l.key, small, false)).fold(0.0, f32::max);
+                                let marked = cp.lines.iter().any(|l| l.current);
+                                for (i, palette_view::PaletteLine { label, current, group, key, disabled, selected, in_label, in_group }) in cp.lines.iter().enumerate() {
+                                    let iy = cp.y + 4.0 + (i + 1) as f32 * row_h;
+                                    let ground = if *selected { on } else { raised };
+                                    if *selected { lenz_gpui::popup::row(window, cp.x, iy, cp.width, row_h, ground); }
+                                    let ink = palette.ink(ground);
+                                    let matched = palette.readable_on(palette.accent, ground);
                                     let marks = |ranges: &[Range<usize>]| ranges.iter().cloned().map(|r| (r, matched)).collect::<Vec<_>>();
-                                    let kw = key.chars().count() as f32 * char_w;
-                                    text(window, cx, &font, cp.x + cp.width - kw - 12.0, iy, key, palette.dim);
-                                    let gap = if key_w > 0.0 { key_w + 2.0 * char_w } else { 0.0 };
-                                    let gw = group.chars().count() as f32 * char_w;
-                                    let gx = cp.x + cp.width - 12.0 - gap - gw;
-                                    lenz_gpui::colored_text(window, cx, metrics(&font), palette.dim, gx, iy, group, &marks(in_group), &[]);
-                                    let lb=Bounds{origin:point(px(cp.x),px(iy)),size:size(px((gx-cp.x-char_w).max(0.0)),px(line_h()))};
-                                    window.with_content_mask(Some(ContentMask{bounds:lb}),|window|lenz_gpui::colored_text(window, cx, metrics(&font), if *disabled {palette.dim} else {palette.fg}, cp.x + 12.0, iy, label, &marks(in_label), &[]));
+                                    let right = cp.x + cp.width - 14.0 * k;
+                                    ui.text(window, cx, right - ui.width(key, small, false), iy, row_h, key, small, false, ink.secondary);
+                                    let gx = right - if key_w > 0.0 { key_w + 16.0 * k } else { 0.0 } - ui.width(group, small, false);
+                                    lenz_gpui::colored_text(window, cx, lenz_gpui::Metrics { font_size: small, ..m }, ink.secondary, gx, iy, group, &marks(in_group), &[]);
+                                    if *current { ui.icon(window, cx, cp.x + 12.0 * k, iy, row_h, icons::CHECK, 14.0 * k, ink.strong); }
+                                    let x = cp.x + if marked { 34.0 } else { 14.0 } * k;
+                                    let lb=Bounds{origin:point(px(cp.x),px(iy)),size:size(px((gx-cp.x-8.0*k).max(0.0)),px(row_h))};
+                                    window.with_content_mask(Some(ContentMask{bounds:lb}),|window|lenz_gpui::colored_text(window, cx, m, if *disabled {ink.disabled} else {ink.normal}, x, iy, label, &marks(in_label), &[]));
                                 }
-                                lenz_gpui::popup::scrollbar(window, cp.x, cp.y + 4.0 + line_h(), cp.width, cp.lines.len() as f32 * line_h(), lenz_gpui::popup::Scrolled { total: cp.total, first: cp.first, visible: cp.lines.len() }, &palette);
+                                lenz_gpui::popup::scrollbar(window, cp.x, cp.y + 4.0 + row_h, cp.width, cp.lines.len() as f32 * row_h, lenz_gpui::popup::Scrolled { total: cp.total, first: cp.first, visible: cp.lines.len() }, &palette);
                             });
                         }
                         if let Some((rows,scroll))=&popup {
@@ -4189,15 +4274,15 @@ impl Render for Viewer {
                             });
                         }
                         if let Some((query, selected, hits)) = &switcher {
-                            paint_switcher(&palette, window, cx, &font, left_edge, top, full_w, query, self_cursor, char_w, *selected, hits);
+                            paint_switcher(&palette, window, cx, &font, &ui, left_edge, top, full_w, query, self_cursor, char_w, *selected, hits);
                         }
                         if !reported.replace(true) && timings {
                             eprintln!("lenz: first paint {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
                         }
                     },
                 )
-                .w_full().flex_1(),
-            ).child(footer).children(resize_handles).children(help_overlay).children(theme_overlay).children(about_overlay).children(discard_overlay).children(checkout_overlay)
+                .absolute().size_full(),
+            )).child(footer).children(resize_handles).children(help_overlay).children(theme_overlay).children(about_overlay).children(discard_overlay).children(checkout_overlay)
     }
 }
 
@@ -4275,7 +4360,8 @@ fn paint_side(palette: &theme::Palette,
                 _ => {}
             }
             if let Some(line) = &row.line {
-                lenz_gpui::paint_row(window, cx, metrics(font), palette, bounds, x, w, hscroll, line);
+                let number = row.tint.map_or(palette.num_fg, |(kind, ignored)| palette.ink(shade(palette, kind, ignored, tint)).secondary);
+                lenz_gpui::paint_row(window, cx, metrics(font), palette, bounds, x, w, hscroll, line, number);
                 if row.thread {
                     // a PR review thread: click the number to read it
                     window.paint_quad(quad(
@@ -4367,14 +4453,6 @@ fn paint_connectors(palette: &theme::Palette, window: &mut Window, bounds: Bound
                     }
                 }
             }
-            for (a, b) in [(lt, rt), (lb, rb)] {
-                let mut line = PathBuilder::stroke(px(1.));
-                line.move_to(point(px(gx), px(a)));
-                line.cubic_bezier_to(point(px(gx1), px(b)), point(px(mid0), px(a)), point(px(mid1), px(b)));
-                if let Ok(path) = line.build() {
-                    window.paint_path(path, Hsla::from(rgb(shade(palette, c.kind, c.ignored, edge))));
-                }
-            }
         }
     });
     // empty Side markers across the pane, where content was added or removed
@@ -4387,21 +4465,6 @@ fn paint_connectors(palette: &theme::Palette, window: &mut Window, bounds: Bound
             fill(window, gx1, y(c.right.0) - 1.0, widths[1], 2.0, color);
         }
     }
-}
-
-/// Text with syntax colours (foreground) and Inline Change backgrounds.
-#[allow(clippy::too_many_arguments)]
-fn colored_text(palette: &theme::Palette,
-    window: &mut Window,
-    cx: &mut App,
-    font: &Font,
-    x: f32,
-    y: f32,
-    s: &str,
-    fg: &[(Range<usize>, u32)],
-    bg: &[(Range<usize>, u32)],
-) -> Option<ShapedLine> {
-    lenz_gpui::colored_text(window, cx, metrics(font), palette.fg, x, y, s, fg, bg)
 }
 
 fn text(window: &mut Window, cx: &mut App, font: &Font, x: f32, y: f32, s: &str, color: u32) {
@@ -4442,13 +4505,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn command_menu_hits_include_long_disabled_reasons() {
+    #[cfg(feature = "gui-test")]
+    #[gpui::test]
+    fn command_menu_hits_include_long_disabled_reasons(cx: &mut gpui::TestAppContext) {
+        let ui = cx.update(Ui::new);
         let label = "Fold/unfold current change (no multiline change selected)";
         let menu = Menu { x: 20.0, y: 40.0, items: vec![(label.into(), MenuAction::Command(Command::ToggleFold))], hover: None };
-        let label_end = menu.x + 12.0 + label.len() as f32 * 7.8;
-        assert_eq!(menu.item_at(label_end, menu.y + 10.0, 7.8,[1800.,900.]), Some(0));
-        assert_eq!(menu.item_at(label_end + 20.0, menu.y + 10.0, 7.8,[1800.,900.]), None);
+        let label_end = menu.x + 14.0 + ui.width(label, ui_size(), false);
+        assert_eq!(menu.item_at(label_end, menu.y + 10.0, &ui,[1800.,900.]), Some(0));
+        assert_eq!(menu.item_at(label_end + 20.0, menu.y + 10.0, &ui,[1800.,900.]), None);
     }
 
     #[test]

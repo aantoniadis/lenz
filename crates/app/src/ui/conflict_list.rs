@@ -490,21 +490,13 @@ impl Viewer {
         Some(vec![(mark, color), (name.to_string(), p.fg), (tag, p.dim)])
     }
 
-    /// The File Navigator's header: "N changed files", or where the Conflict List stands.
-    pub(super) fn nav_header(&self) -> String {
+    /// The File Navigator's header: how many files changed, or where the Conflict List stands.
+    pub(super) fn nav_header(&self) -> (String, String) {
         match self.conflicts.as_ref().filter(|c| c.shown) {
-            Some(cl) if cl.left() == 0 => match cl.snap.op.operation.continue_command() {
-                Some(command) => format!("All resolved · {command} ⧉"),
-                None => "All resolved".to_string(),
-            },
-            Some(cl) => format!("Conflicts · {} of {} left", cl.left(), cl.states.len()),
-            // Focus names what is compared above its files
-            None if let Some(t) = self.layout.focused(self.repo.as_ref()).then(|| self.repo.as_ref().and_then(|r| r.selection_title())).flatten() => t.text,
+            Some(cl) if cl.left() == 0 => ("All resolved".into(), cl.snap.op.operation.continue_command().map_or(String::new(), |command| format!("click to copy {command}"))),
+            Some(cl) => ("Conflicts".into(), format!("{} of {} left", cl.left(), cl.states.len())),
             // every file of the Change Set, those in collapsed folders too
-            None => match self.set.comparisons.len() {
-                1 => "1 changed file".to_string(),
-                n => format!("{n} changed files"),
-            },
+            None => ("Changes".into(), self.set.comparisons.len().to_string()),
         }
     }
 
@@ -680,7 +672,7 @@ mod gui_tests {
         cx.executor().run_until_parked();
         assert!(crate::conflicts::list(d).unwrap().is_empty());
         assert_eq!(std::fs::read(d.join("f.txt")).unwrap(), b"theirs\n");
-        assert!(viewer.read_with(&cx, |v, _| v.nav_header().contains("All resolved")));
+        assert!(viewer.read_with(&cx, |v, _| v.nav_header().0 == "All resolved"));
         // The marked file's HEAD preview is editable. Its whole-file conflict
         // actions must neither replace a pending draft nor stage stale disk.
         viewer.update(&mut cx,|v,cx| {

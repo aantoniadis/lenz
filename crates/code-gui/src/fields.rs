@@ -415,26 +415,28 @@ impl ReaderView {
         }
         false
     }
+    /// A popup's fields are set in the interface font, the find box over the text in the code's.
+    pub(super) fn field_metrics(&self) -> Metrics<'_> { if self.modal.is_some() { popup_metrics(&self.ui) } else { self.metrics() } }
+    pub(super) fn field_cell(&self) -> f32 { if self.modal.is_some() { self.pop_w() } else { self.char_w } }
     /// Pixel bounds use the same padding and horizontal viewport as the field painter.
     pub(super) fn field_bounds(&self) -> Option<Bounds<Pixels>> {
         self.field_source()?;
         if let Some(l) = self.form_layout() && let Some(b) = l.field {
-            return Some(Bounds { origin: gpui::point(b.origin.x + px(8.0), b.origin.y + px(4.0)), size: gpui::size(px((f32::from(b.size.width) - 20.0).max(0.0)), px(line_h())) });
+            return Some(Bounds { origin: gpui::point(b.origin.x + px(8.0), b.origin.y + px(4.0)), size: gpui::size(px((f32::from(b.size.width) - 20.0).max(0.0)), px(pop_h())) });
         }
         if let Some(l) = self.search_layout() && let Some(Modal::Search { in_files, .. }) = &self.modal {
             let b = l.fields[usize::from(*in_files)];
-            return Some(Bounds { origin: gpui::point(b.origin.x + px(8.0), b.origin.y + px(4.0)), size: gpui::size(px((f32::from(b.size.width) - 20.0).max(0.0)), px(line_h())) });
+            return Some(Bounds { origin: gpui::point(b.origin.x + px(8.0), b.origin.y + px(4.0)), size: gpui::size(px((f32::from(b.size.width) - 20.0).max(0.0)), px(pop_h())) });
         }
         if matches!(self.modal, Some(Modal::Navigation { .. })) {
-            let b = self.navigation_bounds();
-            return Some(Bounds { origin: gpui::point(b.origin.x + px(12.0 + 2.0 * self.char_w), b.origin.y + px(4.0 + line_h())), size: gpui::size(px((f32::from(b.size.width) - 36.0 - 2.0 * self.char_w).max(0.0)), px(line_h())) });
+            return Some(self.navigation_field());
         }
         if let Some(l) = self.modal_layout() {
             if l.query.is_some() {
-                return Some(Bounds { origin: gpui::point(l.bounds.origin.x + px(20.0), l.bounds.origin.y + px(line_h() + 24.0)), size: gpui::size(px((f32::from(l.bounds.size.width) - 44.0).max(0.0)), px(line_h())) });
+                return Some(Bounds { origin: gpui::point(l.bounds.origin.x + px(20.0), l.bounds.origin.y + px(pop_h() + 24.0)), size: gpui::size(px((f32::from(l.bounds.size.width) - 44.0).max(0.0)), px(pop_h())) });
             }
             if l.first == 0 {
-                return Some(Bounds { origin: gpui::point(l.bounds.origin.x + px(12.0 + 2.0 * self.char_w), l.bounds.origin.y + px(l.body_top)), size: gpui::size(px((f32::from(l.bounds.size.width) - 24.0 - 2.0 * self.char_w).max(0.0)), px(line_h())) });
+                return Some(Bounds { origin: gpui::point(l.bounds.origin.x + px(12.0 + 2.0 * self.pop_w()), l.bounds.origin.y + px(l.body_top + (l.row_h - pop_h()) / 2.0)), size: gpui::size(px((f32::from(l.bounds.size.width) - 24.0 - 2.0 * self.pop_w()).max(0.0)), px(pop_h())) });
             }
             return None;
         }
@@ -456,7 +458,7 @@ impl ReaderView {
         let Some(bounds) = self.field_bounds().filter(|b| b.contains(&event.position)) else { return false };
         self.cancel_field_native();
         let Some((_, text, cursor)) = self.field_source() else { return false };
-        let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text, cursor, bounds, char_w: self.char_w, active: true }, event.position, window, self.metrics());
+        let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text, cursor, bounds, char_w: self.field_cell(), active: true }, event.position, window, self.field_metrics());
         let command = cursor.click(text, at, event.click_count, event.modifiers.shift);
         // A held single click drags the selection from where it started.
         self.field_drag = match command { lenz_content::field_edit::Command::Select { anchor, .. } if event.click_count <= 1 => Some(anchor), _ => None };
@@ -468,7 +470,7 @@ impl ReaderView {
         let Some(anchor) = self.field_drag else { return false };
         if event.pressed_button != Some(MouseButton::Left) { self.field_drag = None; return false; }
         let (Some(bounds), Some((_, text, cursor))) = (self.field_bounds(), self.field_source()) else { self.field_drag = None; return false };
-        let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text, cursor, bounds, char_w: self.char_w, active: true }, event.position, window, self.metrics());
+        let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text, cursor, bounds, char_w: self.field_cell(), active: true }, event.position, window, self.field_metrics());
         if cursor.caret(text) != at { self.apply_field_command(lenz_content::field_edit::Command::Select { anchor, caret: at }, cx); }
         true
     }

@@ -62,6 +62,7 @@ pub const TEMPLATE: &str = "\
 [gui]
 # font_family = \"JetBrains Mono\"   # default: first installed of a built-in monospace list
 # font_size = 13                   # 8–32
+# ui_font_size = 13                # menus, lists and bars, 8–32; default: font_size
 # reading_font = \"Literata\"       # Markdown Preview text; default: the embedded IBM Plex Sans (Literata is embedded too)
 
 [view]                             # starting options of each new comparison
@@ -164,7 +165,7 @@ pub fn parse(text: &str, home: Option<&Path>) -> (Settings, Vec<String>) {
             let text = || value.as_str();
             let flag = || value.as_bool();
             match (section.as_str(), key.as_str()) {
-                ("gui", "font_family" | "reading_font" | "font_size") => {
+                ("gui", "font_family" | "reading_font" | "font_size" | "ui_font_size") => {
                     if let Some(Err(why)) = s.gui.apply_field(key, value) { bad(why); }
                 },
                 ("view", "whitespace") => match text() {
@@ -292,6 +293,7 @@ mod tests {
             [gui]
             font_family = "Iosevka"
             font_size = 15
+            ui_font_size = 14
             reading_font = "Inter"
             [view]
             whitespace = "ignore-chunks"
@@ -311,7 +313,7 @@ mod tests {
             restore_place = false
         "#, Some(Path::new("/home/u")));
         assert!(notices.is_empty(), "{notices:?}");
-        assert_eq!((s.gui.font_family.as_deref(), s.gui.font_size), (Some("Iosevka"), 15.0));
+        assert_eq!((s.gui.font_family.as_deref(), s.gui.font_size, s.gui.ui_font_size), (Some("Iosevka"), 15.0, Some(14.0)));
         assert_eq!(s.gui.reading_font.as_deref(), Some("Inter"));
         assert!(s.view.unified, "layout = unified");
         assert!(!s.view.sticky_scroll, "sticky_scroll = false");

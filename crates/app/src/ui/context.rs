@@ -179,7 +179,7 @@ impl Viewer {
                     lenz_gpui::popup::dialog(div(), p)
                         .id("discard-confirmation")
                         // the window's own font, as every other popup
-                        .text_size(px(font_size())).font_family(self.font.family.clone())
+                        .text_size(px(ui_size())).font_family(self.font.family.clone())
                         .w(px(560.))
                         .max_w_full()
                         .max_h_full()
