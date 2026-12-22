@@ -61,8 +61,8 @@ cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
 cargo clippy -p lenz-content --tests --locked --target x86_64-pc-windows-gnu --features git-testing,write-testing,perf-probe -- -D warnings
 ```
 
-`LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh` runs these too; the default gate does not. GPUI is
-Zed's own Windows backend at the pinned tag.
+`LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh` runs these too; the default gate does not. The desktop
+apps use GPUI's own Windows backend at the pinned version.
 
 The target's standard library comes from rustup; a distribution's own Rust package may not ship it. On Arch Linux,
 the `rust` package has no Windows target, and `rustup` replaces it:

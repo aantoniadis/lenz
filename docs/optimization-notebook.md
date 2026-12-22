@@ -4,6 +4,35 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## GPUI 0.3 and the dependency refresh — 2026-12-22
+
+GPUI has its own repository and crates.io releases now: `gpui` and `gpui_platform` 0.3.0 replace the Zed v1.29.2 tag. Its
+README's calloop and khronos-egl patches stay; the async-task patch is no longer listed there and is gone. The vendored
+Linux crate is the released `gpui_platform_linux` 0.3.0 with the X11 Escape fix, which upstream still lacks. Beside it: SQLite 3.55,
+notify 9, resvg 0.51, lzma-rust2 0.27, windows-sys 0.101 and the C# grammar 0.25. Against 0.0.34 on one Linux machine;
+medians.
+
+| Workload | 0.0.34 | Now |
+| --- | ---: | ---: |
+| Lenz Code, launch to readable, **real GPU** (headless Wayland compositor, 12 launches) | 152.2 ms | 150.1 ms |
+| the same, memory after it | 101.1 MiB | 101.9 MiB |
+| Lenz Code, warm launch to readable, software rendering (2 × 6 launches) | 148.3, 152.6 ms | 162.7, 171.8 ms |
+| Lenz Code, ten tabs and an inventory, settled, software rendering | 215.6, 215.1 MiB | 222.2, 223.8 MiB |
+| Lenz Diff, launch to first paint, small / 100k lines, software rendering (12 launches) | 102 / 181 ms | 106.5 / 186 ms |
+| Lenz Diff, memory after it, same cases | 204.8 / 250.3 MiB | 171.9 / 223.2 MiB |
+| Lenz Diff in a terminal, first paint / settled memory, 100k lines | 19.2 ms / 49.8 MiB | 19.1 ms / 50.3 MiB |
+
+- **Lenz Code's slower launch belongs to the software renderer.** Marks in both builds place it after the window is made: the
+  wait for the first frame with text grew from 33 to 45 ms, and a profile puts 20–30% more work in each of Mesa's software
+  rendering threads. On a real GPU the same marks differ by at most 3 ms and the launch does not. To measure there without
+  the user's desktop, run `sway` with `WLR_BACKENDS=headless` in its own `XDG_RUNTIME_DIR`.
+- **Size.** The stripped release `lenz` grows from 83,043,824 to 85,845,736 bytes: 1.46 MB with the libraries, 1.34 MB with
+  GPUI. The C# grammar, left out at 0.24 for its 2 MB, adds 68 KB at 0.25. GPUI brings a second zbus (6, beside
+  accesskit's 5), so holding notify-rust back no longer avoids it.
+- **Not taken:** resvg 0.49 for one copy shared with GPUI. It lacks 0.50's nesting limit and 0.51's fixes for panics, and Lenz draws SVG
+  files it did not write.
+- **Not covered:** native macOS, Windows, Lenz SQL's launch, X11 on a real GPU.
+
 ## The desktop apps' new frame and interface font — 2026-12-22
 
 The three desktop apps draw their bars, lists and dialogs in an embedded sans font and code in the user's monospace
