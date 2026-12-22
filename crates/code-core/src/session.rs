@@ -2030,11 +2030,50 @@ pub enum Rendering<'a> {
     Preview(&'a Arc<crate::markdown::Preview>),
 }
 
-/// A row of the text's context menu.
+/// A row of a context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuEntry {
     Command(CommandId),
     Separator,
+    /// Shows a submenu in the menu's place ([`Session::context_step`]).
+    Submenu(Submenu),
+    /// Back from this submenu to the menu.
+    Back(Submenu),
+}
+
+/// The submenus of the text's context menu: the commands used less often than those beside them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Submenu {
+    GoTo,
+    CopyAs,
+    Folding,
+    File,
+    Split,
+}
+
+impl Submenu {
+    /// Its row in the menu; `›` as in the application menu, where the window draws a chevron.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GoTo => "Go To ›",
+            Self::CopyAs => "Copy As ›",
+            Self::Folding => "Folding ›",
+            Self::File => "Open or Compare ›",
+            Self::Split => "Split ›",
+        }
+    }
+}
+
+impl MenuEntry {
+    /// Its text in a menu; none for a separator.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Command(id) => Some(id.label()),
+            Self::Submenu(menu) => Some(menu.label()),
+            Self::Back(_) => Some("‹ Back"),
+            Self::Separator => None,
+        }
+    }
 }
 
 /// A command as a menu shows it: its label and, when it cannot run now, why.
@@ -4434,6 +4473,7 @@ impl Session {
         for entry in entries {
             match entry {
                 MenuEntry::Command(id) if self.state.hidden(id) => {}
+                MenuEntry::Submenu(menu) if self.submenu_commands(menu).is_empty() => {}
                 MenuEntry::Separator if out.last().is_none_or(|e| matches!(e, MenuEntry::Separator)) => {}
                 entry => out.push(entry),
             }
@@ -5310,7 +5350,8 @@ impl Session {
     /// only its path and its place in the explorer. Then opening elsewhere, comparing and splitting.
     pub fn context_menu(&self) -> Vec<MenuEntry> { self.shown_entries(self.context_menu_entries()) }
     fn context_menu_entries(&self) -> Vec<MenuEntry> {
-        use MenuEntry::{Command as C, Separator};
+        use self::Submenu as Go;
+        use MenuEntry::{Command as C, Separator, Submenu};
         let tab = self.state.active();
         if tab.is_some_and(|tab| tab.csv.is_some()) {
             return [CommandId::Copy, CommandId::CsvEditCell, CommandId::CsvFilter, CommandId::CsvClearFilter, CommandId::CsvSort, CommandId::CsvHeader, CommandId::CsvMoveLeft, CommandId::CsvMoveRight, CommandId::CsvDropColumn, CommandId::CsvTable].into_iter().map(C).collect();
@@ -5318,9 +5359,8 @@ impl Session {
         let text = tab.is_some_and(|t| t.loaded) && !matches!(self.state.rendering(), Some(Rendering::Preview(_) | Rendering::Pending));
         let mut entries = Vec::new();
         if text {
-            entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::GoToSuper, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
-            entries.extend([Separator, C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]);
-            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::AskClaudeAboutThis)]);
+            entries.extend([C(CommandId::Definition), C(CommandId::PeekDefinition), C(CommandId::Usages), C(CommandId::Documentation), C(CommandId::RenameSymbol), Submenu(Go::GoTo)]);
+            entries.extend([Separator, C(CommandId::Copy), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), Submenu(Go::CopyAs), C(CommandId::SendSelectionToTerminal), C(CommandId::AskClaudeAboutThis)]);
         } else {
             if matches!(self.state.rendering(), Some(Rendering::Preview(_))) {
                 entries.extend([C(CommandId::Copy), C(CommandId::CopyCodeBlock), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
@@ -5330,7 +5370,6 @@ impl Session {
                 entries.push(C(CommandId::CopyPathLine));
             }
         }
-        entries.push(C(CommandId::LocateFile));
         // Running tests leads the menu for a Ruby test (the one clicked: the click moved the caret) or source file.
         if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
             let mut run = Vec::new();
@@ -5340,11 +5379,12 @@ impl Session {
         }
         if text {
             match tab.is_some_and(|t| t.annotating()) {
-                true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations)]),
+                true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations), Separator]),
                 false => entries.extend([Separator, C(CommandId::AnnotateBlame)]),
             }
-        }
-        entries.extend([Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison)]);
+            entries.push(Submenu(Go::Folding));
+        } else { entries.push(Separator); }
+        entries.push(Submenu(Go::File));
         // Selected code leads with the agent, whose entry is near the end otherwise. Hidden with AI off, the separator too.
         let ask = C(CommandId::AskClaudeAboutThis);
         if text && !self.state.hidden(CommandId::AskClaudeAboutThis) && self.state.selection().is_some_and(|s| !s.range().is_empty()) {
@@ -5353,14 +5393,41 @@ impl Session {
         }
         #[cfg(feature = "ai")]
         if self.state.canvas_source().is_some() { entries.splice(0..0, [C(CommandId::ShowAsCanvas), Separator]); }
-        entries.extend([Separator, C(CommandId::SplitRight), C(CommandId::SplitDown)]);
+        entries.push(Submenu(Go::Split));
         if matches!(self.state.rendering(), Some(Rendering::Source)) {
             entries.push(C(CommandId::PreviewBeside));
         }
-        if self.state.settings.split.is_some() {
-            entries.push(C(CommandId::Unsplit));
-        }
+        if text { entries.push(C(CommandId::ReadOnlyMode)); }
         entries
+    }
+
+    /// The commands of a submenu of [`Self::context_menu`], without the hidden ones.
+    fn submenu_commands(&self, menu: Submenu) -> Vec<MenuEntry> {
+        use MenuEntry::{Command as C, Separator};
+        let mut entries = match menu {
+            Submenu::GoTo => vec![C(CommandId::TypeDefinition), C(CommandId::Implementation), C(CommandId::GoToSuper), Separator, C(CommandId::CallHierarchy), C(CommandId::TypeHierarchy)],
+            Submenu::CopyAs => vec![C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)],
+            Submenu::Folding => vec![C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)],
+            Submenu::File => vec![C(CommandId::LocateFile), C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), Separator,
+                C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison), C(CommandId::ResolveExternalChange)],
+            Submenu::Split => vec![C(CommandId::SplitRight), C(CommandId::SplitDown)],
+        };
+        if menu == Submenu::Split && self.state.settings.split.is_some() { entries.push(C(CommandId::Unsplit)); }
+        self.shown_entries(entries)
+    }
+
+    /// The menu that choosing `entry` puts in the open menu's place, and its row to highlight; none for an entry
+    /// that runs or does nothing.
+    pub fn context_step(&self, entry: MenuEntry) -> Option<(Vec<MenuEntry>, usize)> {
+        match entry {
+            MenuEntry::Submenu(menu) => Some(([MenuEntry::Back(menu)].into_iter().chain(self.submenu_commands(menu)).collect(), 1)),
+            MenuEntry::Back(menu) => {
+                let entries = self.context_menu();
+                let at = entries.iter().position(|e| *e == MenuEntry::Submenu(menu)).unwrap_or(0);
+                Some((entries, at))
+            }
+            MenuEntry::Command(_) | MenuEntry::Separator => None,
+        }
     }
 
     /// The menu of Move Agent Panel….

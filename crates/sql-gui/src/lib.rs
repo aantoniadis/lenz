@@ -1015,6 +1015,7 @@ impl SqlWindow {
             .w_full()
             .max_w(px(self.k(max_w)))
             .max_h_full()
+            .flex_none()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1026,8 +1027,8 @@ impl SqlWindow {
             .inset_0()
             .p_2()
             .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
             .bg(gpui::hsla(0.0, 0.0, 0.0, 0.3))
             // Nothing under the dialog takes the pointer: not Lenz Code's view, not the pane.
             .occlude()
@@ -1038,6 +1039,8 @@ impl SqlWindow {
                 cx.stop_propagation();
                 this.command(Command::Dismiss, window, cx);
             }))
+            // Near the window's top, as Lenz Code's popups; a dialog that needs the room takes it.
+            .child(div().h(gpui::relative(0.1)).max_h(px(64.0)).flex_shrink(1.0))
             .child(panel)
     }
 
@@ -1226,6 +1229,26 @@ impl SqlWindow {
                 .when_some(reason, |row, why| row.child(div().text_size(self.small()).child(why)))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))
         }).collect::<Vec<_>>();
+        div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(rows)
+    }
+
+    /// Query History's rows: each statement on one line in the code's font, cut where the dialog ends, and how it ran
+    /// under it.
+    fn history_list(&self, rows: Vec<sql_core::history::Row>, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let dim = color(palette.dim);
+        let rows = rows.into_iter().enumerate().map(|(i, row)| div()
+            .id(("entry", i))
+            .debug_selector(move || format!("entry-{i}"))
+            .mx_1()
+            .px_2()
+            .py(px(self.k(4.0)))
+            .rounded_sm()
+            .cursor_pointer()
+            .when(i != selected, |r| r.hover(|r| r.bg(color(palette.selected_bg))))
+            .when(i == selected, |r| r.bg(color(lenz_gpui::popup::selected(palette))))
+            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().font(self.font.clone()).text_size(px(self.font_size)).child(row.sql))
+            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(self.small()).text_color(if row.failed { color(palette.error) } else { dim }).child(row.detail))
+            .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))).collect::<Vec<_>>();
         div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(rows)
     }
 
@@ -2256,10 +2279,13 @@ impl Render for SqlWindow {
                     .child(div().px_3().pb_1().child(note)).child(field).child(buttons)
             }
             Dialog::History { selected, filter } => {
-                let mut rows: Vec<(String, Option<&'static str>)> = self.sql.history_rows(self.session(cx)).into_iter().map(|row| (row, None)).collect();
-                if rows.is_empty() { rows.push(("No statements yet".into(), Some("Run a statement on this connection first"))); }
+                let rows = self.sql.history_rows(self.session(cx));
+                let list = if rows.is_empty() {
+                    let none = if filter.is_empty() { ("No statements yet", "Run a statement on this connection first") } else { ("No statement has this text", "Change the text above") };
+                    self.list("entry", vec![(none.0.into(), Some(none.1))], *selected, &palette, cx)
+                } else { self.history_list(rows, *selected, &palette, cx) };
                 let field = self.find_box(TextField::HistoryFilter, filter.clone(), "text-history", &palette, cx);
-                div().id("history").child(Self::title("Query History")).child(field).child(self.list("entry", rows, *selected, &palette, cx))
+                div().id("history").child(Self::title("Query History")).child(field).child(list)
             }
             Dialog::About | Dialog::Value { .. } => {
                 let (title, lines): (String, Vec<gpui::AnyElement>) = match &dialog {

@@ -271,3 +271,23 @@ fn auto_commit_commits_each_run_and_apply() {
     f.settle(|s, _| s.links.iter().all(|l| l.ending.is_none() && l.tx == Tx::None));
     assert_eq!(read(&db, "select note from o where id = 1"), ["Text(\"auto\")"]);
 }
+
+/// A result's first chart plots what it measures: not its table's key and references, nor, in a join no table
+/// describes, the columns named as ids. A result with nothing else plots them.
+#[test]
+fn a_first_chart_leaves_out_the_columns_that_name_rows() {
+    for (sql, plotted) in [
+        ("select note, id, c_id, total from o", vec!["total"]),
+        ("select o.note, o.id, o.c_id, o.total, o.id as customerId, o.total as PAID from o join c on c.id = o.c_id", vec!["total", "PAID"]),
+        ("select note, id, c_id from o", vec!["id", "c_id"]),
+    ] {
+        let mut f = fixture(&[("a", SHOP)]);
+        let console = f.console("a");
+        f.open(&console, sql);
+        f.run(Command::Run);
+        f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+        let s = f.results().shown().unwrap();
+        let chart = s.chart.as_ref().unwrap();
+        assert_eq!(chart.ys.iter().map(|&y| s.rows.columns()[y].name.as_str()).collect::<Vec<_>>(), plotted, "{sql}");
+    }
+}

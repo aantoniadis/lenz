@@ -166,14 +166,14 @@ impl ReaderView {
     /// Results and their heading that fit, as rows; the popup is as tall as what it lists.
     fn navigation_slots(&self) -> usize {
         let listed = self.session.state().navigation().map_or(0, |n| n.rows.len() + usize::from(unavailable(n).is_some()));
-        let top = (self.height * 0.12).min(72.0);
+        let top = self.pop_top(0.0);
         let room = ((self.height - top - 8.0 - rows_top() - ui_scale(FOOTER)) / ui_scale(ROW)).floor().max(0.0) as usize;
         listed.clamp(1, MOST).min(room)
     }
 
     pub(super) fn navigation_bounds(&self) -> Bounds<Pixels> {
         let width = (self.width - 16.0).clamp(0.0, ui_scale(680.0));
-        let top = (self.height * 0.12).min(72.0);
+        let top = self.pop_top(0.0);
         let height = (rows_top() + self.navigation_slots() as f32 * ui_scale(ROW) + ui_scale(FOOTER)).min((self.height - top - 8.0).max(0.0));
         Bounds { origin: gpui::point(px((self.width - width) / 2.0), px(top)), size: gpui::size(px(width), px(height)) }
     }

@@ -530,8 +530,10 @@ sources are listed, since the protocol does not provide a directory listing. Reo
 server session for the text; after that session ends, follow the definition again.
 
 Holding Ctrl over a name underlines it and shows a hand pointer: a click there follows it. A right-click in the text
-opens a menu with every navigation action, Copy Path / Copy Path:Line / Copy Reference, Open in Editor, Open with Default App,
-Compare With… and Split Right / Split Down (Close Split once split). The call hierarchy lists callers (Tab:
+opens a menu with the usual navigation, clipboard and blame actions, and submenus for the rest: **Go To** (type definition,
+implementation, super, call and type hierarchy), **Copy As** (path, path with line, reference), **Folding**, **Open or
+Compare** (Explorer, another editor, the default app, comparisons) and **Split**. Right or Enter opens a submenu, Left or
+Escape goes back. The call hierarchy lists callers (Tab:
 callees) in the results panel, a level loading as it unfolds (Right/Left). Type Hierarchy (Ctrl+H) lists the subtypes of the type at
 the caret the same way (Tab: supertypes). It comes from the server's own type hierarchy where it has one (JDT LS,
 ruby-lsp), except Ruby subtypes: ruby-lsp answers none, so a Ruby class's subclasses and a module's includers come from

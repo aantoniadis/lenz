@@ -1753,7 +1753,7 @@ impl App {
             for entry in entries {
                 match entry {
                     MenuEntry::Separator => separators.push(choice),
-                    MenuEntry::Command(_) => choice += 1,
+                    _ => choice += 1,
                 }
             }
             Rect::new(

@@ -166,7 +166,7 @@ fn run_file_stops_at_the_first_error_and_keeps_values_types_and_history() {
     assert!(first.summary().starts_with("3 rows · ") && first.summary().contains("client time"), "{}", first.summary());
     assert!(f.sql.notice().unwrap().starts_with("Failed after"), "{:?}", f.sql.notice());
     f.sql.run(Command::History, &mut f.editor).unwrap();
-    assert_eq!(f.sql.history(&f.editor).iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(), ["select nope", "select x, label from t order by x"]);
+    assert_eq!(f.sql.history(&f.editor).iter().map(|(e, _)| e.sql.as_str()).collect::<Vec<_>>(), ["select nope", "select x, label from t order by x"]);
     f.sql.run(Command::Filter("LABEL".into()), &mut f.editor).unwrap();
     assert_eq!(f.sql.history(&f.editor).len(), 1);
     f.caret(0);

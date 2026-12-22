@@ -748,7 +748,7 @@ fn context_menu_rows_keep_their_labels_on_one_line_beside_their_shortcuts() {
     // near the right edge, where a menu sized to its labels alone used to wrap a label under its shortcut
     a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: p.x + p.width.saturating_sub(2), row: p.y, modifiers: KeyModifiers::NONE }));
     let labels: Vec<String> = a.choices().iter().map(|c| c.label.to_string()).collect();
-    assert!(labels.iter().any(|l| l == "Go to Type Definition"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Send Selection to Terminal"), "{labels:?}");
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 60)).unwrap();
     terminal.draw(|f| a.draw(f)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -762,6 +762,19 @@ fn context_menu_rows_keep_their_labels_on_one_line_beside_their_shortcuts() {
         let Some(key) = a.session.key_hint(id) else { continue };
         assert!(rows.iter().any(|row| row.contains(&*choice.label) && row.contains(key.as_str())), "{} lost {key}:\n{}", choice.label, rows.join("\n"));
     }
+    // As in the GUI: Right or Enter opens a submenu in the menu's place, Left or Escape goes back to its row.
+    let copy_as = labels.iter().position(|l| l == "Copy As ›").unwrap();
+    for _ in 0..copy_as { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    let shown = |a: &App| (a.choices().iter().map(|c| c.label.clone()).collect::<Vec<_>>(), a.modal.as_ref().map(|m| m.at));
+    for (open, back) in [(KeyCode::Right, KeyCode::Left), (KeyCode::Enter, KeyCode::Esc)] {
+        key(&mut a, open, KeyModifiers::NONE);
+        assert_eq!(shown(&a), (vec!["‹ Back".into(), "Copy Path".into(), "Copy Path:Line".into(), "Copy Reference".into()], Some(1)));
+        key(&mut a, back, KeyModifiers::NONE);
+        assert_eq!(shown(&a), (labels.clone(), Some(copy_as)));
+    }
+    // The menu's own Escape closes it.
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
 }
 
 #[test]

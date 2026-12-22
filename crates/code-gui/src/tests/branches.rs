@@ -149,6 +149,10 @@ fn gui_cached_branch_refresh_keeps_the_target_and_rejects_old_pointer_rows(cx: &
     v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     draw(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let (list, (left, ..)) = (r.modal_layout().unwrap().bounds, r.toolbar_branch().unwrap());
+        assert!(list.origin.x == px(left) && list.origin.y < px(r.bar_h()) && list.bottom() <= px(650.0), "the list drops from its button: {list:?} at {left}");
+    });
     let selected = f.view.read_with(&v, |r, _| r.session().state().branch_rows("").iter().position(|row| row.section == "Local" && row.target == BranchTarget::Branch("other".into())).unwrap());
     let old_point = f.view.read_with(&v, |r, _| {
         let layout = r.modal_layout().unwrap();

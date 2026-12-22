@@ -105,6 +105,28 @@ impl Statement {
         Some(Role::Column)
     }
 
+    /// Whether column `column` names rows rather than measures them: its table's key or a reference, else, when no table
+    /// says so (a join, a computed result), a name such as `id` or `customer_id`.
+    fn is_key(&self, column: usize) -> bool {
+        match self.column_role(column) {
+            Some(Role::Key(_) | Role::Reference(_)) => true,
+            Some(Role::Column) => false,
+            Some(Role::Computed) | None => self.rows.columns().get(column).is_some_and(|c| {
+                let name = c.name.to_lowercase();
+                // `customerId` and `customerID`, not `PAID`.
+                let camel = c.name.strip_suffix("Id").or_else(|| c.name.strip_suffix("ID")).is_some_and(|rest| rest.ends_with(|c: char| c.is_lowercase()));
+                name == "id" || name == "uuid" || name.ends_with("_id") || camel
+            }),
+        }
+    }
+
+    /// The chart a result opens with: its measures, without the columns that only name rows, unless it has no other.
+    pub(crate) fn first_chart(&self) -> crate::chart::Chart {
+        let mut chart = crate::chart::Chart::guess(&self.rows);
+        if chart.ys.iter().any(|&y| !self.is_key(y)) { chart.ys.retain(|&y| !self.is_key(y)); }
+        chart
+    }
+
     /// The selection's numbers summed up, when it holds more than one value: how many, their sum, mean, least and
     /// greatest ("12 selected · Σ 340 · avg 28.3 · min 1 · max 99").
     pub fn selection_stats(&self) -> Option<String> {

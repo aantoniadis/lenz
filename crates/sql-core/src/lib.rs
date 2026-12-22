@@ -1397,15 +1397,16 @@ impl Sql {
     }
 
     /// The history list's rows, as [`Sql::history`] gives the entries.
-    pub fn history_rows(&self, editor: &Session) -> Vec<String> {
+    pub fn history_rows(&self, editor: &Session) -> Vec<history::Row> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.history(editor).iter().map(|e| e.label(now)).collect()
+        self.history(editor).iter().map(|(e, runs)| e.row(now, *runs)).collect()
     }
 
-    /// The active file's connection's history, newest first, narrowed by the history list's filter.
-    pub fn history(&self, editor: &Session) -> Vec<&history::Entry> {
+    /// The statements run on the active file's connection, the newest run of each and how often it ran, newest first,
+    /// narrowed by the history list's filter.
+    pub fn history(&self, editor: &Session) -> Vec<(&history::Entry, usize)> {
         let filter = match &self.dialog { Some(Dialog::History { filter, .. }) => filter.to_lowercase(), _ => String::new() };
-        self.active_link(editor).into_iter().flat_map(|l| l.history.entries()).filter(|e| filter.is_empty() || e.sql.to_lowercase().contains(&filter)).collect()
+        self.active_link(editor).map_or_else(Vec::new, |l| l.history.statements(|sql| filter.is_empty() || sql.to_lowercase().contains(&filter)))
     }
 
     /// The running statement: its file and its bytes there.
@@ -2066,7 +2067,7 @@ impl Sql {
                     },
                     Some(dialog @ Dialog::History { selected, .. }) => {
                         self.dialog = Some(dialog);
-                        let sql = self.history(editor.session()).get(pick(selected)).map(|e| e.sql.clone());
+                        let sql = self.history(editor.session()).get(pick(selected)).map(|(e, _)| e.sql.clone());
                         self.dialog = None;
                         if let Some(sql) = sql { editor.dispatch(Code::InsertText { text: sql, kind: code_core::text::EditKind::Paste }); }
                     }
@@ -2144,7 +2145,7 @@ impl Sql {
             Command::SelectAllValues => self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((0, 0)), (s.order.len() - 1, s.rows.columns().len() - 1))),
             Command::ShowChart | Command::ChartResult => {
                 self.with_shown(editor.session(), |s| {
-                    if s.chart.is_none() { s.chart = Some(chart::Chart::guess(&s.rows)); }
+                    if s.chart.is_none() { s.chart = Some(s.first_chart()); }
                     s.replot();
                 });
                 if command == Command::ChartResult { self.dialog = Some(Dialog::Chart { selected: 0 }); }

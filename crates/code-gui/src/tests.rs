@@ -3929,22 +3929,30 @@ fn right_click_opens_the_context_menu_at_the_pointer_and_runs_entries(cx: &mut T
     assert_eq!(f.view.read_with(&v, |r, _| r.modal.clone()), None);
     right(&mut v, at(6.5, 1.0));
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().selection().unwrap().head), "fn main() {\n    he".len());
-    let index = rows.iter().position(|r| r.0 == "Copy Path:Line").unwrap();
+    let index = rows.iter().position(|r| r.0 == "Copy As ›").unwrap();
     let downs = index - rows[..index].iter().filter(|r| r.0 == "—").count();
     for _ in 0..downs {
         v.simulate_keystrokes("down");
     }
-    v.simulate_keystrokes("enter");
+    // Right or Enter opens a submenu, Left or Escape goes back to its row, and only the menu's own Escape closes it.
+    let shown = |v: &VisualTestContext| f.view.read_with(v, |r, _| (r.modal_rows().iter().map(|r| r.0.clone()).collect::<Vec<_>>(), r.modal.as_ref().map(Modal::at)));
+    for (open, back) in [("right", "left"), ("enter", "escape")] {
+        v.simulate_keystrokes(open);
+        assert_eq!(shown(&v), (vec!["‹ Back".into(), "Copy Path".into(), "Copy Path:Line".into(), "Copy Reference".into()], Some(1)));
+        v.simulate_keystrokes(back);
+        assert_eq!(shown(&v), (rows.iter().map(|r| r.0.clone()).collect(), Some(index)));
+    }
+    v.simulate_keystrokes("right down enter");
     assert_eq!(f.view.read_with(&v, |r, _| r.modal.clone()), None);
     assert!(v.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| t.ends_with("main.rs:2")), "{:?}", v.read_from_clipboard());
     // A click on an entry runs it; a click outside the menu closes it without running anything.
     right(&mut v, at(6.5, 1.0));
-    // Rename Symbol adds a row: Copy Path can now be below this short window. Reveal it
-    // with real menu navigation before clicking, also exercising a scrolled menu's hit test.
-    let rows = f.view.read_with(&v, |r, _| r.modal_rows());
-    let index = rows.iter().position(|r| r.0 == "Copy Path").unwrap();
-    let downs = index - rows[..index].iter().filter(|r| r.0 == "—").count();
+    // Copy As can be below this short window. Reveal it with real menu navigation before clicking, also exercising a
+    // scrolled menu's hit test; the click opens its submenu.
     for _ in 0..downs { v.simulate_keystrokes("down"); }
+    draw(&mut v);
+    let (menu, entry_y) = f.view.read_with(&v, |r, _| (r.context_bounds().unwrap(), r.context_row_y("Copy As ›").unwrap()));
+    v.simulate_click(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), Modifiers::default());
     draw(&mut v);
     let (menu, entry_y) = f.view.read_with(&v, |r, _| (r.context_bounds().unwrap(), r.context_row_y("Copy Path").unwrap()));
     v.simulate_click(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), Modifiers::default());
@@ -5361,13 +5369,13 @@ fn a_click_on_a_crumbs_entry_goes_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn search_dialog_is_centered_and_its_fields_and_toggles_take_clicks(cx: &mut TestAppContext) {
+fn search_dialog_opens_near_the_top_and_its_fields_and_toggles_take_clicks(cx: &mut TestAppContext) {
     let (f, mut v, root) = bookmarks_fixture(cx);
     v.simulate_resize(size(px(900.0), px(600.0)));
     v.simulate_keystrokes("ctrl-shift-f x");
     draw(&mut v);
-    let (l, w, h) = f.view.read_with(&v, |r, _| (r.search_layout().unwrap(), r.width, r.height));
-    assert!((f32::from(l.bounds.center().x) - w / 2.0).abs() < 1.0 && (f32::from(l.bounds.center().y) - h / 2.0).abs() < 1.0, "centered: {:?}", l.bounds);
+    let (l, w, top) = f.view.read_with(&v, |r, _| (r.search_layout().unwrap(), r.width, r.navigation_bounds().origin.y));
+    assert!((f32::from(l.bounds.center().x) - w / 2.0).abs() < 1.0 && l.bounds.origin.y == top, "where Search Everywhere opens: {:?}", l.bounds);
     let click = |v: &mut VisualTestContext, b: Bounds<Pixels>| { v.simulate_click(b.center(), Modifiers::default()); draw(v); };
     click(&mut v, l.fields[1]);
     v.simulate_keystrokes("y");
@@ -5771,10 +5779,17 @@ fn hovering_a_context_menu_entry_highlights_it(cx: &mut TestAppContext) {
     draw(&mut v);
     let rows = f.view.read_with(&v, |r, _| r.modal_rows());
     let at = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| match &r.modal { Some(Modal::Context { at, .. }) => *at, other => panic!("{other:?}") });
-    let (menu, entry_y) = f.view.read_with(&v, |r, _| (r.context_bounds().unwrap(), r.context_row_y("Copy Path").unwrap()));
-    v.simulate_mouse_move(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), None, Modifiers::default());
-    let copy_path = rows.iter().position(|r| r.0 == "Copy Path").unwrap();
-    assert_eq!(at(&mut v), copy_path);
+    let hover = |v: &mut VisualTestContext, label: &str| {
+        let (menu, entry_y) = f.view.read_with(v, |r, _| (r.context_bounds().unwrap(), r.context_row_y(label).unwrap()));
+        v.simulate_mouse_move(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), None, Modifiers::default());
+    };
+    hover(&mut v, "Copy As ›");
+    assert_eq!(at(&mut v), rows.iter().position(|r| r.0 == "Copy As ›").unwrap());
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    hover(&mut v, "‹ Back");
+    assert_eq!(at(&mut v), 0);
+    hover(&mut v, "Copy Path");
     v.simulate_keystrokes("enter");
     assert!(v.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| t.ends_with("main.rs")), "{:?}", v.read_from_clipboard());
 }

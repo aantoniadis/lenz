@@ -1742,7 +1742,7 @@ impl App {
             }
             Dialog::History { selected: at, .. } => {
                 let mut rows: Vec<(String, bool)> = vec![("Filter: ".to_owned(), true)];
-                rows.extend(self.sql.history_rows(session).into_iter().map(|row| (row, true)));
+                rows.extend(self.sql.history_rows(session).into_iter().map(|row| (format!("{} · {}", row.sql, row.detail), true)));
                 if rows.len() == 1 { rows.push(("No statements yet".into(), false)); }
                 self.field_at = list(rows, at + 1, "Query History", Some((0, "Filter: ".width() as u16)), frame);
             }

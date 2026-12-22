@@ -137,8 +137,9 @@ inside Lenz Code's whole view:
   The height is a share of the room, kept per window for the session (not saved), and clamped at every size so the
   pane keeps three lines and Lenz Code's view its tabs, status and a few lines, as far as the room allows. Running in Lenz Code's
 preview tab keeps the tab, so the next file opened does not replace it. A filter matches
-  values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
-  when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
+  values' shown text, never NULL. **Query History** keeps 1,000 runs per connection and lists each statement once, the
+  newest run first, with when, how long, rows, outcome and how often it ran (under the statement in the GUI, after it in
+  the terminal), and no result values; typing filters it, and choosing one inserts it at the
   caret. **Save as Snippet…** keeps the selection or the statement at the caret under a name, for every connection,
   in `$XDG_CONFIG_HOME/lenz-sql/snippets.json`; **Snippets…** lists them (typing narrows by name or text), Enter
   inserts one at the caret and Delete removes the selected one while the filter is empty. **Format SQL** rewrites the
@@ -165,7 +166,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   Referenced Row and Export Result…, each with its key in the grid, a row that cannot run dimmed with its reason.
 - Charts: the results heading's **Table | Chart** toggle (**Show Chart** and **Show Table** in F7, `c` in the grid)
   draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
-  kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
+  kind, X and Y columns guessed from them (a key, a reference or a column named as an id is Y only when there is no other
+  number), after that as it was left; the table returns scrolled as it was. A result
   without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
   it in a narrow pane; none in a tiny one) changes it; its left edge drags its width (a double click on it in the GUI
   resets it), clamped so the bar keeps 20 columns and the chart 36, and **Show / Hide Chart Side Bar** (F7) gives the
@@ -245,8 +247,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   table's SELECT, INSERT, UPDATE (by its key), DELETE or DDL, its values as `:column` parameters, at the caret of the
   active console when it runs on that connection, else onto the clipboard.
 - **Schema Diagram** (F7) reads the target connection's tables (those its panel shows, up to 60) and draws each with
-  its columns, a key's marked (⚷ in the terminal) and a reference's with an arrow: the GUI as boxes laid out in rows
-  on a canvas with a curve per foreign key to the column it references, the selected table's lit, the wheel
+  its columns, a key's marked (⚷ in the terminal) and a reference's with an arrow: the GUI as boxes in a grid
+  on a canvas with a line per foreign key to the column it references, run between the boxes, the selected table's lit, the wheel
   scrolling (Shift sideways); the terminal as the tables one under another, each reference followed by what it
   references. The arrows select a table, Enter (or a double click; a single click selects) opens it as a table view.
 - **Sessions…** (F7, PostgreSQL) lists the server's client sessions: user, database, state and what it waits on,

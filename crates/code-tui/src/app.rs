@@ -156,6 +156,8 @@ pub(crate) struct Choice {
 #[derive(Clone)]
 pub(crate) enum ChoiceTarget {
     Action(CommandId),
+    /// A context menu's submenu, or back from one.
+    Context(MenuEntry),
     Information,
     ServerRuntime(Option<PathBuf>),
     Path(PathBuf),
@@ -1436,6 +1438,7 @@ impl App {
                         disabled: self.session.disabled(*id),
                         target: ChoiceTarget::Action(*id),
                     }),
+                    MenuEntry::Submenu(_) | MenuEntry::Back(_) => entry.label().map(|label| simple(label.into(), ChoiceTarget::Context(*entry))),
                     MenuEntry::Separator => None,
                 })
                 .collect(),
@@ -2038,6 +2041,11 @@ impl App {
         }
         // As in the GUI: Left or Escape goes back from a group to the groups, Right opens a group.
         match (&kind, key.code) {
+            (Prompt::Context { x, y, entries }, KeyCode::Left | KeyCode::Esc) if matches!(entries.first(), Some(MenuEntry::Back(_))) => return self.step_context(entries[0], *x, *y),
+            (Prompt::Context { .. }, KeyCode::Right) => {
+                if self.modal.as_ref().and_then(|m| self.choices().get(m.at).map(|c| c.target.clone())).is_some_and(|t| matches!(t, ChoiceTarget::Context(MenuEntry::Submenu(_)))) { self.accept(); }
+                return;
+            }
             (Prompt::Menu(Some(group)), KeyCode::Left | KeyCode::Esc) => {
                 let parent = group.menu_parent();
                 let at = self.session.menu(parent).iter().position(|row| row.target == MenuTarget::Group(*group)).unwrap_or(0);
@@ -2377,8 +2385,9 @@ impl App {
                 Some(MenuTarget::AllCommands) => self.open_navigation(Scope::Actions),
                 Some(MenuTarget::Separator) | None => {}
             },
-            Prompt::Context { .. } => {
+            Prompt::Context { x, y, .. } => {
                 let choice = self.choices().get(at).cloned();
+                if let Some(Choice { target: ChoiceTarget::Context(entry), .. }) = choice { return self.step_context(entry, x, y); }
                 let terminal_path = self.terminal_path_target.take();
                 self.close_modal();
                 if let Some(Choice {
@@ -2651,7 +2660,7 @@ impl App {
                 };
                 self.close_modal();
                 match choice.target {
-                    ChoiceTarget::Information | ChoiceTarget::ServerRuntime(_) | ChoiceTarget::Keymap(_) => {}
+                    ChoiceTarget::Context(_) | ChoiceTarget::Information | ChoiceTarget::ServerRuntime(_) | ChoiceTarget::Keymap(_) => {}
                     ChoiceTarget::Action(id) => self.run(id),
                     // Asks where when this tab already has a project open.
                     ChoiceTarget::Path(path) if kind == Prompt::RecentRoots => self.dispatch(Command::OpenProject(path)),
@@ -4374,6 +4383,14 @@ impl App {
 
     fn go_to_mark(&mut self, line: usize) {
         self.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: u32::try_from(line + 1).unwrap_or(u32::MAX), column: None }));
+    }
+
+    /// Puts the submenu `entry` opens, or the menu it goes back to, in the open menu's place.
+    fn step_context(&mut self, entry: MenuEntry, x: u16, y: u16) {
+        let Some((entries, row)) = self.session.context_step(entry) else { return };
+        let at = entries.iter().take(row).filter(|e| **e != MenuEntry::Separator).count();
+        self.prompt(Prompt::Context { x, y, entries });
+        if let Some(modal) = &mut self.modal { modal.at = at; }
     }
 
     fn context_menu(&mut self, x: u16, y: u16) {

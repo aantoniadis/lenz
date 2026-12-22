@@ -6593,7 +6593,7 @@ fn fold_commands_explain_when_unavailable() {
     assert!(CommandId::ALL.contains(&CommandId::CollapseCommentsImports));
     s.dispatch(Command::Open(write(d.path(), "c.rs", b"fn c() {}\n")));
     settle(&mut s, |s| s.state().view(s.state.active.unwrap()).is_some_and(|v| v.tab().source().ends_with("c.rs") && v.folds().is_some()));
-    assert!(s.context_menu().contains(&MenuEntry::Command(CommandId::Collapse)));
+    assert!(s.context_step(MenuEntry::Submenu(Submenu::Folding)).unwrap().0.contains(&MenuEntry::Command(CommandId::Collapse)));
 }
 
 #[test]
@@ -8910,10 +8910,11 @@ fn open_in_editor_goes_to_the_caret_and_compare_with_starts_lenz_diff_beside_it(
     s.dispatch(Command::Notice("Cannot start code: gone".into()));
     assert_eq!(s.status_message(), "Cannot start code: gone", "both status bars show it");
     let menu = s.context_menu();
-    for id in [CommandId::OpenInEditor, CommandId::OpenWithDefaultApp, CommandId::CompareWith, CommandId::SplitRight, CommandId::SplitDown] {
-        assert!(menu.contains(&MenuEntry::Command(id)), "{id:?}");
+    let within = |menu| s.context_step(MenuEntry::Submenu(menu)).unwrap().0;
+    for (menu, ids) in [(Submenu::File, vec![CommandId::OpenInEditor, CommandId::OpenWithDefaultApp, CommandId::CompareWith]), (Submenu::Split, vec![CommandId::SplitRight, CommandId::SplitDown])] {
+        for id in ids { assert!(within(menu).contains(&MenuEntry::Command(id)), "{id:?}"); }
     }
-    assert!(!menu.contains(&MenuEntry::Command(CommandId::Unsplit)));
+    assert!(menu.contains(&MenuEntry::Submenu(Submenu::File)) && !within(Submenu::Split).contains(&MenuEntry::Command(CommandId::Unsplit)));
     assert!(!s.toolbar().iter().any(|(id, _)| *id == CommandId::Open), "Open stays in the File menu, not the toolbar");
 }
 

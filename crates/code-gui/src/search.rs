@@ -57,8 +57,7 @@ impl ReaderView {
         });
         let hint_y = ty + toggle_h + 12.0;
         let h = hint_y + hint.len() as f32 * lh + PAD;
-        // Centered; a window too short for it shows its top.
-        let top = ((self.height - h) / 2.0).max(0.0);
+        let top = self.pop_top(h);
         let down = |b: Bounds<Pixels>| Bounds { origin: gpui::point(b.origin.x, b.origin.y + px(top)), size: b.size };
         let active = usize::from(*in_files);
         let cursor = self.popup_field().map(|(_, cursor, _)| cursor).unwrap_or_default();

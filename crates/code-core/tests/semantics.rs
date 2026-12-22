@@ -2140,18 +2140,27 @@ fn the_context_menu_lists_navigation_then_copy_and_copies_paths() {
     f.s.dispatch(Command::OpenRoot(f.root.clone()));
     f.open("src/main.rs");
     f.caret("helper();");
-    use code_core::session::MenuEntry::{Command as C, Separator};
-    assert_eq!(f.s.context_menu(), vec![
-        C(CommandId::Definition), C(CommandId::PeekDefinition), C(CommandId::TypeDefinition),
-        C(CommandId::Implementation), C(CommandId::GoToSuper), C(CommandId::Usages), C(CommandId::CallHierarchy),
-        C(CommandId::TypeHierarchy), C(CommandId::Documentation), C(CommandId::RenameSymbol), Separator,
-        C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll), Separator,
-        C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode),
-        C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::LocateFile), Separator,
-        C(CommandId::AnnotateBlame), Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp),
-        C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison), Separator,
-        C(CommandId::SplitRight), C(CommandId::SplitDown),
+    use code_core::session::{MenuEntry::{Back, Command as C, Separator, Submenu}, Submenu as Go};
+    let menu = f.s.context_menu();
+    assert_eq!(menu, vec![
+        C(CommandId::Definition), C(CommandId::PeekDefinition), C(CommandId::Usages), C(CommandId::Documentation), C(CommandId::RenameSymbol), Submenu(Go::GoTo), Separator,
+        C(CommandId::Copy), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), Submenu(Go::CopyAs), C(CommandId::SendSelectionToTerminal), Separator,
+        C(CommandId::AnnotateBlame), Submenu(Go::Folding), Submenu(Go::File), Submenu(Go::Split), C(CommandId::ReadOnlyMode),
     ]);
+    // Each submenu takes the menu's place under a way back, which highlights the row it was opened from.
+    for (submenu, commands) in [
+        (Go::GoTo, vec![C(CommandId::TypeDefinition), C(CommandId::Implementation), C(CommandId::GoToSuper), Separator, C(CommandId::CallHierarchy), C(CommandId::TypeHierarchy)]),
+        (Go::CopyAs, vec![C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)]),
+        (Go::Folding, vec![C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]),
+        (Go::File, vec![C(CommandId::LocateFile), C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), Separator,
+            C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison), C(CommandId::ResolveExternalChange)]),
+        (Go::Split, vec![C(CommandId::SplitRight), C(CommandId::SplitDown)]),
+    ] {
+        let (entries, at) = f.s.context_step(Submenu(submenu)).unwrap();
+        assert_eq!((entries[0], &entries[1..], at), (Back(submenu), &commands[..], 1));
+        assert_eq!(f.s.context_step(Back(submenu)), Some((menu.clone(), menu.iter().position(|e| *e == Submenu(submenu)).unwrap())));
+    }
+    assert_eq!((f.s.context_step(menu[0]), f.s.context_step(Separator)), (None, None));
     for id in [CommandId::Cut, CommandId::Paste, CommandId::Delete] {
         assert_eq!(f.s.disabled(id), Some("Text input is gated on this unvalidated platform/backend"));
     }

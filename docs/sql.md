@@ -85,7 +85,7 @@ selection's count, sum, mean, least and greatest. `=` keeps the rows holding the
 `F` asks for text a column must hold; **Clear Column Filters** drops them. A right-click on a value (Shift+F10 from
 the keys) opens the grid's menu. The heading's **Table |
 Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
-the first time; a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
+the first time (keys, references and columns named as ids are left out of Y when there is another number); a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
 Y columns are listed in their series' colours; its edge drags its width. Dates on the X axis may carry a UTC offset,
 as `timestamptz` prints them; over text categories a chart draws the first 1,000 and says how many it leaves out.
 **Export Result…**, or the heading's **Export** button, writes CSV,
@@ -94,7 +94,8 @@ result read again; **Copy As…** copies the selected values in the same text fo
 Rows** (`#`) read the rest of a result or count it. The value viewer (`v`) shows a value as text, indented JSON or
 hexadecimal (Tab switches).
 
-**Query History** keeps each connection's last 1,000 statements, without their values; **Save as Snippet…** and
+**Query History** keeps each connection's last 1,000 runs, without their values, and lists each statement once with its
+newest run and how often it ran; **Save as Snippet…** and
 **Snippets…** keep named SQL for every connection. **Format SQL** lays out the statement at the caret, and **Explain
 Plan** shows its query plan. A statement with bind parameters (`?`, `$1`, `:name`, `@name`) asks for their values
 before it runs.

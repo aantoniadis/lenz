@@ -3213,7 +3213,16 @@ impl ReaderView {
         }
         // The context menu: Up/Down step over separators, Enter runs, Escape closes.
         if let Some(Modal::Context { entries, at, .. }) = &mut self.modal {
-            let commands: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| matches!(e, MenuEntry::Command(_))).map(|(i, _)| i).collect();
+            // As in the application menu: Right opens a submenu, Left or Escape goes back from it.
+            let step = match key {
+                "enter" => entries.get(*at).copied(),
+                "right" => entries.get(*at).copied().filter(|e| matches!(e, MenuEntry::Submenu(_))),
+                "left" | "escape" => entries.first().copied().filter(|e| matches!(e, MenuEntry::Back(_))),
+                _ => None,
+            };
+            if step.is_some_and(|entry| self.step_context(entry)) { return; }
+            let Some(Modal::Context { entries, at, .. }) = &mut self.modal else { return };
+            let commands: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| **e != MenuEntry::Separator).map(|(i, _)| i).collect();
             let here = commands.iter().position(|i| i == at).unwrap_or(0);
             match key {
                 "escape" => { self.modal = None; self.terminal_ui.path_context = None; },
@@ -4450,6 +4459,7 @@ impl ReaderView {
         // A click on a context menu entry runs it; anywhere else closes the menu.
         if let Some((_, rows)) = self.context_layout() {
             let hit = self.context_entry_at(ev.position).map(|i| rows[i].2);
+            if hit.is_some_and(|entry| self.step_context(entry)) { return cx.notify(); }
             self.modal = None;
             if let Some(MenuEntry::Command(id)) = hit {
                 self.run(id, window, cx);
@@ -4939,7 +4949,7 @@ impl ReaderView {
                 self.dispatch(Command::Select(Selection { anchor: start, head: start }), cx);
             }
             let entries = self.session.context_menu();
-            let at = entries.iter().position(|e| matches!(e, MenuEntry::Command(_))).unwrap_or(0);
+            let at = entries.iter().position(|e| *e != MenuEntry::Separator).unwrap_or(0);
             self.modal = Some(Modal::Context { entries, at, x, y, scroll: 0.0 });
             return cx.notify();
         }
@@ -4960,7 +4970,7 @@ impl ReaderView {
             self.dispatch(Command::PointPreview(point), cx);
         }
         let entries = self.session.context_menu();
-        let at = entries.iter().position(|e| matches!(e, MenuEntry::Command(_))).unwrap_or(0);
+        let at = entries.iter().position(|e| *e != MenuEntry::Separator).unwrap_or(0);
         self.modal = Some(Modal::Context { entries, at, x, y, scroll: 0.0 });
         cx.notify();
     }
@@ -4971,7 +4981,9 @@ impl ReaderView {
         let Some(Modal::Context { entries, x, y, scroll, .. }) = &self.modal else { return None };
         let label = |e: &MenuEntry| match e {
             MenuEntry::Command(id) => id.agent().map_or_else(|| self.ui.width(id.label(), ui_size(), false), |(_, name)| self.ui.width(name, ui_size(), false) + icon_w(true)) + self.key_hint(*id).map_or(0.0, |k| self.ui.width(&k, ui_scale(12.0), false) + ui_scale(32.0)),
-            MenuEntry::Separator => 0.0,
+            // With room for its chevron.
+            MenuEntry::Submenu(menu) => self.ui.width(menu.label(), ui_size(), false) + ui_scale(32.0),
+            MenuEntry::Back(_) | MenuEntry::Separator => self.ui.width(e.label().unwrap_or_default(), ui_size(), false),
         };
         let (from, to) = self.span();
         let w = (entries.iter().map(label).fold(0.0, f32::max) + ui_scale(32.0)).min((to - from).max(0.0));
@@ -4988,6 +5000,14 @@ impl ReaderView {
             })
             .collect();
         Some((Bounds { origin: gpui::point(px(left), px(top)), size: gpui::size(px(w), px(h)) }, rows))
+    }
+
+    /// Puts the submenu `entry` opens, or the menu it goes back to, in the open menu's place; false when it does neither.
+    fn step_context(&mut self, entry: MenuEntry) -> bool {
+        let Some((next, row)) = self.session.context_step(entry) else { return false };
+        if let Some(Modal::Context { entries, at, scroll, .. }) = &mut self.modal { (*entries, *at, *scroll) = (next, row, 0.0); }
+        self.reveal_context();
+        true
     }
 
     fn clamp_context(&mut self) {
@@ -5022,7 +5042,7 @@ impl ReaderView {
 
     /// The top of the context menu's row labelled `label`, for tests.
     pub fn context_row_y(&self, label: &str) -> Option<f32> {
-        self.context_layout()?.1.into_iter().find(|(_, _, e)| matches!(e, MenuEntry::Command(id) if id.label() == label)).map(|r| r.0)
+        self.context_layout()?.1.into_iter().find(|(_, _, e)| e.label() == Some(label)).map(|r| r.0)
     }
 
     /// The mouse pointer's shape: a resize arrow over or while dragging a divider, a hand over a link or a button, an
@@ -5148,7 +5168,7 @@ impl ReaderView {
         // The pointer over a context-menu entry highlights it, as Up and Down do (a separator keeps the highlight).
         if let Some(i) = self.context_entry_at(ev.position)
             && let Some(Modal::Context { entries, at, .. }) = &mut self.modal
-            && matches!(entries[i], MenuEntry::Command(_))
+            && entries[i] != MenuEntry::Separator
             && *at != i
         {
             *at = i;
@@ -6239,6 +6259,9 @@ impl ReaderView {
     /// Characters that fit across `width` pixels of text.
     /// A popup's cell, and how many fit in `width`.
     fn pop_w(&self) -> f32 { self.char_w * pop_scale() }
+    /// The top of a popup `h` high that no button opened: near the window's top, as Search Everywhere; a taller one
+    /// goes as far up as it needs.
+    fn pop_top(&self, h: f32) -> f32 { (self.height * 0.12).min(72.0).min((self.height - h) / 2.0).max(0.0) }
     fn pop_columns(&self, width: f32) -> usize { ((width / self.pop_w()).floor() as usize).max(1) }
     fn columns(&self, width: f32) -> usize {
         ((width / self.char_w).floor() as usize).max(1)
@@ -6452,7 +6475,7 @@ impl ReaderView {
             let visible = (((h - body_top - footer_h).max(0.0) / pop_h()).floor() as usize).min(lines.len());
             let first = self.modal_scroll.get().min(lines.len().saturating_sub(visible));
             self.modal_scroll.set(first);
-            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px((self.height - h) / 2.0)), size: gpui::size(px(mw), px(h)) };
+            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px(self.pop_top(h))), size: gpui::size(px(mw), px(h)) };
             return Some(ModalLayout { bounds, lines, first, visible, at, footer: Vec::new(), heading, query: None, body_top, row_h: pop_h(), shortcuts: Vec::new(), marks: Vec::new() });
         }
         if let Some(Modal::Branches { query, .. } | Modal::ScratchFiles { query, .. }) = &self.modal {
@@ -6485,7 +6508,14 @@ impl ReaderView {
             let end = lines.iter().rposition(|(i, _, _)| *i == at).map_or(0, |i| i + 1);
             let first = self.modal_first(at, start..end, lines.len(), visible);
             let h = (body_top + (visible + footer.len()) as f32 * pop_h() + 20.0).min(cap);
-            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px((self.height - h) / 2.0)), size: gpui::size(px(mw), px(h)) };
+            // The branch list drops from its button; choosing a branch to compare with has none.
+            let choosing = self.session.state().branches().is_some_and(|b| b.worktrees_only || b.revisions_only);
+            let button = if scratch || choosing { None } else { self.toolbar_branch() };
+            let (x, y) = match button {
+                Some((left, ..)) => (left.min(self.width - mw - 8.0).max(0.0), (self.bar_h() - ui_scale(4.0)).min(self.height - h - 8.0).max(0.0)),
+                None => ((self.width - mw) / 2.0, self.pop_top(h)),
+            };
+            let bounds = Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(mw), px(h)) };
             // Each branch row's detail, right-aligned and dim on its line as a menu's shortcut is.
             let shortcuts = branch_rows.iter().enumerate().filter_map(|(i, r)| { let detail = code_core::branches::fit_row(r, cols.saturating_sub(1)).1; (!detail.is_empty()).then_some((i + FINDER_HEADER_ROWS, detail)) }).collect();
             return Some(ModalLayout { bounds, lines, first, visible, at, footer, heading: Some(heading), query: Some(query.clone()), body_top, row_h: pop_h(), shortcuts, marks: Vec::new() });
@@ -6521,7 +6551,7 @@ impl ReaderView {
             let end = lines.iter().rposition(|(i, _, _)| *i == at).map_or(0, |i| i + 1);
             let first = self.modal_first(at, start..end, lines.len(), visible);
             let h = (body_top + (visible + footer.len()) as f32 * pop_h() + 20.0).min(cap);
-            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px((self.height - h) / 2.0)), size: gpui::size(px(mw), px(h)) };
+            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px(self.pop_top(h))), size: gpui::size(px(mw), px(h)) };
             let shortcuts = choices.iter().enumerate().filter_map(|(i, c)| { let detail = fit(c).1; (!detail.is_empty()).then_some((i + FINDER_HEADER_ROWS, detail)) }).collect();
             return Some(ModalLayout { bounds, lines, first, visible, at, footer, heading: Some(heading), query: Some(path.clone()), body_top, row_h: pop_h(), shortcuts, marks: Vec::new() });
         }
@@ -6535,7 +6565,7 @@ impl ReaderView {
             let end = lines.iter().rposition(|(i, _, _)| *i == at).map_or(0, |i| i + 1);
             let first = self.modal_first(at, start..end, lines.len(), visible);
             let h = (body_top + (visible + footer.len()) as f32 * pop_h() + 20.0).min(cap);
-            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px((self.height - h) / 2.0)), size: gpui::size(px(mw), px(h)) };
+            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px(self.pop_top(h))), size: gpui::size(px(mw), px(h)) };
             let shortcuts = self.modal_shortcuts();
             return Some(ModalLayout { bounds, lines, first, visible, at, footer, heading: Some("Open Recent Project".into()), query: Some(query.clone()), body_top, row_h: pop_h(), shortcuts, marks: Vec::new() });
         }
@@ -6545,7 +6575,7 @@ impl ReaderView {
             let start = lines.iter().position(|(i, _, _)| *i == at).unwrap_or(0);
             let end = lines.iter().rposition(|(i, _, _)| *i == at).map_or(0, |i| i + 1);
             let first = self.modal_first(at, start..end, lines.len(), visible);
-            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px((self.height - h) / 2.0)), size: gpui::size(px(mw), px(h)) };
+            let bounds = Bounds { origin: gpui::point(px((self.width - mw) / 2.0), px(self.pop_top(h))), size: gpui::size(px(mw), px(h)) };
             return Some(ModalLayout { bounds, lines, first, visible, at, footer: Vec::new(), heading: None, query: None, body_top: 4.0, row_h: pop_h(), shortcuts: Vec::new(), marks: Vec::new() });
         }
         let heading = if matches!(self.modal, Some(Modal::LanguageServer { .. })) {
@@ -6630,7 +6660,7 @@ impl ReaderView {
                 .iter()
                 .map(|e| match e {
                     MenuEntry::Command(id) => (id.label().to_string(), self.session.disabled(*id)),
-                    MenuEntry::Separator => ("—".to_string(), None),
+                    e => (e.label().unwrap_or("—").to_string(), None),
                 })
                 .collect(),
             Some(Modal::Themes { ids, .. }) => [
@@ -7330,7 +7360,7 @@ impl Render for ReaderView {
         // The agents' logos, for the buttons of their empty panel and for the menu of its +.
         let starts = self.terminal_layout(code_core::terminal::Panel::Agents).map_or_else(Vec::new, |l| l.start.into_iter().map(|(_, id)| id).collect());
         let menu: &[MenuEntry] = match &self.modal { Some(Modal::Context { entries, .. }) => entries, _ => &[] };
-        let agents = menu.iter().filter_map(|e| match e { MenuEntry::Command(id) => Some(*id), MenuEntry::Separator => None }).chain(starts).filter_map(|id| id.agent()).map(|(icon, _)| icons::adapt(icon));
+        let agents = menu.iter().filter_map(|e| match e { MenuEntry::Command(id) => Some(*id), _ => None }).chain(starts).filter_map(|id| id.agent()).map(|(icon, _)| icons::adapt(icon));
         let shown = tree.iter().map(|l| l.icon).chain(bars.iter().flatten().map(|t| icons::file(&t.title))).chain(list.iter().filter_map(|r| r.node.map(|n| n.0))).chain(scratch_icons.iter().flatten().copied()).chain(agents);
         for logo in shown.filter_map(|i| i.logo) {
             if !self.logos.contains_key(logo.name)
@@ -7413,9 +7443,9 @@ impl Render for ReaderView {
                 .map(|(i, (top, h, e))| match e {
                     MenuEntry::Command(id) => {
                         let (icon, label) = id.agent().map_or((None, id.label()), |(icon, name)| (Some(icons::adapt(icon)), name));
-                        (top, h, Some((icon, label, self.key_hint(id), self.session.disabled(id).is_none(), i == at)))
+                        (top, h, Some((icon, label, self.key_hint(id), self.session.disabled(id).is_none(), i == at, false)))
                     }
-                    MenuEntry::Separator => (top, h, None),
+                    e => (top, h, e.label().map(|l| (None, l.trim_end_matches(" ›"), None, true, i == at, matches!(e, MenuEntry::Submenu(_))))),
                 })
                 .collect();
             (b, rows)
@@ -8033,12 +8063,13 @@ impl Render for ReaderView {
                                     let y = y0 + top;
                                     match row {
                                         None => lenz_gpui::fill(window, mx + 8.0, y + h / 2.0, (mw - 16.0).max(0.0), 1.0, border),
-                                        Some((icon, label, key, enabled, highlighted)) => {
+                                        Some((icon, label, key, enabled, highlighted, opens)) => {
                                             if *highlighted { lenz_gpui::popup::row(window, mx, y, mw, *h, palette.menu_selected(bg)); }
                                             if let Some(icon) = icon { paint_icon(window, cx, icon_font.as_ref(), &logos, clip, &palette, *icon, mx + ui_scale(16.0), y, *h); }
                                             let ink = palette.ink(if *highlighted { palette.menu_selected(bg) } else { bg });
                                             ui.text(window, cx, mx + ui_scale(16.0) + self::icon_w(icon.is_some()), y, *h, label, ui_size(), false, if *enabled { ink.strong } else { ink.disabled });
                                             if let Some(key) = key { ui.text(window, cx, mx + mw - ui_scale(16.0) - ui.width(key, ui_scale(12.0), false), y, *h, key, ui_scale(12.0), false, ink.secondary); }
+                                            if *opens { ui.icon(window, cx, mx + mw - ui_scale(26.0), y, *h, lenz_gpui::icons::CHEVRON_RIGHT, ui_scale(14.0), ink.secondary); }
                                         }
                                     }
                                 }

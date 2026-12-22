@@ -64,7 +64,7 @@ impl ReaderView {
         let header_h = pad + lh + if compact { 0.0 } else { 16.0 };
         let body_top = header_h + field_h + check_h;
         let h = (body_top + lines.len() as f32 * lh + pad + footer_h + pad).min((self.height - 16.0).max(0.0));
-        let (x, y) = ((self.width - w) / 2.0, (self.height - h) / 2.0);
+        let (x, y) = ((self.width - w) / 2.0, self.pop_top(h));
         let bounds = rect(x, y, w, h);
         let fit = |rx: f32, ry: f32, rw: f32, rh: f32| {
             let left = rx.clamp(x, x + w); let top = ry.clamp(y, y + h);
