@@ -994,7 +994,7 @@ mod unix {
         }
     }
 
-    /// macOS has neither pidfds nor /proc. Built by CI on macOS, never run there yet: see docs/code/terminal.md.
+    /// macOS has neither pidfds nor /proc. What is unchecked there: see docs/code/terminal.md.
     #[cfg(target_os = "macos")]
     #[allow(unsafe_code)] // libproc and select(2), which rustix does not wrap; see the SAFETY comments
     mod os {
@@ -1106,34 +1106,73 @@ mod unix {
                 .collect()
         }
 
-        /// poll(2) on macOS does not support devices, and the PTY master is one; select(2) does.
+        unsafe extern "C" {
+            /// select(2) without FD_SETSIZE's limit, as C has it under `_DARWIN_UNLIMITED_SELECT`: each set is an array
+            /// of 32-bit words, as many as `nfds` bits need.
+            #[link_name = "select$DARWIN_EXTSN"]
+            fn select(nfds: libc::c_int, read: *mut u32, write: *mut u32, error: *mut u32, timeout: *mut libc::timeval) -> libc::c_int;
+        }
+
+        /// poll(2) on macOS does not support devices, and the PTY master is one; select(2) does. A descriptor may
+        /// be past FD_SETSIZE (1024) in a process with many files open.
         pub(super) fn wait(wake: &UnixStream, pty: Option<(&FileDescriptor, bool)>, exit: Option<&Exit>, timeout: Option<Duration>) -> io::Result<Ready> {
             let fds = [Some(wake.as_raw_fd()), pty.map(|(fd, _)| fd.as_raw_fd()), exit.map(|exit| exit.fd.as_raw_fd())];
-            if fds.iter().flatten().any(|&fd| fd < 0 || fd as usize >= libc::FD_SETSIZE) {
-                return Err(io::Error::other("A terminal descriptor is beyond select's limit"));
-            }
+            let place = |fd: i32| (fd as usize / 32, 1u32 << (fd as usize % 32));
             let mut timeval = timeout.map(|d| libc::timeval { tv_sec: d.as_secs() as _, tv_usec: d.subsec_micros() as _ });
             let timeval = timeval.as_mut().map_or(std::ptr::null_mut(), |t| t as *mut libc::timeval);
             let nfds = fds.iter().flatten().max().map_or(0, |fd| fd + 1);
-            // SAFETY: zeroed fd_sets are valid empty sets, and every descriptor is open and below FD_SETSIZE.
-            unsafe {
-                let mut read: libc::fd_set = std::mem::zeroed();
-                let mut write: libc::fd_set = std::mem::zeroed();
-                libc::FD_ZERO(&mut read);
-                libc::FD_ZERO(&mut write);
-                for &fd in fds.iter().flatten() {
-                    libc::FD_SET(fd, &mut read);
-                }
-                if let Some((fd, true)) = pty {
-                    libc::FD_SET(fd.as_raw_fd(), &mut write);
-                }
-                if libc::select(nfds, &mut read, &mut write, std::ptr::null_mut(), timeval) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let set = |fd: Option<i32>, set: &libc::fd_set| fd.is_some_and(|fd| libc::FD_ISSET(fd, set));
-                Ok(Ready { wake: set(fds[0], &read), pty_read: set(fds[1], &read), pty_write: set(fds[1], &write), child: set(fds[2], &read) })
+            let mut read = vec![0u32; (nfds as usize).div_ceil(32)];
+            let mut write = read.clone();
+            for &fd in fds.iter().flatten() {
+                let (word, bit) = place(fd);
+                read[word] |= bit;
             }
+            if let Some((fd, true)) = pty {
+                let (word, bit) = place(fd.as_raw_fd());
+                write[word] |= bit;
+            }
+            // SAFETY: both sets are writable and hold at least `nfds` bits, `timeval` is null or valid, and every
+            // descriptor is open for the whole call.
+            if unsafe { select(nfds, read.as_mut_ptr(), write.as_mut_ptr(), std::ptr::null_mut(), timeval) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let set = |fd: Option<i32>, set: &[u32]| fd.is_some_and(|fd| { let (word, bit) = place(fd); set[word] & bit != 0 });
+            Ok(Ready { wake: set(fds[0], &read), pty_read: set(fds[1], &read), pty_write: set(fds[1], &write), child: set(fds[2], &read) })
         }
+    }
+}
+
+/// On macOS too, whose own way of waiting only this test runs.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod many_files_tests {
+    use super::*;
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    use std::time::{Duration, Instant};
+
+    /// select(2)'s usual sets end at 1024 descriptors, and Lenz can have more open.
+    #[test]
+    fn a_terminal_works_with_more_than_1024_files_open() {
+        let limit = getrlimit(Resource::Nofile);
+        if limit.current.is_some_and(|now| now < 2048) {
+            setrlimit(Resource::Nofile, Rlimit { current: Some(2048), maximum: limit.maximum }).unwrap();
+        }
+        let files: Vec<_> = (0..1100).map(|_| std::fs::File::open("/dev/null").unwrap()).collect();
+        let directory = tempfile::tempdir().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let process = Process::spawn(Id(1), 1, directory.path().into(), "/bin/sh".into(), tx, (0xffffff, 0).into()).unwrap();
+        process.send(Command::Text("echo $((40+2))-files; exit 7\n".into())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = String::new();
+        let ended = loop {
+            let update = process.take();
+            if let Some(frame) = &update.frame { seen = frame.cells.iter().map(|c| c.text.as_str()).collect(); }
+            if !update.running { break update; }
+            assert!(Instant::now() < deadline, "the shell did not end: {} {:?}", update.status, update.error);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        drop(files);
+        assert_eq!(ended.error, None);
+        assert!(seen.contains("42-files"), "{seen}");
     }
 }
 
