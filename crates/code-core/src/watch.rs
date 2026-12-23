@@ -83,6 +83,37 @@ fn gone_paths(event: &notify::Event) -> &[PathBuf] {
     }
 }
 
+/// macOS keeps every watched folder open, thousands in a large project, and one watch there reports the whole tree below
+/// it anyway. So only the outermost folders are watched, and events from folders nobody asked for are dropped.
+const COVER: bool = cfg!(target_os = "macos");
+
+/// The folders of `wanted` that are in no other: a path sorts right before those below it.
+fn outermost(wanted: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    let mut outer: Vec<&PathBuf> = Vec::new();
+    for path in wanted {
+        if !outer.last().is_some_and(|o| path.starts_with(o)) { outer.push(path); }
+    }
+    outer.into_iter().cloned().collect()
+}
+
+/// `wanted` as events name them: the platform may report a folder's real path rather than the one asked for.
+fn reported(wanted: &BTreeSet<PathBuf>, outer: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    let mut all = wanted.clone();
+    for from in outer {
+        let Ok(real) = from.canonicalize() else { continue };
+        if real != *from { all.extend(wanted.iter().filter_map(|w| Some(real.join(w.strip_prefix(from).ok()?)))); }
+    }
+    all
+}
+
+/// Whether `event` concerns a folder in `wanted`: the folder, an entry of it or, when events were lost, a folder above it.
+fn concerns(event: &notify::Event, wanted: &BTreeSet<PathBuf>) -> bool {
+    event.paths.is_empty() || event.paths.iter().any(|p| {
+        wanted.contains(p) || p.parent().is_some_and(|d| wanted.contains(d))
+            || event.need_rescan() && wanted.range(p.clone()..).next().is_some_and(|w| w.starts_with(p))
+    })
+}
+
 /// Watches a set of folders (each non-recursively); changes arrive coalesced through `send`. Registration runs on
 /// the watcher's own thread, so a large set never blocks the caller.
 pub struct Watcher {
@@ -95,12 +126,17 @@ pub struct Watcher {
 impl Watcher {
     /// `send` gets each coalesced change and returns `false` once nobody listens. Without a platform watcher, the
     /// reader still rechecks on focus and Reload.
-    pub fn new(send: impl Fn(Change) -> bool + Send + 'static) -> Self {
+    pub fn new(send: impl Fn(Change) -> bool + Send + 'static) -> Self { Self::start(send, COVER) }
+
+    fn start(send: impl Fn(Change) -> bool + Send + 'static, cover: bool) -> Self {
         let (tx, rx) = mpsc::channel();
+        let inside = Arc::new(Mutex::new(BTreeSet::new()));
+        let asked = inside.clone();
         let missed = tx.clone();
         let gone = Gone::default();
         let removed = gone.clone();
         let Ok(mut inner) = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            if cover && let Ok(event) = &e && asked.lock().is_ok_and(|asked| !concerns(event, &asked)) { return; }
             // noted before the change is delivered, so the rescan it starts registers the folder again
             if let Ok(event) = &e && !gone_paths(event).is_empty() && let Ok(mut gone) = removed.lock() {
                 gone.extend(gone_paths(event).iter().cloned());
@@ -115,6 +151,7 @@ impl Watcher {
         let (requests, wanted) = mpsc::channel::<Request>();
         let registered = std::thread::Builder::new().name("reader-watch-set".into()).spawn(move || {
             let mut watched = BTreeSet::new();
+            let mut covered = BTreeSet::new();
             while let Ok((mut want, mut lost, mut done)) = wanted.recv() {
                 let mut waiting = Vec::new();
                 while let Ok((newer, newer_lost, newer_done)) = wanted.try_recv() {
@@ -126,17 +163,25 @@ impl Watcher {
                 // path is watched anew
                 for p in lost {
                     if watched.remove(&p) { let _ = inner.unwatch(&p); }
+                    covered.remove(&p);
+                }
+                let mut added = Vec::new();
+                let mode = if cover { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+                if cover {
+                    let outer = outermost(&want);
+                    if let Ok(mut inside) = inside.lock() { *inside = reported(&want, &outer); }
+                    added.extend(want.difference(&covered).cloned());
+                    covered = std::mem::replace(&mut want, outer);
                 }
                 for p in watched.difference(&want) {
                     let _ = inner.unwatch(p);
                 }
                 let mut now = BTreeSet::new();
-                let mut added = Vec::new();
                 for p in want {
                     if watched.contains(&p) {
                         now.insert(p);
-                    } else if inner.watch(&p, RecursiveMode::NonRecursive).is_ok() {
-                        added.push(p.clone());
+                    } else if inner.watch(&p, mode).is_ok() {
+                        if !cover { added.push(p.clone()); }
                         now.insert(p);
                     }
                 }
@@ -217,6 +262,73 @@ fn coalesce(rx: &mpsc::Receiver<notify::Result<notify::Event>>, send: &impl Fn(C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_outermost_folders_are_watched() {
+        let set = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
+        assert_eq!(outermost(&set(&["/p", "/p/a", "/p/a/b", "/p-other", "/p.x/y", "/q/r"])), set(&["/p", "/p-other", "/p.x/y", "/q/r"]));
+        assert_eq!(outermost(&set(&[])), set(&[]));
+    }
+
+    /// The way of macOS, which works on every platform: one watch for the project, and nothing from its build output.
+    #[test]
+    fn one_watch_covers_a_project_without_its_unwatched_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let (src, deep, target) = (root.join("src"), root.join("src/deep"), root.join("target/debug"));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut w = Watcher::start(move |c| tx.send(c).is_ok(), true);
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        w.set([root.clone(), src.clone(), deep.clone()].into());
+        assert_eq!(next().registered, [root.clone(), src.clone(), deep.clone()].into());
+
+        std::fs::write(target.join("out.o"), "built").unwrap();
+        std::fs::write(deep.join("a.rs"), "one").unwrap();
+        let change = next();
+        assert!(change.paths.contains(&deep.join("a.rs")));
+        assert!(!change.paths.iter().any(|p| p.starts_with(&target)), "{change:?}");
+
+        // A new folder is reported, then watched once it is asked for.
+        let new = src.join("new");
+        std::fs::create_dir(&new).unwrap();
+        assert!(next().touches(&new));
+        w.set([root.clone(), src.clone(), deep.clone(), new.clone()].into());
+        assert_eq!(next().registered, [new.clone()].into());
+        std::fs::write(new.join("b.rs"), "two").unwrap();
+        assert!(next().paths.contains(&new.join("b.rs")));
+
+        // A folder no longer asked for is quiet.
+        w.set([root.clone(), src.clone()].into());
+        std::fs::write(deep.join("a.rs"), "three").unwrap();
+        std::fs::write(src.join("c.rs"), "four").unwrap();
+        let change = next();
+        assert!(change.paths.contains(&src.join("c.rs")) && !change.paths.contains(&deep.join("a.rs")), "{change:?}");
+    }
+
+    #[test]
+    fn lost_events_above_a_watched_folder_are_not_dropped() {
+        let wanted: BTreeSet<PathBuf> = ["/p/src/deep".into()].into();
+        let lost = |path: &str| notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan).add_path(path.into());
+        assert!(concerns(&lost("/p/src"), &wanted) && concerns(&lost("/"), &wanted));
+        assert!(!concerns(&lost("/p/target"), &wanted) && !concerns(&lost("/p/src/other"), &wanted));
+        assert!(!concerns(&notify::Event::new(EventKind::Any).add_path("/p/src".into()), &wanted));
+    }
+
+    /// A path through a link: events may name the folder it stands for.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_opened_through_a_link_reports_its_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir_all(real.join("src")).unwrap();
+        let link = real.with_file_name("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let wanted: BTreeSet<PathBuf> = [link.clone(), link.join("src")].into();
+        let all = reported(&wanted, &outermost(&wanted));
+        assert_eq!(all, [link.clone(), link.join("src"), real.clone(), real.join("src")].into());
+    }
 
     #[test]
     fn registration_does_not_hide_real_changes_in_the_same_burst() {
