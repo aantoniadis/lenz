@@ -3,6 +3,8 @@
 (needs Pillow, and rsvg-convert for the badges, which are drawn here).
 For each app: a 512x512 PNG for Linux's desktop entries and an .icns for its macOS bundle. lenz-dock.png is Lenz Diff's
 256x256 Dock icon outside a bundle (crates/app/src/dock_icon.rs). About shows the logo without a badge.
+The macOS icons fill Apple's shape exactly, an opaque 824x824 rounded square in the middle of 1024x1024, with the badge
+inside it: macOS 26 shrinks any other shape onto a light plate, which looks like a white border.
 """
 import io
 from pathlib import Path
@@ -33,12 +35,49 @@ BADGE = '''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><d
 <rect x="566" y="566" width="410" height="410" rx="106.6" fill="url(#tile)" stroke="#5A6677" stroke-width="7"/>
 <g transform="translate(623.4 623.4) scale(2.952)">GLYPH</g></svg>'''
 
+
+def render(svg):
+    data = subprocess.run(['rsvg-convert'], input=svg.encode(), capture_output=True, check=True).stdout
+    return Image.open(io.BytesIO(data)).convert('RGBA')
+
+
+def apple_shape():
+    """Apple's rounded square as a mask: corners of radius 185.4 whose curvature grows gradually from the straight side."""
+    a, b, c, d, e, f, g = (185.4 * k for k in (1.528665, 1.08849296, 0.86840694, 0.63149379, 0.37282383, 0.16905956, 0.07491139))
+    corner = f'M412 0 H{824 - a} C{824 - b} 0 {824 - c} 0 {824 - d} {g} C{824 - e} {f} {824 - f} {e} {824 - g} {d} C824 {c} 824 {b} 824 {a} V412 H412 Z'
+    turns = ''.join(f'<path d="{corner}" transform="rotate({turn} 412 412)"/>' for turn in (0, 90, 180, 270))
+    return render(f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><g transform="translate(100 100)">{turns}</g></svg>').getchannel('A')
+
+
+def macos_tile(logo):
+    """The logo's tile scaled to just cover Apple's shape, over its own colours, so that no pixel inside is see-through."""
+    left, top, right, bottom = logo.getchannel('A').point(lambda alpha: 255 * (alpha > 128)).getbbox()
+    column = logo.crop((left + 30, top + 8, left + 31, bottom - 8)).convert('RGB')
+    tile = column.resize((1024, 824), Image.Resampling.BILINEAR)
+    base = Image.new('RGBA', (1024, 1024))
+    base.paste(tile, (0, 100))
+    scale = 838 / (bottom - top)
+    art = logo.resize((round(1024 * scale),) * 2, Image.Resampling.LANCZOS)
+    layer = Image.new('RGBA', (1024, 1024))
+    layer.paste(art, (round(512 - (left + right) / 2 * scale), round(512 - (top + bottom) / 2 * scale)))
+    base.alpha_composite(layer)
+    return base
+
+
 logo = Image.open(ASSETS / 'lenz-icon.png').convert('RGBA')
+tile, shape = macos_tile(logo), apple_shape()
+SIZES = (16, 32, 64, 128, 256, 512)
 for app, glyph in GLYPHS.items():
-    badge = subprocess.run(['rsvg-convert'], input=BADGE.replace('GLYPH', glyph).encode(), capture_output=True, check=True).stdout
-    icon = Image.alpha_composite(logo, Image.open(io.BytesIO(badge)).convert('RGBA'))
-    sizes = {size: icon.resize((size, size), Image.Resampling.LANCZOS) for size in (16, 32, 64, 128, 256, 512)}
-    sizes[512].save(ASSETS / f'{app}.png', optimize=True)
+    badge = render(BADGE.replace('GLYPH', glyph))
+    Image.alpha_composite(logo, badge).resize((512, 512), Image.Resampling.LANCZOS).save(ASSETS / f'{app}.png', optimize=True)
+    # The badge, 410 wide up to 976 on Linux, is 340 wide up to 888 here: 36 inside the shape's edge.
+    scale = 340 / 410
+    small = badge.resize((round(1024 * scale),) * 2, Image.Resampling.LANCZOS)
+    layer = Image.new('RGBA', (1024, 1024))
+    layer.paste(small, (round(888 - 976 * scale),) * 2)
+    icon = Image.alpha_composite(tile, layer)
+    icon.putalpha(shape)
+    sizes = {size: icon.resize((size, size), Image.Resampling.LANCZOS) for size in SIZES}
     icon.save(ASSETS / f'{app}.icns', append_images=list(sizes.values()))
     if app == 'lenz-diff':
         sizes[256].save(ASSETS / 'lenz-dock.png', optimize=True)
