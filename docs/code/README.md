@@ -189,6 +189,15 @@ commands (Run Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show 
 Next/Previous Test Failure) are in the command menu and Find Action, with Ctrl+Shift+F10, Shift+F10 and Ctrl+F2 in
 the IntelliJ preset. Runners, results and limits are described in [Running tests](testing.md).
 
+### Running and debugging
+
+**Run → Run…** and **Debug…** start a Run Configuration (a Rails app's server and console are found by themselves;
+more are edited in Edit Run Configurations…, imported from RubyMine, or written in the project's `.lenz/run.toml`) in
+the Run terminal tab. Debug runs it under Ruby's `debug` gem: a breakpoint column at the left of a Ruby file's gutter
+(Ctrl+F8 on the caret's line), the stopped line opened, and the frames, variables, watches and console in the results
+panel, with Resume (F9), Step Over (F6), Step Into (F7), Step Out (Shift+F7) and Evaluate Expression (Alt+F8). Both
+editors offer all of it; see [Running and debugging Ruby](debugging.md).
+
 ### Vim editing and relative line numbers
 
 **Save When Leaving a File** (Edit → Editing Preferences, or Find Action; off by default, remembered) saves an edited

@@ -3,6 +3,9 @@ use super::*;
 use lenz_content::field_edit::Cursor;
 use std::hash::{Hash, Hasher};
 
+/// The field index of a Run/Debug Configurations list's filter, apart from the dialog's own fields.
+const PICKER_FIELD: usize = 1000;
+
 impl ReaderView {
     pub(super) fn popup_field_key(&self) -> Option<u64> {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -13,6 +16,17 @@ impl ReaderView {
         let m = self.modal.as_ref()?;
         let (text, caret, selected, field) = match m {
             Modal::OpenPath { input, .. } => return Some((input.text(), input.cursor(), 0)),
+            Modal::Evaluate { cursor, result_focus: false } => {
+                return Some((self.session.state().evaluate_window()?.text.as_str(), *cursor, 0));
+            }
+            Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), cursor, adding: None, .. } => {
+                // Each field its own, so the platform's text input starts afresh when the keys move to another.
+                let d = self.session.state().run_dialog()?;
+                // A field's open list takes what is typed, to narrow it.
+                if let Some(p) = &d.picker { return Some((p.filter.as_str(), Cursor::at(None, false, &p.filter), PICKER_FIELD)); }
+                let index = d.fields().iter().position(|f| f.id == *id).unwrap_or(0);
+                return Some((d.value(*id), *cursor, index));
+            }
             Modal::Navigation { caret, .. } => (
                 self.session.state().navigation()?.query.as_str(),
                 *caret,
@@ -105,6 +119,7 @@ impl ReaderView {
         self.popup_text_command(command, cx)
     }
     pub(super) fn popup_text_command(&mut self, command: lenz_content::field_edit::Command, cx: &mut Context<Self>) -> bool {
+        if matches!(self.modal, Some(Modal::Evaluate { result_focus: false, .. })) { return self.evaluate_text_command(command, cx); }
         let Some((_, cursor, field)) = self.popup_field() else { return false };
         let key = self.popup_field_key().unwrap_or_default();
         let command = command.first_line();
@@ -123,6 +138,18 @@ impl ReaderView {
             } else if let Some(Modal::Navigation { caret: at, .. }) = &mut self.modal {
                 *at = caret;
             }
+        } else if let Some(filter) = self.session.state().run_dialog().and_then(|d| d.picker.as_ref()).map(|p| p.filter.clone()) {
+            let mut text = filter;
+            let mut moved = cursor;
+            outcome = moved.execute(&mut text, command);
+            if outcome.changed { self.dispatch(Command::RunDialog(code_core::session::DialogCommand::PickerFilter(text)), cx); }
+        } else if let Some(Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), cursor: at, .. }) = &mut self.modal {
+            let id = *id;
+            let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();
+            let mut moved = cursor;
+            outcome = moved.execute(&mut text, command);
+            *at = moved;
+            if outcome.changed { self.dispatch(Command::RunDialog(code_core::session::DialogCommand::SetField(id, text)), cx); }
         } else if let Some(Modal::OpenPath { input, error, .. }) = &mut self.modal {
             outcome = input.command(command);
             if outcome.changed {
@@ -274,6 +301,8 @@ impl ReaderView {
 pub(super) enum Target {
     Popup(u64, usize),
     Find(TabId, usize),
+    /// The debug view's evaluate line.
+    Evaluate,
 }
 
 impl ReaderView {
@@ -282,6 +311,7 @@ impl ReaderView {
             return Some((Target::Popup(self.popup_field_key()?, field), text, cursor));
         }
         if self.modal.is_some() || self.crumb_focus.is_some() { return None; }
+        if let Some((text, cursor)) = self.debug_evaluate_field() { return Some((Target::Evaluate, text, cursor)); }
         let state = self.session.state();
         let tab = state.active()?;
         if self.find_focus != Some(state.focused_pane()) { return None; }
@@ -319,6 +349,7 @@ impl ReaderView {
         match self.field_target() {
             Some(Target::Popup(..)) => self.popup_text_command(command, cx),
             Some(Target::Find(..)) => self.field_find_command(command, cx),
+            Some(Target::Evaluate) => self.debug_evaluate_command(command, cx),
             None => false,
         }
     }
@@ -329,7 +360,7 @@ impl ReaderView {
         } else { cursor.snapshot(text, columns) })
     }
     pub(super) fn field_paint_snapshot(&self, field: usize, text: &str, cursor: Cursor, columns: usize) -> lenz_content::field_edit::Snapshot {
-        if self.field_native_target == self.field_target() && self.field_source().is_some_and(|(target, _, _)| match target { Target::Popup(_, active) | Target::Find(_, active) => active == field }) {
+        if self.field_native_target == self.field_target() && self.field_source().is_some_and(|(target, _, _)| match target { Target::Popup(_, active) | Target::Find(_, active) => active == field, Target::Evaluate => field == 0 }) {
             self.field_native.snapshot(text, cursor, columns)
         } else { cursor.snapshot(text, columns) }
     }
@@ -416,8 +447,9 @@ impl ReaderView {
         false
     }
     /// A popup's fields are set in the interface font, the find box over the text in the code's.
-    pub(super) fn field_metrics(&self) -> Metrics<'_> { if self.modal.is_some() { popup_metrics(&self.ui) } else { self.metrics() } }
-    pub(super) fn field_cell(&self) -> f32 { if self.modal.is_some() { self.pop_w() } else { self.char_w } }
+    /// (The Evaluate window's code is code: the code's font, as the debug view's evaluate line.)
+    pub(super) fn field_metrics(&self) -> Metrics<'_> { if self.modal.is_some() && !matches!(self.modal, Some(Modal::Evaluate { .. })) { popup_metrics(&self.ui) } else { self.metrics() } }
+    pub(super) fn field_cell(&self) -> f32 { if self.modal.is_some() && !matches!(self.modal, Some(Modal::Evaluate { .. })) { self.pop_w() } else { self.char_w } }
     /// Pixel bounds use the same padding and horizontal viewport as the field painter.
     pub(super) fn field_bounds(&self) -> Option<Bounds<Pixels>> {
         self.field_source()?;
@@ -431,6 +463,25 @@ impl ReaderView {
         if matches!(self.modal, Some(Modal::Navigation { .. })) {
             return Some(self.navigation_field());
         }
+        // The Run/Debug Configurations dialog's focused field: its text row, as the dialog paints it.
+        if let Some(Modal::RunDialog { .. }) = &self.modal && let Some(pk) = self.run_dialog_layout().and_then(|l| l.picker) {
+            // A field's open list: its filter row.
+            let b = pk.filter?;
+            let k = ui_scale(1.0);
+            return Some(Bounds { origin: gpui::point(b.origin.x + px(28.0 * k), b.origin.y + (b.size.height - px(pop_h())) / 2.0), size: gpui::size(px((f32::from(b.size.width) - 36.0 * k).max(0.0)), px(pop_h())) });
+        }
+        if let Some(Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), .. }) = &self.modal
+            && let Some(l) = self.run_dialog_layout() && let Some(slot) = l.fields.iter().find(|s| s.view.id == *id) {
+            let (k, lh, b) = (ui_scale(1.0), pop_h(), slot.field);
+            let choice = if slot.choice.is_some() { f32::from(b.size.height) } else { 0.0 };
+            return Some(Bounds { origin: gpui::point(b.origin.x + px(10.0 * k), b.origin.y + (b.size.height - px(lh)) / 2.0), size: gpui::size(px((f32::from(b.size.width) - 20.0 * k - choice).max(0.0)), px(lh)) });
+        }
+        // The Evaluate window's code: the caret's line (where the platform puts its input window).
+        if matches!(self.modal, Some(Modal::Evaluate { result_focus: false, .. })) {
+            let l = self.evaluate_layout()?;
+            return Some(l.caret_line_bounds());
+        }
+        if matches!(self.modal, Some(Modal::Evaluate { .. })) { return None; }
         if let Some(l) = self.modal_layout() {
             if l.query.is_some() {
                 return Some(Bounds { origin: gpui::point(l.bounds.origin.x + px(20.0), l.bounds.origin.y + px(pop_h() + 24.0)), size: gpui::size(px((f32::from(l.bounds.size.width) - 44.0).max(0.0)), px(pop_h())) });
@@ -439,6 +490,12 @@ impl ReaderView {
                 return Some(Bounds { origin: gpui::point(l.bounds.origin.x + px(12.0 + 2.0 * self.pop_w()), l.bounds.origin.y + px(l.body_top + (l.row_h - pop_h()) / 2.0)), size: gpui::size(px((f32::from(l.bounds.size.width) - 24.0 - 2.0 * self.pop_w()).max(0.0)), px(pop_h())) });
             }
             return None;
+        }
+        // The debug view's evaluate line, as it paints its text.
+        if matches!(self.field_target(), Some(Target::Evaluate)) {
+            let b = self.debug_pane_drawn.as_ref()?.evaluate?;
+            let k = ui_scale(1.0);
+            return Some(Bounds { origin: gpui::point(b.origin.x + px(30.0 * k), b.origin.y + (b.size.height - px(line_h())) / 2.0), size: gpui::size(px((f32::from(b.size.width) - 38.0 * k).max(0.0)), px(line_h())) });
         }
         let pane = self.session.state().focused_pane();
         let b = self.find_box(self.panes.iter().find(|g| g.pane == pane)?)?;
@@ -455,6 +512,8 @@ impl ReaderView {
             if pane != self.session.state().focused_pane() { self.dispatch(Command::FocusPane(pane), cx); }
             self.find_focus = Some(pane); self.find_replace = replace;
         }
+        // The Evaluate window's code has lines: its own click places, selects a word or all of it.
+        if matches!(self.modal, Some(Modal::Evaluate { .. })) { return false; }
         let Some(bounds) = self.field_bounds().filter(|b| b.contains(&event.position)) else { return false };
         self.cancel_field_native();
         let Some((_, text, cursor)) = self.field_source() else { return false };

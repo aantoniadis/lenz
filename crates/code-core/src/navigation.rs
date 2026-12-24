@@ -7,10 +7,32 @@ use crate::{index::Indexed, project::Entry, session::{Action, Command, CommandId
 pub const LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Scope { #[default] All, Files, Symbols, Actions, Recent }
+pub enum Scope {
+    #[default] All, Files, Symbols, Actions, Recent,
+    /// Run…'s and Debug…'s Run Configurations.
+    Run, Debug,
+    /// The top bar's chooser: which configuration its Run and Debug start.
+    Configurations,
+    /// Evaluate Expression… and Add Watch…: the typed expression, then earlier ones.
+    Evaluate, Watch,
+    /// The caret line's breakpoint: its condition, or its logpoint message (the typed text, then the current one).
+    Condition, Logpoint,
+    /// The caret line's breakpoint hit count.
+    HitCount,
+    /// Attach to Debugger…: programs serving the debug gem on this machine.
+    Attach,
+    /// Select Thread…: the stopped program's threads.
+    Threads,
+}
 impl Scope {
     pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Actions];
-    pub fn label(self) -> &'static str { match self { Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files" } }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files",
+            Self::Run => "Run", Self::Debug => "Debug", Self::Configurations => "Run Configurations", Self::Evaluate => "Evaluate Expression", Self::Watch => "Add Watch",
+            Self::Condition => "Breakpoint Condition", Self::Logpoint => "Logpoint", Self::HitCount => "Hit Count", Self::Attach => "Attach to Debugger", Self::Threads => "Threads",
+        }
+    }
     /// What its empty field asks for.
     pub fn ask(self) -> &'static str {
         match self {
@@ -19,8 +41,17 @@ impl Scope {
             Self::Symbols => "Type a symbol's name",
             Self::Recent => "Filter recent files",
             Self::All => "Type to search files, symbols and actions",
+            Self::Run | Self::Debug | Self::Configurations => "Type a configuration's name",
+            Self::Evaluate | Self::Watch => "Type an expression",
+            Self::Condition => "Type a condition (empty removes it)",
+            Self::Logpoint => "Type a message to log; #{expression} interpolates",
+            Self::HitCount => "Type how many hits stop it (empty: every hit)",
+            Self::Attach => "Choose a program serving the debugger",
+            Self::Threads => "Choose a thread",
         }
     }
+    /// A scope of its own, outside Search Everywhere's tabs: its heading is its label, and Tab does not change it.
+    pub fn standalone(self) -> bool { !Self::ALL.contains(&self) }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { File, Symbol, Action }
@@ -42,7 +73,11 @@ impl Row {
     pub fn action(&self) -> Option<CommandId> { match &self.target { Target::Action(id) => Some(*id), _ => None } }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId) }
+pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Select {name: String}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, field: BreakpointField}, Attach {socket: PathBuf}, Thread {id: i64} }
+/// Which of a breakpoint's texts a chooser sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakpointField { Condition, Log, HitCount }
+
 #[derive(Debug)]
 pub enum Chosen { Command(Command), Action(CommandId) }
 #[derive(Clone, Debug)]
@@ -69,12 +104,15 @@ pub(crate) struct Snapshot {
     pub name_letters: bool,
     /// Search Everywhere: Rank by Open and Recent Files is on.
     pub nearby: bool,
+    /// Run and Debug: the configurations (name, what it runs); Evaluate and Watch: earlier expressions, newest first.
+    pub choices: Vec<(String, String)>,
 }
 pub(crate) fn rank(snapshot: Snapshot, scope: Scope, query: &str, current: impl Fn() -> bool) -> Option<(Vec<Row>, usize)> {
     rank_with_total(snapshot, scope, query, current, None)
 }
 pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, current: impl Fn() -> bool, symbol_total: Option<usize>) -> Option<(Vec<Row>, usize)> {
     if !current() { return None; }
+    if let Some(rows) = choice_rows(&snapshot, scope, query) { let n = rows.len(); return Some((rows, n)); }
     let mut ranked = Vec::new();
     let mut matched = 0;
     let mut seen = std::collections::HashSet::new();
@@ -199,12 +237,98 @@ fn file_row(path: PathBuf, detail: String, at: Option<LineColumn>) -> Row {
 
 pub use lenz_content::double_shift::DoubleShift;
 
+/// The rows of a scope that lists choices instead of searching: Run's and Debug's configurations (their names
+/// matched loosely), and Evaluate's and Watch's typed expression followed by the earlier ones.
+fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row>> {
+    let row = |label: String, detail: String, target: Target| Row { label, detail, kind: Kind::Action, disabled: None, on: None, shortcut: None, target };
+    match scope {
+        Scope::Run | Scope::Debug => {
+            let debug = scope == Scope::Debug;
+            let mut scored: Vec<(i64, usize)> = snapshot.choices.iter().enumerate()
+                .filter_map(|(i, (name, _))| if query.is_empty() { Some((-(i as i64), i)) } else { lenz_content::fuzzy::score(query, name).map(|s| (s, i)) }).collect();
+            scored.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
+            Some(scored.into_iter().map(|(_, i)| {
+                let (name, detail) = &snapshot.choices[i];
+                row(name.clone(), detail.clone(), Target::Run { name: name.clone(), debug })
+            }).collect())
+        }
+        Scope::Configurations => {
+            let mut rows: Vec<Row> = snapshot.choices.iter()
+                .filter(|(name, _)| query.is_empty() || lenz_content::fuzzy::score(query, name).is_some())
+                .map(|(name, detail)| row(name.clone(), detail.clone(), Target::Select { name: name.clone() })).collect();
+            // Then the dialog, as RubyMine's list ends with Edit Configurations.
+            if query.is_empty() || lenz_content::fuzzy::score(query, "Edit Run Configurations").is_some() {
+                rows.push(row("Edit Run Configurations…".into(), "add, change or remove configurations".into(), Target::Action(CommandId::EditRunConfigurations)));
+            }
+            Some(rows)
+        }
+        Scope::Evaluate | Scope::Watch => {
+            let watch = scope == Scope::Watch;
+            let typed = query.trim();
+            let mut rows = Vec::new();
+            if !typed.is_empty() {
+                let verb = if watch { "Watch" } else { "Evaluate" };
+                rows.push(row(typed.to_owned(), format!("{verb} in the selected frame"), Target::Evaluate { expression: typed.to_owned(), watch }));
+            }
+            for (earlier, _) in snapshot.choices.iter().filter(|(e, _)| e != typed && (typed.is_empty() || lenz_content::fuzzy::score(typed, e).is_some())).take(LIMIT) {
+                rows.push(row(earlier.clone(), "Earlier".into(), Target::Evaluate { expression: earlier.clone(), watch }));
+            }
+            Some(rows)
+        }
+        Scope::Threads => {
+            // (name, "id[ · stopped here]")
+            Some(snapshot.choices.iter().filter(|(name, _)| query.is_empty() || lenz_content::fuzzy::score(query, name).is_some()).filter_map(|(name, detail)| {
+                let id = detail.split(' ').next()?.parse().ok()?;
+                Some(row(name.clone(), format!("thread {detail}"), Target::Thread { id }))
+            }).collect())
+        }
+        Scope::Attach => {
+            let mut scored: Vec<(i64, usize)> = snapshot.choices.iter().enumerate()
+                .filter_map(|(i, (what, _))| if query.is_empty() { Some((-(i as i64), i)) } else { lenz_content::fuzzy::score(query, what).map(|s| (s, i)) }).collect();
+            scored.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
+            Some(scored.into_iter().map(|(_, i)| {
+                let (what, socket) = &snapshot.choices[i];
+                row(what.clone(), socket.clone(), Target::Attach { socket: PathBuf::from(socket) })
+            }).collect())
+        }
+        Scope::Condition | Scope::Logpoint | Scope::HitCount => {
+            let field = match scope { Scope::Logpoint => BreakpointField::Log, Scope::HitCount => BreakpointField::HitCount, _ => BreakpointField::Condition };
+            let typed = query.trim();
+            let mut rows = Vec::new();
+            if !typed.is_empty() {
+                let detail = match field {
+                    BreakpointField::Log => "Print this instead of stopping".to_owned(),
+                    BreakpointField::Condition => "Stop only when this is true".to_owned(),
+                    BreakpointField::HitCount => crate::breakpoints::hit_count_meaning(typed).unwrap_or_else(str::to_owned),
+                };
+                let mut r = row(typed.to_owned(), detail, Target::Breakpoint { text: Some(typed.to_owned()), field });
+                if field == BreakpointField::HitCount && crate::breakpoints::hit_count_meaning(typed).is_err() { r.disabled = Some("Not a hit count") }
+                rows.push(r);
+            }
+            // The current text, to keep or take up again; then a row that removes it.
+            if let Some((current, _)) = snapshot.choices.first().filter(|(c, _)| c != typed) {
+                rows.push(row(current.clone(), "Current".into(), Target::Breakpoint { text: Some(current.clone()), field }));
+            }
+            if !snapshot.choices.is_empty() || typed.is_empty() {
+                let label = match field {
+                    BreakpointField::Log => "No logpoint: stop here",
+                    BreakpointField::Condition => "No condition: always stop",
+                    BreakpointField::HitCount => "No hit count: stop on every hit",
+                };
+                rows.push(row(label.into(), String::new(), Target::Breakpoint { text: None, field }));
+            }
+            Some(rows)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Instant;
     fn snapshot() -> Snapshot {
-        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], name_letters: false, nearby: false}
+        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], name_letters: false, nearby: false, choices: Vec::new()}
     }
     #[test]
     fn filename_subsequence_disambiguates_paths_and_preserves_line_column() {
@@ -237,7 +361,7 @@ mod tests {
     }
     #[test]
     fn everywhere_finds_files_by_letters_in_order_in_their_name_when_that_is_on() {
-        let snap = |name_letters| Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false};
+        let snap = |name_letters| Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false, choices: Vec::new()};
         for query in ["i_summary", "invc_smry"] {
             assert!(rank(snap(false), Scope::All, query, || true).unwrap().0.is_empty(), "off by default: {query}");
             let (rows, _) = rank(snap(true), Scope::All, query, || true).unwrap();
@@ -251,7 +375,7 @@ mod tests {
     #[test]
     fn with_rank_by_open_files_on_files_near_them_rank_first_and_an_exact_name_leads() {
         let snap = |recent: &[&str], files: &[&str]| Snapshot {root: Some("/project".into()), files: vec![files.iter().map(|f| Entry::new(f)).collect::<Vec<_>>().into()],
-            symbols: Vec::new(), recent: recent.iter().map(|r| PathBuf::from(format!("/project/{r}"))).collect(), actions: Vec::new(), name_letters: true, nearby: true};
+            symbols: Vec::new(), recent: recent.iter().map(|r| PathBuf::from(format!("/project/{r}"))).collect(), actions: Vec::new(), name_letters: true, nearby: true, choices: Vec::new()};
         let labels = |rows: Vec<Row>| rows.into_iter().map(|r| r.detail).collect::<Vec<_>>();
         let files = ["qa/specs/foo_bar.rb", "dev/app/fizz_bar_helper.rb", "docs/f_alpha.md"];
         // Working nowhere in particular: the closer match first.
@@ -310,7 +434,7 @@ mod tests {
             let name = format!("ReaderSearchPanel{i}");
             Indexed::new(Declaration {kind:DeclKind::Function,name:name.into(),name_range:0..1,range:0..1,first_line:i,last_line:i,depth:0,parent:None,lineage:None},i,0)
         }).collect::<Vec<_>>().into();
-        let make = || Snapshot {root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false};
+        let make = || Snapshot {root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false,choices:Vec::new()};
         // With the most context ranking uses: ten recent files in different folders.
         let near = || Snapshot {nearby:true,recent:(0..10).map(|i| PathBuf::from(format!("/project/src/module{}/ReaderSearchPanel{}.rs", i * 997, i * 997))).collect(),..make()};
         let mut old = Vec::new(); let mut file = Vec::new(); let mut all = Vec::new(); let mut near_files = Vec::new();

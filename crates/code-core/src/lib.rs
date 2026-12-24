@@ -20,6 +20,7 @@ pub mod external;
 pub mod host;
 mod explorer_copy;
 pub mod blame;
+pub mod breakpoints;
 pub mod branches;
 pub mod cache;
 pub mod chrome;
@@ -60,6 +61,9 @@ mod ruby_declarations;
 mod test_scaffold;
 pub mod test_items;
 pub mod test_run;
+pub mod run_config;
+/// The debugger's own types (folds, console lines), for frontends drawing the debug view.
+pub use debug_core as debug;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_profile;
 pub mod test_results;

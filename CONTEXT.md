@@ -173,6 +173,29 @@ _Avoid_: unsafe mode, edit mode
 A **Connection**'s mark (`production = true`) that shows it in the error colour and asks for its name before **Write Mode**.
 _Avoid_: prod flag, danger mode
 
+**Run Configuration**:
+A named way to start a program from Lenz Code: a Rails server or console, a Rake task, a Ruby script or a command,
+found in the project or written in its `.lenz/run.toml`. Run starts it; Debug starts it under the debugger.
+_Avoid_: launch config, target
+
+**Breakpoint**:
+A line of a file where the debugger stops the program; it follows its line as the text is edited. Not yet set while
+its file is not loaded.
+_Avoid_: stop point
+
+**Debug Session**:
+One program run under the debugger, from Debug to its end: where it stopped, its frames, variables, watches and
+console. The last one stays readable until the next Debug.
+
+**Execution Point**:
+The line of the selected frame where a stopped program is, marked ➤ in the gutter.
+_Avoid_: current line (that is the caret's)
+
+**Debug View**:
+The results panel's list of a **Debug Session**: frames, variables, watches and the console, with the debugger's
+controls in its heading.
+_Avoid_: debug tool window, debug panel
+
 ## Relationships
 
 - A **Change Set** holds one or more **Comparisons**
@@ -181,6 +204,7 @@ _Avoid_: prod flag, danger mode
 - Each **Change Block** has exactly one **Connector**
 - A **Console File** belongs to exactly one **Connection**; a **Connection** has one or more **Console Files**
 - The **Results Pane** shows the last run of the active **Console File**
+- A **Debug Session** runs one **Run Configuration** and sends it every **Breakpoint**; a stopped one has an **Execution Point**
 - A **Repository Window** shows one **Change Set** at a time, picked in its **Change Set Picker** (in the **Overview**) or given on the command line
 
 ## Flagged ambiguities

@@ -87,6 +87,8 @@ fn app(dir: &std::path::Path, dark: bool) -> App {
         serde_json::json!({"providers":settings,"trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()]}).to_string(),
     )
     .unwrap();
+    // The tool window stripe moves the screen right: the tests that are about it turn it on.
+    if !dir.join("settings.json").exists() { std::fs::write(dir.join("settings.json"), r#"{"tool_window_bar":false}"#).unwrap(); }
     App::new(
         code_core::session::Config {
             themes: ThemePaths::under(&dir.join("config"), &dir.join("state"), "lenz-code"),
@@ -1538,7 +1540,8 @@ fn test_run_controls_use_the_shared_glyph_and_colour_in_both_appearances() {
         let buffer = draw(&mut a, 60, 12);
         let g = &a.layout.panes[0];
         assert!(g.run_x.is_none() && g.runs.is_empty());
-        assert_eq!(g.text.x - g.gutter_x, number_cells(4) + 3 + MARKER_CELLS);
+        // Only the breakpoints' cell every Ruby file has.
+        assert_eq!(g.text.x - g.gutter_x, number_cells(4) + 3 + MARKER_CELLS + 1);
         assert!(!text(&buffer).contains('▶'));
     }
 }

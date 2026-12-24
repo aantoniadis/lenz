@@ -48,6 +48,30 @@ impl App {
             geometry.help = Rect { x: end, width: help, ..area };
             text(buf, end, area.y, area.right(), " ? ", base);
         }
+        // The run widget at the right, as RubyMine's: the configuration Run and Debug start (a list to choose another),
+        // ▶ Run, Debug, and ■ Stop while something runs; it gives way first in a narrow terminal.
+        let mut end = end;
+        if area.width >= 100 && state.project().is_some() && !state.hidden(CommandId::RunSelectedConfiguration) {
+            let running = self.session.disabled(CommandId::StopLaunch).is_none();
+            let green = color(p.readable_on(p.status[0], p.header_bg));
+            let cells: Vec<(CommandId, String, Style)> = [
+                Some((CommandId::ChooseRunConfiguration, format!(" {} ▾ ", fit(state.run_selected().unwrap_or("Add Configuration…"), 24)), base)),
+                Some((CommandId::RunSelectedConfiguration, " ▶ ".to_owned(), base.fg(green))),
+                Some((CommandId::DebugSelectedConfiguration, " Debug ".to_owned(), base.fg(green))),
+                running.then(|| (CommandId::StopLaunch, " ■ ".to_owned(), base.fg(color(p.error)))),
+            ].into_iter().flatten().collect();
+            let width: u16 = cells.iter().map(|(_, l, _)| l.width() as u16).sum();
+            if end > x + width + 26 {
+                let mut cx = end - width;
+                end = cx.saturating_sub(1);
+                for (id, label, st) in cells {
+                    let st = if self.session.disabled(id).is_some() { base.fg(color(p.dim)) } else { st };
+                    let from = cx;
+                    cx = text(buf, cx, area.y, area.right(), &label, st);
+                    geometry.controls.push((id, Rect { x: from, width: cx - from, ..area }));
+                }
+            }
+        }
         if area.width >= 60 && state.project().is_some() {
             x = text(buf, x + 1, area.y, end, &fit(&self.session.project_title(), 24), base.add_modifier(Modifier::BOLD)) + 1;
         }
@@ -97,7 +121,7 @@ impl App {
         let mut right = if saving { Vec::new() } else { self.status_items(p) };
         let message = self.session.status_message();
         // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
-        let message = if message.is_empty() { self.session.caret_test_tooltip().or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
+        let message = if message.is_empty() { self.session.caret_debug_tooltip().or_else(|| self.session.caret_test_tooltip()).or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
         let (mut menu, mut said) = ("commands", 0);
         for step in 0..=FITS {
             // What is said comes before the language and the panels' switches, and is cut once they have gone.

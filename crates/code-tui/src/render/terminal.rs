@@ -2,6 +2,42 @@ use super::*;
 use code_core::terminal::{self, Command as T, Panel};
 
 impl App {
+    /// The tool window stripe at the screen's left edge (Tool Window Bar, from 100 columns on), as the desktop's: the
+    /// Explorer at the top, the windows that share the bottom at its foot; returns the rest of the `screen`.
+    pub(super) fn draw_stripe(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, screen: Rect, p: &Palette) -> Rect {
+        use code_core::session::ToolWindow as W;
+        let state = self.session.state();
+        if !state.tool_window_bar() || state.plain() || screen.width < 100 || screen.height < 8 { return screen }
+        const WIDTH: u16 = 3;
+        let strip = Rect { width: WIDTH, ..screen };
+        fill(frame.buffer_mut(), strip, style(p.fg, p.header_bg));
+        for y in strip.top()..strip.bottom() { frame.buffer_mut()[(strip.x + WIDTH - 1, y)].set_symbol("│").set_style(style(p.border, p.header_bg)); }
+        let nerd = self.nerd_icons();
+        let glyph = |w: Option<W>| match (w, nerd) {
+            (None, true) => "\u{f07b}", (None, false) => "≡",
+            (Some(W::Terminal), true) => "\u{f120}", (Some(W::Terminal), false) => "$",
+            (Some(W::Run), true) => "\u{f04b}", (Some(W::Run), false) => "▶",
+            (Some(W::Debug), true) => "\u{f188}", (Some(W::Debug), false) => "◉",
+            (Some(W::Agents), true) => "\u{f0e7}", (Some(W::Agents), false) => "✦",
+        };
+        let mut button = |y: u16, item: Option<W>, shown: bool, id: CommandId, geometry: &mut Geometry| {
+            let r = Rect::new(strip.x, y, WIDTH - 1, 1);
+            let hot = self.tool_hover == Some(id);
+            let st = if shown { lenz_terminal_ui::frame::on(p) } else if hot { style(p.fg, p.selected_bg) } else { style(p.fg, p.header_bg) };
+            line(frame.buffer_mut(), r, &format!("{} ", glyph(item)), st);
+            geometry.controls.push((id, r));
+            geometry.stripe.push((id, r));
+        };
+        button(strip.y + 1, None, self.tree_shown && state.shows_explorer(), CommandId::ToggleExplorer, geometry);
+        let tools = state.tool_windows();
+        let mut y = strip.bottom().saturating_sub(1 + 2 * tools.len() as u16);
+        for (tool, shown) in tools {
+            button(y, Some(tool), shown, tool.command(), geometry);
+            y += 2;
+        }
+        Rect { x: screen.x + WIDTH, width: screen.width - WIDTH, ..screen }
+    }
+
     /// The agents' panel at the side it is moved to, with the whole height of the `screen`; returns what is left of it for the rest.
     pub(super) fn draw_agents(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, screen: Rect, p: &Palette) -> Rect {
         let columns = usize::from(screen.width);
@@ -14,7 +50,7 @@ impl App {
         let edge = Rect { x: if left { area.right() } else { area.x - 1 }, width: 1, ..screen };
         for y in edge.top()..edge.bottom() { frame.buffer_mut()[(edge.x, y)].set_symbol("│").set_style(style(p.border, p.bg)); }
         geometry.agent_edge = edge;
-        if let Some(resized) = self.draw_terminal(frame, geometry, Panel::Agents, area, p) { self.session.dispatch(Command::Terminal(resized)); }
+        if let Some(resized) = self.draw_terminal(frame, geometry, Panel::Agents, area, true, p) { self.session.dispatch(Command::Terminal(resized)); }
         Rect { x: if left { edge.right() } else { screen.x }, width: screen.width - width - 1, ..screen }
     }
 
@@ -22,7 +58,7 @@ impl App {
     pub(super) fn draw_terminals(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, body: &mut Rect, p: &Palette) {
         let terminal = self.session.state().terminal();
         let shown = self.session.state().bottom_panels(body.height >= 6);
-        if shown == [false; 2] { return; }
+        if shown == [false; 3] { return; }
         let used = terminal.in_use() && Panel::ALL.into_iter().zip(shown).any(|(panel, shown)| shown && panel == terminal.panel());
         // A third of the room, or the share dragged or remembered (shared with the GUI); the files keep 3 rows.
         let height = if body.height < 6 { if used { body.height } else { 0 } } else {
@@ -34,7 +70,8 @@ impl App {
         for (panel, shown) in Panel::ALL.into_iter().zip(shown) { if shown { geometry.panel_mut(panel).room = *body; } }
         let area = Rect::new(body.x, body.bottom().saturating_sub(height), body.width, height);
         body.height = body.height.saturating_sub(height);
-        let left = if shown == [true, true] { area.width / 2 } else { 0 };
+        // The Terminal or the Run panel beside the agents' when both show.
+        let left = if (shown[Panel::Shells as usize] || shown[Panel::Run as usize]) && shown[Panel::Agents as usize] { area.width / 2 } else { 0 };
         if left > 0 {
             for y in area.y..area.bottom() { frame.buffer_mut()[(area.x + left, y)].set_symbol("│").set_style(style(p.border, p.bg)); }
         }
@@ -42,27 +79,32 @@ impl App {
         for (panel, shown) in Panel::ALL.into_iter().zip(shown) {
             let area = match panel {
                 _ if left == 0 => area,
-                Panel::Shells => Rect { width: left, ..area },
+                Panel::Shells | Panel::Run => Rect { width: left, ..area },
                 Panel::Agents => Rect { x: area.x + left + 1, width: area.width - left - 1, ..area },
             };
-            if shown { resized.extend(self.draw_terminal(frame, geometry, panel, area, p)); }
+            if shown { resized.extend(self.draw_terminal(frame, geometry, panel, area, true, p)); }
         }
         for command in resized { self.session.dispatch(Command::Terminal(command)); }
     }
 
-    /// Draws `panel`, and returns the size its program has to take.
-    fn draw_terminal(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, panel: Panel, area: Rect, p: &Palette) -> Option<T> {
+    /// Draws `panel` (`heading`: with its row of tabs and buttons; inside the Debug window without), and returns the
+    /// size its program has to take.
+    pub(super) fn draw_terminal(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, panel: Panel, area: Rect, heading: bool, p: &Palette) -> Option<T> {
         let (all, terminal) = (self.session.state().terminal(), self.session.state().terminal().view(panel));
         geometry.panel_mut(panel).area = area;
         if area.is_empty() { return None; }
         fill(frame.buffer_mut(), area, style(p.fg, p.bg));
-        fill(frame.buffer_mut(), Rect { height: 1, ..area }, style(p.fg, p.header_bg));
-        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
+        if heading { fill(frame.buffer_mut(), Rect { height: 1, ..area }, style(p.fg, p.header_bg)); }
+        // Run's heading: its programs' tabs, Rerun in the place of a new tab.
+        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent), Panel::Run => (CommandId::ShowRunWindow, CommandId::Relaunch) };
+        let new_label = if panel == Panel::Run { ("↻", "Rerun") } else { ("+", "+ New") };
         let mut x = area.right();
         // A cell of air at the window's edge, where there is room.
         if area.width >= 64 { x -= 1; }
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel,"⇄","Move"));
-        for (id,short,long) in [(CommandId::StopTerminal,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide")].into_iter().chain(dock).chain([(new,"+","+ New"), (CommandId::NextTerminal,">",">"), (CommandId::PreviousTerminal,"<","<")]) {
+        let buttons = if heading { vec![(CommandId::StopTerminal,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide")] } else { Vec::new() };
+        let more = if heading { vec![(new,new_label.0,new_label.1), (CommandId::NextTerminal,">",">"), (CommandId::PreviousTerminal,"<","<")] } else { Vec::new() };
+        for (id,short,long) in buttons.into_iter().chain(dock.filter(|_| heading)).chain(more) {
             let label = if area.width >= 64 { long } else { short };
             let gap = if area.width >= 64 { 2 } else { 1 };
             let width = (label.width() as u16 + gap).min(x.saturating_sub(area.x));
@@ -79,7 +121,7 @@ impl App {
         let width = x.saturating_sub(area.x);
         let start = if terminal.tabs().take(active_index + 1).map(|t|t.title().width() + t.error().map_or(0, UnicodeWidthStr::width) + 4).sum::<usize>() > width as usize { active_index } else { 0 };
         let mut at = area.x;
-        for tab in terminal.tabs().skip(start) {
+        for tab in terminal.tabs().skip(start).filter(|_| heading) {
             if at >= x { break; }
             let label = if let Some(error) = tab.error() { format!(" {}: {error} ",tab.title()) } else { format!(" {}{} ",tab.title(),if tab.running() { "" } else if tab.starting() { "…" } else { " ·" }) };
             let w = (label.width() as u16).min(x - at);
@@ -90,16 +132,17 @@ impl App {
             at += w;
         }
         let finding = terminal.find().is_some();
-        let find_rows = u16::from(finding && area.height > 1);
+        let head = u16::from(heading);
+        let find_rows = u16::from(finding && area.height > head);
         if find_rows > 0 && let Some(query) = terminal.find() {
-            line(frame.buffer_mut(),Rect::new(area.x,area.y+1,area.width,1),"Find: ",style(p.accent,p.header_bg));
+            line(frame.buffer_mut(),Rect::new(area.x,area.y+head,area.width,1),"Find: ",style(p.accent,p.header_bg));
             let label=all.find_label(area.width as usize,"").unwrap_or_default();
             let hint=label.rsplit_once('▏').map_or("",|(_,hint)|hint);
             let hint_w=(lenz_content::wrap::width(hint) as u16).min(area.width.saturating_sub(14));
-            if hint_w>0 {line(frame.buffer_mut(),Rect::new(area.right()-hint_w,area.y+1,hint_w,1),hint,style(p.dim,p.header_bg));}
-            lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:query,cursor:all.find_cursor(),area:Rect::new(area.x+6.min(area.width),area.y+1,area.width.saturating_sub(6+hint_w),1),active:terminal.focused()},style(p.fg,p.header_bg),style(p.fg,p.selected_bg));
+            if hint_w>0 {line(frame.buffer_mut(),Rect::new(area.right()-hint_w,area.y+head,hint_w,1),hint,style(p.dim,p.header_bg));}
+            lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:query,cursor:all.find_cursor(),area:Rect::new(area.x+6.min(area.width),area.y+head,area.width.saturating_sub(6+hint_w),1),active:terminal.focused()},style(p.fg,p.header_bg),style(p.fg,p.selected_bg));
         }
-        let cells = Rect::new(area.x,area.y.saturating_add(1+find_rows),area.width,area.height.saturating_sub(1+find_rows));
+        let cells = Rect::new(area.x,area.y.saturating_add(head+find_rows),area.width,area.height.saturating_sub(head+find_rows));
         let layout = geometry.panel_mut(panel);
         (layout.cells, layout.active) = (cells, active_id);
         if let Some(tab) = terminal.active() {

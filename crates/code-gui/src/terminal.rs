@@ -48,17 +48,19 @@ impl ReaderView {
             let columns = self.agent_drag.map_or(columns, |dragged| terminal::side_columns(dragged, window));
             (side, (columns as f32 * self.char_w).ceil() + EDGE)
         });
-        self.width = full - self.dock.map_or(0.0, |(_, width)| width);
+        // The tool window stripe at the left edge, while the window has room for it.
+        self.stripe = if self.session.state().tool_window_bar() && full >= frame::STRIPE_MIN_WINDOW { frame::stripe_w() } else { 0.0 };
+        self.width = full - self.dock.map_or(0.0, |(_, width)| width) - self.stripe;
     }
 
     /// The panels at the bottom, in the order of [`Panel::ALL`].
-    fn at_the_bottom(&self) -> [bool; 2] { self.session.state().bottom_panels(self.terminal_room().1 >= ROOM * line_h()) }
+    fn at_the_bottom(&self) -> [bool; 3] { self.session.state().bottom_panels(self.terminal_room().1 >= ROOM * line_h()) }
 
     /// The height of the panels at the bottom, the Terminal panel and the agents' unless it stands at a side: a third of the room below the toolbar, or the share dragged or remembered
     /// (shared with the terminal editor), in whole rows; the files keep three rows.
     pub(super) fn terminal_height(&self) -> f32 {
         let shown = self.at_the_bottom();
-        if shown == [false; 2] { return 0.0; }
+        if shown == [false; 3] { return 0.0; }
         let (bottom, available) = self.terminal_room();
         if available >= ROOM * line_h() {
             let share = self.layout.terminal_permille.map_or(1.0 / 3.0, |k| k as f32 / 1000.0);
@@ -106,13 +108,17 @@ impl ReaderView {
             let left = if side == Side::Left { -width } else { self.width };
             return Some(Bounds { origin: point(px(left), px(0.0)), size: size(px(width), px(self.height.max(0.0))) });
         }
+        // The Run tab of a debugged program: in the Debug window's body, on its Output tab.
+        if panel == Panel::Run && self.session.state().run_hosted() { return self.debug_output_area; }
         let (top, height) = self.terminal_top()?;
         let (shown, width) = (self.at_the_bottom(), self.width.max(0.0));
         if !shown[panel as usize] { return None; }
         let half = (width / 2.0).round();
+        // The Terminal or the Run panel beside the agents' when both show.
+        let partner = match panel { Panel::Agents => shown[Panel::Shells as usize] || shown[Panel::Run as usize], _ => shown[Panel::Agents as usize] };
         let (left, width) = match panel {
-            _ if !shown[panel.other() as usize] => (0.0, width),
-            Panel::Shells => (0.0, half),
+            _ if !partner => (0.0, width),
+            Panel::Shells | Panel::Run => (0.0, half),
             Panel::Agents => (half, width - half),
         };
         Some(Bounds { origin: point(px(left), px(top)), size: size(px(width), px(height)) })
@@ -130,6 +136,12 @@ impl ReaderView {
     pub(super) fn terminal_layout(&self, panel: Panel) -> Option<TerminalLayout> {
         let bounds = self.panel_bounds(panel)?;
         let (left, top, height) = (f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.size.height));
+        // Inside the Debug window: no heading of its own (the window's tabs name it), the cells in its body.
+        if panel == Panel::Run && self.session.state().run_hosted() {
+            let pad = ui_scale(12.0).min(f32::from(bounds.size.width) / 2.0);
+            let grid = Bounds { origin: point(px(left + pad), px(top + ui_scale(4.0))), size: size(bounds.size.width - px(2.0 * pad), px((height - ui_scale(4.0)).max(0.0))) };
+            return Some(TerminalLayout { bounds, header: 0.0, grid, find: None, buttons: Vec::new(), tabs: Vec::new(), start: Vec::new(), reasons: Vec::new() });
+        }
         let edge = self.docked().filter(|_| panel == Panel::Agents).map(|(side, _)| side);
         // At a side the heading continues the toolbar.
         let header = if edge.is_some() { self.bar_h() } else { tabs_h() }.min(height);
@@ -142,9 +154,11 @@ impl ReaderView {
         let right = f32::from(bounds.size.width);
         // A narrow heading has signs for its buttons, so that the name in front stays readable.
         let words = self.columns(right) >= WORDS;
-        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
+        // Run's heading: its programs' tabs, Rerun in the place of a new tab.
+        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent), Panel::Run => (CommandId::ShowRunWindow, CommandId::Relaunch) };
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel, "Move", "⇄"));
-        let signs: Vec<_> = [(CommandId::PreviousTerminal, "‹", "‹"), (CommandId::NextTerminal, "›", "›"), (new, "+", "+")].into_iter().chain(dock)
+        let new = if panel == Panel::Run { (new, if words { "Rerun" } else { "↻" }, "↻") } else { (new, "+", "+") };
+        let signs: Vec<_> = [(CommandId::PreviousTerminal, "‹", "‹"), (CommandId::NextTerminal, "›", "›"), new].into_iter().chain(dock)
             .chain([(CommandId::StopTerminal, "Stop", "■"), (hide, "×", "×")]).map(|(id, word, sign)| (id, if words { word } else { sign })).collect();
         let mut buttons = self.heading_buttons(left, right, top, signs);
         for (b, ..) in &mut buttons { b.size.height = px(header); }
@@ -568,7 +582,7 @@ impl ReaderView {
         let starts = layout.start.iter().map(|(_,id)| self.session.disabled(*id).is_none()).collect();
         Some(Paint {
             layout, frame: tab.and_then(|t| t.frame()).cloned(),
-            notice: tab.map_or_else(|| match panel { Panel::Shells => "New Terminal (+)".into(), Panel::Agents => String::new() },|t| t.error().unwrap_or(t.status()).to_owned()),
+            notice: tab.map_or_else(|| match panel { Panel::Shells => "New Terminal (+)".into(), Panel::Agents | Panel::Run => String::new() },|t| t.error().unwrap_or(t.status()).to_owned()),
             error: tab.is_some_and(|t| t.error().is_some()),
             disabled, starts,
             focused: self.terminal_active() && state.focused(),

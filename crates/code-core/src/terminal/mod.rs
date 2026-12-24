@@ -180,17 +180,21 @@ impl std::fmt::Display for Exit {
     }
 }
 
-/// The two panels of terminal tabs: the Terminal panel's shells, builds and tests, and the agents.
+/// The panels of terminal tabs: the Terminal panel's shells, the agents, and Run: the programs Lenz starts (Run and Debug
+/// configurations, test runs), apart from the user's shells. Shells and Run take turns at the bottom; while a program
+/// is debugged, its Run tab shows in the Debug window instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Panel {
     #[default]
     Shells,
     Agents,
+    Run,
 }
 impl Panel {
-    pub const ALL: [Self; 2] = [Self::Shells, Self::Agents];
+    pub const ALL: [Self; 3] = [Self::Shells, Self::Agents, Self::Run];
+    /// The panel that shares the bottom with this one, side by side when there is room: the agents' for Shells and Run.
     pub fn other(self) -> Self {
-        match self { Self::Shells => Self::Agents, Self::Agents => Self::Shells }
+        match self { Self::Shells | Self::Run => Self::Agents, Self::Agents => Self::Shells }
     }
 }
 /// Where the agents' panel stands: beside everything else with the window's full height, or at the bottom with the Terminal panel.
@@ -304,6 +308,7 @@ pub struct State {
     pub(crate) tabs: Vec<Tab>,
     shells: Front,
     agents: Front,
+    run: Front,
     panel: Panel,
     focused: bool,
     /// The window's width, as the adapter said ([`Command::Room`]).
@@ -315,10 +320,10 @@ pub struct State {
 impl State {
     pub fn find_cursor(&self) -> lenz_content::field_edit::Cursor { self.find_cursor }
     fn front(&self, panel: Panel) -> &Front {
-        match panel { Panel::Shells => &self.shells, Panel::Agents => &self.agents }
+        match panel { Panel::Shells => &self.shells, Panel::Agents => &self.agents, Panel::Run => &self.run }
     }
     fn front_mut(&mut self, panel: Panel) -> &mut Front {
-        match panel { Panel::Shells => &mut self.shells, Panel::Agents => &mut self.agents }
+        match panel { Panel::Shells => &mut self.shells, Panel::Agents => &mut self.agents, Panel::Run => &mut self.run }
     }
     /// The panel that has the keys, or had them last.
     pub fn panel(&self) -> Panel {
@@ -329,14 +334,15 @@ impl State {
     }
     /// Whether `panel` is on the screen: without room for both, only the one used last is.
     pub fn visible(&self, panel: Panel, both: bool) -> bool {
-        self.front(panel).shown && (both || self.panel == panel || !self.front(panel.other()).shown)
+        let partner_shown = match panel { Panel::Agents => self.shells.shown || self.run.shown, _ => self.agents.shown };
+        self.front(panel).shown && (both || self.panel == panel || !partner_shown)
     }
     /// The width of the window, as the adapter told it last ([`Command::Room`]).
     pub fn columns(&self) -> usize {
         self.columns
     }
     pub fn any_shown(&self) -> bool {
-        self.shells.shown || self.agents.shown
+        self.shells.shown || self.agents.shown || self.run.shown
     }
     /// A terminal has the keys.
     pub fn focused(&self) -> bool {
@@ -359,13 +365,18 @@ impl State {
         self.front(self.current()).active
     }
     pub(crate) fn current(&self) -> Panel {
-        if self.front(self.panel).active.is_some() { self.panel } else { self.panel.other() }
+        if self.front(self.panel).active.is_some() { return self.panel }
+        // Else the panel shown with a tab, then any with one.
+        let with_tab = |p: Panel| self.front(p).active.is_some();
+        Panel::ALL.into_iter().find(|p| with_tab(*p) && self.front(*p).shown).or_else(|| Panel::ALL.into_iter().find(|p| with_tab(*p))).unwrap_or(self.panel.other())
     }
     /// Whether the tab is in front of a panel that shows.
     pub(crate) fn in_front(&self, id: Id) -> bool {
         Panel::ALL.into_iter().any(|p| self.front(p).shown && self.front(p).active == Some(id))
     }
     pub(crate) fn show(&mut self, panel: Panel) {
+        // The Terminal and Run panels take turns at the bottom.
+        match panel { Panel::Shells => self.run.shown = false, Panel::Run => self.shells.shown = false, Panel::Agents => {} }
         self.front_mut(panel).shown = true;
         self.panel = panel;
         self.focused = self.front(panel).active.is_some();
@@ -381,12 +392,20 @@ impl State {
     }
     pub(crate) fn hide(&mut self, panel: Panel) {
         self.front_mut(panel).shown = false;
-        let other = panel.other();
         if self.panel == panel {
             self.focused = false;
             let empty = |p| self.front(p).active.is_none();
-            if self.front(other).shown || (empty(panel) && !empty(other)) { self.panel = other; }
+            let others = Panel::ALL.into_iter().filter(|p| *p != panel);
+            let next = others.clone().find(|p| self.front(*p).shown).or_else(|| others.clone().find(|p| empty(panel) && !empty(*p)));
+            if let Some(next) = next { self.panel = next; }
         }
+    }
+    /// The Debug window shows the Run panel's tab (its program is debugged): the Run panel counts as shown, the
+    /// Terminal panel gives way, and the keys stay where they are.
+    pub(crate) fn host_run(&mut self) {
+        self.run.shown = self.run.active.is_some();
+        self.shells.shown = false;
+        if self.panel == Panel::Shells { self.focused = false; }
     }
     /// Takes the tab away. The one after it comes to the front, or the last; a panel without tabs hides.
     pub(crate) fn remove(&mut self, id: Id) {
@@ -402,7 +421,7 @@ impl State {
     pub(crate) fn join(&mut self) -> bool {
         if !self.agents.shown && self.agents.active.is_none() { return false; }
         let Front { active, shown } = std::mem::take(&mut self.agents);
-        for tab in &mut self.tabs { tab.panel = Panel::Shells; }
+        for tab in self.tabs.iter_mut().filter(|t| t.panel == Panel::Agents) { tab.panel = Panel::Shells; }
         // A shell the user looks at stays in front.
         if active.is_some() && (self.panel == Panel::Agents || !self.shells.shown) { self.shells = Front { active, shown: shown || self.shells.shown }; }
         self.panel = Panel::Shells;

@@ -111,6 +111,8 @@ pub enum ResultsKind {
     Tests,
     /// Go to Test or Subject's equally good candidates, to choose among.
     Counterparts,
+    /// The debugger's frames, variables, watches and console ([`crate::session::DebugSession`]).
+    Debug,
 }
 
 /// How a call-hierarchy row folds.
@@ -417,7 +419,7 @@ pub fn still_matches(hit: &Hit, kind: ResultsKind, query: &Query, line: &str) ->
     // A declaration must still carry its name there exactly; a definition its line as located; a text match its
     // query, with the options it ran with, at the same place.
     match kind {
-        ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Counterparts => true,
+        ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Counterparts | ResultsKind::Debug => true,
         _ if hit.decl.is_some() => line.get(hit.range.clone()) == Some(&*hit.text),
         ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::Supers | ResultsKind::Subclasses | ResultsKind::Overrides | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::Symbols | ResultsKind::FileSymbols | ResultsKind::Hierarchy => line.chars().take(SNIPPET_CHARS).eq(hit.text.chars()),
         _ => matcher(query).ok().flatten().is_some_and(|m| {
@@ -548,6 +550,10 @@ pub struct Results {
     /// A call hierarchy's tree, and the node each result shows.
     pub(crate) hierarchy: Option<crate::semantics::hierarchy::Hierarchy>,
     pub(crate) call_nodes: Vec<usize>,
+    /// The debug view: what each result stands for.
+    pub(crate) debug_rows: Vec<crate::session::DebugRow>,
+    /// The debug view's rows: where each one's dimmed detail (a frame's place) starts in its text.
+    pub(crate) debug_details: Vec<Option<usize>>,
 }
 
 /// The selected result's document, shown in the panel without touching the main reading area. It shares the
@@ -575,6 +581,7 @@ impl Results {
             ResultsKind::Problems => format!("Problems ({}; unopened files are not scanned)", self.provider.as_deref().unwrap_or("known reports")),
             ResultsKind::Counterparts => format!("Go to Test or Subject ({})", self.query),
             ResultsKind::Tests => format!("Test results ({})", self.provider.as_deref().unwrap_or("no run yet")),
+            ResultsKind::Debug => format!("Debug {}", self.provider.as_deref().unwrap_or("")),
             ResultsKind::Text => {
                 let o = self.options;
                 let on: Vec<&str> = [(o.case, "case"), (o.word, "word"), (o.regex, "regex")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
@@ -612,6 +619,10 @@ impl Results {
         self.provider_indexing
     }
     /// Which result list this is: a new id means new results.
+    /// Whether these are the debug view's rows (frames), its second column [`crate::session::State::debug_pane`].
+    pub fn is_debug(&self) -> bool {
+        self.kind == ResultsKind::Debug
+    }
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -678,6 +689,8 @@ impl Results {
     /// Where result `i` is: its shown path and 1-based line.
     pub fn location(&self, i: usize) -> Option<String> {
         let h = self.hits.get(i)?;
+        // A debug view row that is not a place (a variable, a console line) has none.
+        if h.path.is_empty() { return None }
         Some(format!("{}:{}", self.shown_path(&h.path), h.line + 1))
     }
     /// Result `i`'s line colours, once made ([`crate::session::Command::ColourResults`]).

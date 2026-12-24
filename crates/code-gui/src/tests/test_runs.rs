@@ -118,13 +118,15 @@ fn gui_only_a_tab_with_tests_reserves_the_run_column_in_either_pane(cx: &mut Tes
     v.simulate_resize(size(px(1000.0), px(500.0)));
     draw(&mut v);
     let with_tests = f.view.read_with(&v, |r, _| r.panes[0]);
-    // A plain Ruby file and a text file: no column, the text where it always was, no controls.
-    for rel in ["lib/api.rb", "notes.txt"] {
+    // A plain Ruby file and a text file: no run column, the text where it always was, no controls. Every Ruby file
+    // keeps the breakpoints' column; the text file has neither.
+    assert_eq!(with_tests.dbg, run_w());
+    for (rel, dbg) in [("lib/api.rb", run_w()), ("notes.txt", 0.0)] {
         open_parsed(cx, &f, &root, rel);
         draw(&mut v);
         let g = f.view.read_with(&v, |r, _| r.panes[0]);
-        assert_eq!(g.run, 0.0, "{rel}");
-        assert_eq!(g.text.origin.x, with_tests.text.origin.x - px(run_w()), "{rel}: the text does not move");
+        assert_eq!((g.run, g.dbg), (0.0, dbg), "{rel}");
+        assert_eq!(g.text.origin.x, with_tests.text.origin.x - px(run_w()) - px(run_w() - dbg), "{rel}: only its columns move the text");
         assert!(glyphs(&mut v, &f).is_empty(), "{rel}");
     }
     // Split: the spec in the second pane has its controls there; the first keeps none.

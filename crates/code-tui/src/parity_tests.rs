@@ -58,6 +58,8 @@ fn config(base: &Path) -> Config {
         serde_json::json!({"providers": providers_json, "trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()]}).to_string(),
     )
     .unwrap();
+    // The tool window stripe moves the screen right: the tests that are about it turn it on.
+    { let settings = base.join("settings.json"); if !settings.exists() { std::fs::create_dir_all(settings.parent().unwrap()).unwrap(); std::fs::write(&settings, r#"{"tool_window_bar":false}"#).unwrap(); } }
     Config {
         themes: lenz_content::theme::ThemePaths::under(
             &base.join("config"),

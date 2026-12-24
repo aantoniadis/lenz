@@ -64,7 +64,7 @@ impl Mark {
 /// Moves `source`'s marks to the line of `doc` whose text is their anchor, nearest the old line (a tie goes up); a
 /// mark without one keeps its line, even past the end (a file cut short and restored gets each mark back, key and
 /// all), and is `moved`; going there stops at the last line. Whether any mark changed.
-fn relocate(marks: &mut [Mark], source: &Path, doc: &TextSnapshot) -> bool {
+pub(crate) fn relocate(marks: &mut [Mark], source: &Path, doc: &TextSnapshot) -> bool {
     let last = doc.line_count() - 1;
     let anchored = |l: usize, m: &Mark| crate::tabs::anchor_matches(doc, l, &m.anchor);
     // ponytail: one String per line, built only when some mark's line changed; an index per document if this shows up.

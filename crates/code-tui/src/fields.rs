@@ -76,6 +76,9 @@ impl App {
         true
     }
     pub(crate) fn edit_field(&mut self, command: FieldCommand) {
+        if self.run_dialog_edit(command.clone()) { return; }
+        if self.evaluate_edit(command.clone()) { return; }
+        if self.modal.is_none() && self.debug_evaluate_edit(command.clone()) { return; }
         let command = command.first_line();
         let Some(modal) = self.modal.as_mut() else {
             return;

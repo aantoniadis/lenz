@@ -23,8 +23,9 @@ impl App {
         let area = centered(screen, screen.width.saturating_sub(2).min(90), screen.height.saturating_sub(2).min(28));
         geometry.modal = area;
         geometry.navigation_revision = Some(search.revision);
-        let recent = search.scope == Scope::Recent;
-        let base = frame::dialog(frame.buffer_mut(), area, if recent { "Recent Files" } else { "Search Everywhere" }, p);
+        // Recent Files and the debugger's lists (Run…, Evaluate…, Threads…) are lists of their own: no tabs.
+        let recent = search.scope.standalone();
+        let base = frame::dialog(frame.buffer_mut(), area, if recent { search.scope.label() } else { "Search Everywhere" }, p);
         let content = inner(area);
         if content.is_empty() { return; }
         let dim = base.fg(color(p.dim));
@@ -124,7 +125,16 @@ impl App {
         let said = fit(why.unwrap_or(&status), row.width);
         let from = row.right().saturating_sub(said.width() as u16);
         text(buf, from, row.y, row.right(), &said, dim);
-        let run = if search.scope == Scope::Actions { "runs" } else { "opens" };
+        let run = match search.scope {
+            Scope::Actions | Scope::Run => "runs",
+            Scope::Debug => "debugs",
+            Scope::Evaluate => "evaluates",
+            Scope::Watch => "watches",
+            Scope::Condition | Scope::Logpoint | Scope::HitCount => "sets",
+            Scope::Attach => "attaches",
+            Scope::Threads | Scope::Configurations => "chooses",
+            Scope::All | Scope::Files | Scope::Symbols | Scope::Recent => "opens",
+        };
         frame::hints(buf, Rect { width: from.saturating_sub(row.x + 2), ..row }, &[("Enter", run), ("↑↓", "choose"), ("Esc", "closes")], p);
     }
 }

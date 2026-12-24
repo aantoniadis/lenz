@@ -122,9 +122,11 @@ fn the_agent_panel_stands_beside_the_terminal() {
     draw(&mut a, 140, 30);
     click(&mut a, start.x + 2, start.y);
     key(&mut a, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
-    let fits = |a: &App| Panel::ALL.iter().all(|p| a.session.state().terminal().view(*p).active().and_then(|t| t.frame())
+    // The shells and the agents (the Run panel has no program here).
+    const PANELS: [Panel; 2] = [Panel::Shells, Panel::Agents];
+    let fits = |a: &App| PANELS.iter().all(|p| a.session.state().terminal().view(*p).active().and_then(|t| t.frame())
         .is_some_and(|f| (f.columns, f.rows) == (a.layout.panel(*p).cells.width as usize, a.layout.panel(*p).cells.height as usize)));
-    settle(&mut a, |a| Panel::ALL.iter().all(|p| a.session.state().terminal().view(*p).active().is_some_and(|t| t.running() && t.frame().is_some())));
+    settle(&mut a, |a| PANELS.iter().all(|p| a.session.state().terminal().view(*p).active().is_some_and(|t| t.running() && t.frame().is_some())));
     draw(&mut a, 140, 30);
     settle(&mut a, fits);
     let (shells, agents) = (a.layout.terminal.area, a.layout.agents.area);

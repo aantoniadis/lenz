@@ -48,11 +48,12 @@ fn keymap_presets_change_live_dispatch_and_the_labels_next_to_commands() {
     // Settings are written by a background worker: wait for that write instead of racing it.
     let settings = d.path().join("config/settings.json");
     let until = Instant::now() + Duration::from_secs(5);
+    // (The test's own settings file is there from the start: wait for the keymap in it.)
     let saved = loop {
         match std::fs::read(&settings) {
-            Ok(bytes) => break bytes,
-            Err(e) => {
-                assert!(Instant::now() < until, "the keymap choice was not saved: {e}");
+            Ok(bytes) if bytes.windows(b"keymap".len()).any(|w| w == b"keymap") => break bytes,
+            other => {
+                assert!(Instant::now() < until, "the keymap choice was not saved: {:?}", other.map(|b| String::from_utf8_lossy(&b).into_owned()));
                 std::thread::yield_now();
             }
         }

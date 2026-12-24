@@ -32,10 +32,10 @@ impl ReaderView {
         if state.view(tab.id()).is_none_or(|base| base.snapshot().key() != view.snapshot().key()) { return Vec::new(); }
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.
         let blame = state.caret_blame(tab.id());
-        if blame.is_none() && frame.agent.chips.is_empty() && state.diagnostics(tab.id()).is_none_or(|found| found.items.is_empty()) { return Vec::new(); }
+        if blame.is_none() && !state.has_inline_debug(tab.id()) && frame.agent.chips.is_empty() && state.diagnostics(tab.id()).is_none_or(|found| found.items.is_empty()) { return Vec::new(); }
         let logical = view.layout_rows(frame.geom.rows, state.wrap_cols(tab)).rows;
         let band = frame.sticky.iter().map(|(row, _)| row.y + 1.0).reduce(f32::max).unwrap_or(0.0);
-        let annotation = |row: &TextRow, logical: &code_core::layout::Row, parts: &[(std::ops::Range<usize>, f32)], sticky| {
+        let annotation = |row: &TextRow, logical: &code_core::layout::Row, parts: &[(std::ops::Range<usize>, f32)], sticky: bool| {
             if parts.is_empty() || !logical.last { return None; }
             use code_core::semantics::diagnostics::Severity;
             let palette = state.palette();
@@ -45,8 +45,14 @@ impl ReaderView {
                     let color = match problem.severity { Severity::Error => palette.error, Severity::Warning => palette.accent, Severity::Information | Severity::Hint => palette.dim };
                     (format!("{}: {}{count}", problem.severity.label(), problem.message), color, None)
                 }
-                (None, Some(chip)) => (format!("{}{}", chip.lead, chip.text), chip.fg, Some(chip)),
-                (None, None) => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim, None),
+                // While stopped, the values a line names (the debugger's inline values), then an agent's chip, then
+                // the caret's blame.
+                (None, chip) => match (state.inline_debug_values(tab.id(), logical.line).filter(|_| !sticky), chip) {
+                    // Muted, as RubyMine's: values, not code.
+                    (Some(values), _) => (values, code_core::chrome::mix(palette.dim, code_core::chrome::EXECUTION_LINE, 0.35), None),
+                    (None, Some(chip)) => (format!("{}{}", chip.lead, chip.text), chip.fg, Some(chip)),
+                    (None, None) => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim, None),
+                },
             };
             if !self.source_row(tab, logical)?.complete() { return None; }
             let x = (lenz_gpui::text_x(frame.geom.metrics(&self.font), 0.0, frame.hscroll)

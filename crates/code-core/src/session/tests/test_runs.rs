@@ -39,7 +39,7 @@ fn a_test_run_leaves_the_keys_with_the_agent() {
     s.run_agent(crate::terminal::Program { program: "/bin/cat".into(), args: vec![], env: vec![], cwd: root, label: "Claude Code".into() }, "claude");
     s.dispatch(Command::RunTests(RunScope::Line(2)));
     let terminal = s.state().terminal();
-    assert!(terminal.view(Panel::Shells).shown() && terminal.view(Panel::Agents).focused());
+    assert!(terminal.view(Panel::Run).shown() && terminal.view(Panel::Agents).focused(), "the run shows in the Run panel");
     settle(&mut s, |s| !s.state().test_results().running());
 }
 
@@ -59,7 +59,7 @@ fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
     // The gutter control of the group holding every test runs the file, through the project's runner, from its root.
     s.dispatch(Command::RunTests(RunScope::Line(2)));
     assert!(s.state().test_results().running());
-    assert!(s.state().terminal().view(Panel::Shells).shown() && !s.state().terminal().focused(), "the run shows; the keys stay in the editor");
+    assert!(s.state().terminal().view(Panel::Run).shown() && !s.state().terminal().focused(), "the run shows in the Run panel; the keys stay in the editor");
     assert_eq!(marks(&s), [(2, '●'), (3, '●'), (7, '●')]);
     assert_eq!(s.disabled(CommandId::RunTestsInFile), Some("A test run is in progress"));
     settle(&mut s, |s| !s.state().test_results().running());
@@ -561,7 +561,7 @@ fn a_host_hiding_run_shows_no_test_controls_and_a_line_click_starts_nothing() {
     s.dispatch(Command::SetHost(Some(host)));
     assert!(!s.state().has_test_controls(tab) && s.state().test_controls(tab, 0..100).is_empty() && s.state().test_control_tooltip(tab, 2).is_none());
     s.dispatch(Command::RunTests(RunScope::Line(2)));
-    assert!(!s.state().test_results().running() && !s.state().terminal().view(Panel::Shells).shown(), "no run starts");
+    assert!(!s.state().test_results().running() && !s.state().terminal().view(Panel::Run).shown(), "no run starts");
     s.dispatch(Command::SetHost(None));
     assert!(s.state().has_test_controls(tab));
 }

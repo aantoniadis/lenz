@@ -80,6 +80,11 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   Dependency definitions reveal a lazy **Libraries** section for browsing their source files.
   F2 offers [project-scoped LSP settings](docs/code/providers.md#project-language-server-settings),
   including a reversible Ruby tooling-gem exclusion toggle and a reset to inherited settings.
+- **Run and debug Ruby** from [Run Configurations](docs/code/debugging.md) (a Rails app's server and console are found
+  by themselves; more are edited in a form or imported from RubyMine): breakpoints with conditions, logpoints and hit
+  counts, stepping, threads, the call stack, variables, watches, evaluation, and values on hover and beside the lines,
+  through Ruby's own `debug` gem, also when attaching to a server started elsewhere (`bin/dev`), in both the desktop
+  and the terminal editor.
 - **Replace across a project** with a preview of each affected file, inclusion controls and undoable draft edits.
   **Rename Symbol…** uses the language server and the same preview before applying changes. See the
   [replacement and rename guide](docs/code/README.md#project-replacement-and-symbol-rename) and

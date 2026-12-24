@@ -1,5 +1,6 @@
 //! Shared toolbar commands and status content; adapters own their layout.
 pub mod forms;
+pub mod multiline;
 use crate::{
     actions::CommandGroup,
     project::Coverage,
@@ -39,6 +40,16 @@ fn provider_message(mut provider: ProviderView) -> String {
 }
 
 /// Public identity shared by the desktop, terminal and language-server client.
+/// The colour the debugger's stopped line is tinted toward (RubyMine's blue), in both editors.
+pub const EXECUTION_LINE: u32 = 0x2f6fd6;
+
+/// `a` moved `t` (0 to 1) of the way toward `b`, per RGB channel: a tint of `b` over `a`.
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |c: u32, shift: u32| ((c >> shift) & 0xff) as f32;
+    let at = |shift: u32| ((ch(a, shift) + (ch(b, shift) - ch(a, shift)) * t.clamp(0.0, 1.0)).round() as u32) << shift;
+    at(16) | at(8) | at(0)
+}
+
 pub const APP_NAME: &str = "Lenz Code";
 pub const APP_ID: &str = "lenz-code";
 

@@ -405,6 +405,38 @@ Tests in File, Rerun, Rerun Failed, Stop, Show Difference, Test Results, Next / 
 Test Value Mismatch; there is no separate gutter key. Show Difference runs Lenz Diff's terminal app in this terminal
 until it quits. See [Running Ruby tests](testing.md) for runners, results and limits.
 
+## Breakpoints and debugging
+
+A Ruby file (and any file with a breakpoint) has one more gutter cell, right of the two change-marker cells and left
+of the line number: `●` a breakpoint (faded until its file is loaded), `◆` one with a condition, `○` a disabled one,
+and `➤` where a debugged program is stopped. A click on the cell adds or removes the breakpoint on that line; with the
+caret on a marked line and nothing more specific to report, the status bar says what the mark is (the desktop draws
+the same marks as shapes). The cell drops before the text would be narrower than 8 columns; Ctrl-F8 and the F10 Debug
+menu still work then.
+
+**Run…** and **Debug…** (F10 Run menu, Alt-Shift-F10 and Alt-Shift-F9) open their configuration list in the Search
+Everywhere box with its own heading; Tab does not switch it to Search Everywhere's tabs. Evaluate Expression… (Alt-F8)
+and Add Watch… open the same box to type an expression. The debug view is the results panel: Enter on a frame opens
+its line, Enter on a variable opens or closes it, and the heading lists the debugger's controls. F6, F7, Shift-F7 and
+F9 step and resume from the editor and from a focused terminal tab. While stopped, a variable's value shows after the
+lines that name it (and the caret's line), and resting the mouse on a variable, in terminals that report mouse
+movement, or Quick Documentation (command menu) at the caret opens its value in the documentation dialog; Show Values
+Inline (F10 Debug menu) hides the line values. Edit Run Configurations… (F10 Run menu) opens the same Run/Debug
+Configurations dialog as the desktop's: the tree by kind beside the labelled fields; Tab moves between them, Alt+Down
+chooses an environment, Insert adds, Delete removes, Ctrl+D copies, Enter is OK, Esc Cancel, and Alt+R, Alt+D, Alt+A,
+Alt+I and Alt+O are Run, Debug, Apply, Import from RubyMine and the file; it stacks the tree above the fields in a
+narrow terminal. Ctrl-F8, Shift-F7 and the Alt-Shift F-keys arrive only from terminals that report modifiers on
+function keys; the F10 menu always works. See [Running and debugging Ruby](debugging.md). The Debug window has a
+row of tabs under its heading: Threads & Variables (the frames beside the variables), Console, Breakpoints and Output,
+the program's terminal (Alt+1…Alt+4; one column below 64 columns, the frames a tab of their own; the Terminal, Run
+and Debug windows take turns at the bottom, switched from the 3-column tool window bar at the left edge from 100
+columns on (Tool Window Bar, F10 View menu, turns it off) or Show / Hide Terminal, Run and Debug; the mouse wheel scrolls the variables, and a click on a line number adds or removes a breakpoint, a
+faint one under the pointer): Tab moves the keys to the evaluate line (Enter evaluates, Alt+Enter watches; F-keys and the F10 menu
+still work while it has them; Show Debugger gives it the keys) and the variables (arrows, Enter, Delete). The heading's
+buttons show their keys from 110 columns. Evaluate Expression… opens the Evaluate window: the code above its answer,
+Enter evaluates, Ctrl+O or Alt+Enter starts a new line (xterm keeps Alt+Enter for full screen) and a bracketed paste
+keeps its lines.
+
 ## Hierarchy markers
 
 In a Rust, Python, TypeScript/JavaScript, Java, Kotlin or Ruby file of the open folder, the gutter gains two cells,

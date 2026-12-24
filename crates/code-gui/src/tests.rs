@@ -16,6 +16,7 @@ mod terminal;
 // Runs go through the integrated terminal, as the terminal tests do.
 #[cfg(target_os = "linux")]
 mod test_runs;
+mod run_debug;
 mod explorer;
 mod server_install;
 mod external;
@@ -140,6 +141,9 @@ fn fixture_trusting(cx: &mut TestAppContext, file: Option<(&str, &[u8])>, server
         let view = cx.new(|cx| ReaderView::new(Session::new(config), path, cx).with_config(make.clone()));
         let window = lenz_gpui::testing::window(cx, &view);(view,window.into())
     };
+    // The tests place their clicks in the view's own coordinates: the tool window stripe, which moves the view right,
+    // is turned on by those about it.
+    view.update(cx, |v, _| { v.session.dispatch(Command::SetToolWindowBar(false)); });
     Fixture { dir, view, window, make }
 }
 

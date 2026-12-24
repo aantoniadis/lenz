@@ -24,6 +24,51 @@ pub(super) fn crumb_h() -> f32 { ui_scale(26.0) }
 pub(super) fn status_h() -> f32 { ui_scale(ui::STATUS_BAR_H) }
 /// An icon button's width.
 pub(super) fn icon_button() -> f32 { ui_scale(ui::BUTTON_H) }
+/// The tool window stripe: wide enough for a button and its air.
+pub(super) fn stripe_w() -> f32 { ui_scale(ui::BUTTON_H + 14.0) }
+/// Below this window width the stripe gives way.
+pub(super) const STRIPE_MIN_WINDOW: f32 = 480.0;
+
+/// A button of the stripe at the window's left edge, as RubyMine's tool window buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StripeItem {
+    Explorer,
+    Tool(code_core::session::ToolWindow),
+}
+
+/// The stripe, drawn left of the view: its width, buttons (with whether their window shows) and the bars' look.
+pub(super) struct StripePaint {
+    pub width: f32,
+    pub buttons: Vec<(Bounds<Pixels>, StripeItem, bool)>,
+    pub bars: Bars,
+}
+
+impl StripePaint {
+    /// Drawn at `x0, y0` (the view's origin): the strip in the bar's colour with a line at its right, each button's
+    /// icon, the shown ones on the accent, the pointer's on a hover fill.
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, p: &lenz_content::theme::Palette, x0: f32, y0: f32, h: f32) {
+        use code_core::session::ToolWindow as T;
+        let c = &self.bars.chrome;
+        let left = self.buttons.first().map_or(x0 - self.width, |(b, ..)| x0 + f32::from(b.left()) - (self.width - f32::from(b.size.width)) / 2.0);
+        lenz_gpui::fill(window, left, y0, self.width, h, c.bar);
+        lenz_gpui::fill(window, left + self.width - 1.0, y0, 1.0, h, c.line);
+        let mouse = window.mouse_position();
+        for (b, item, shown) in &self.buttons {
+            let (x, y, s) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width));
+            let at = Bounds { origin: gpui::point(px(x), px(y)), size: b.size };
+            if *shown { ui::round(window, x, y, s, s, 6.0, p.accent) } else if at.contains(&mouse) { ui::round(window, x, y, s, s, 6.0, c.hover) }
+            let glyph = match item {
+                StripeItem::Explorer => glyphs::FILES,
+                StripeItem::Tool(T::Terminal) => glyphs::TERMINAL,
+                StripeItem::Tool(T::Run) => glyphs::PLAY,
+                StripeItem::Tool(T::Debug) => glyphs::BUG,
+                StripeItem::Tool(T::Agents) => glyphs::SPARKLE,
+            };
+            let icon = ui_scale(16.0);
+            self.bars.ui.icon(window, cx, x + (s - icon) / 2.0, y, s, glyph, icon, if *shown { p.readable_on(0xffffff, p.accent) } else { c.ink.normal });
+        }
+    }
+}
 fn small() -> f32 { ui_scale(12.0) }
 
 pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -76,6 +121,9 @@ fn button_icon(id: CommandId) -> Option<char> {
         CommandId::GitBranches => glyphs::GIT_BRANCH,
         CommandId::LocateFile => glyphs::TARGET,
         CommandId::SplitRight => glyphs::SPLIT_HORIZONTAL,
+        CommandId::RunSelectedConfiguration => glyphs::PLAY,
+        CommandId::DebugSelectedConfiguration => glyphs::BUG,
+        CommandId::StopLaunch => glyphs::STOP,
         #[cfg(feature = "ai")]
         CommandId::ShowAgentPanel => glyphs::SPARKLE,
         _ => return None,
@@ -133,6 +181,26 @@ impl ReaderView {
             let (id, enabled) = fits(CommandId::ShowAgentPanel);
             bar.buttons.push((right - icon_button(), right, id, enabled, String::new()));
             right -= icon_button() + gap;
+        }
+        // The run widget, as RubyMine's: the configuration Run and Debug start (a list to choose another), Run,
+        // Debug, and Stop while something runs; it gives way first in a narrow window.
+        if self.width >= 720.0 * k && self.session.state().project().is_some() && !self.session.state().hidden(CommandId::RunSelectedConfiguration) {
+            let running = self.session.disabled(CommandId::StopLaunch).is_none();
+            for id in [running.then_some(CommandId::StopLaunch), Some(CommandId::DebugSelectedConfiguration), Some(CommandId::RunSelectedConfiguration)].into_iter().flatten() {
+                let (id, enabled) = fits(id);
+                bar.buttons.push((right - icon_button(), right, id, enabled, String::new()));
+                right -= icon_button() + gap;
+            }
+            let name = self.session.state().run_selected().unwrap_or("Add Configuration…");
+            let around = (2.0 * ui::BUTTON_PAD + ui::ICON_GAP + 14.0) * k;
+            let room = (right - x - 380.0 * k - around).min(220.0 * k);
+            let label = self.ui.fit(name, ui_size(), false, room).into_owned();
+            if room > 40.0 * k && !label.is_empty() {
+                let w = around + self.ui.width(&label, ui_size(), false);
+                let (id, enabled) = fits(CommandId::ChooseRunConfiguration);
+                bar.buttons.push((right - w, right, id, enabled, label));
+                right -= w + 6.0 * k;
+            }
         }
         // In the middle of the window, or of the room left where the sides reach past it.
         let (from, to) = (x + 10.0 * k, right - 10.0 * k);
@@ -322,13 +390,80 @@ impl ReaderView {
         buttons
     }
 
+    /// The debug toolbar, right-aligned in the panel's heading: its icons in RubyMine's groups (Rerun and Stop; Resume
+    /// and Pause; the steps; Evaluate and Watch; the breakpoints), then Hide (–) and ×.
+    pub(super) fn debug_toolbar_buttons(&self) -> Vec<(Bounds<Pixels>, CommandId, &'static str)> {
+        use code_core::session::DebugTool as T;
+        let (top, side, gap) = (self.panel_top, icon_button(), ui_scale(10.0));
+        let mut right = self.width - ui_scale(6.0);
+        let mut buttons: Vec<_> = self.session.results_controls().into_iter().rev().map(|(id, label)| {
+            let label = if id == CommandId::ToggleResults { "–" } else { label };
+            let w = if T::of(id).is_some() { side } else { ui_scale(24.0) };
+            right -= w;
+            let b = (rect(right.max(0.0), top, if right < 0.0 { 0.0 } else { w }, tabs_h()), id, label);
+            // A little room before each group, and between the toolbar and Hide.
+            if matches!(T::of(id), Some(T::Rerun | T::Resume | T::StepOver | T::Evaluate | T::Breakpoints)) { right -= gap; }
+            if id == CommandId::ToggleResults { right -= gap; }
+            b
+        }).collect();
+        buttons.reverse();
+        buttons
+    }
+
+    /// The stripe's buttons, in this view's coordinates (left of 0): the Explorer at the top, the windows that share
+    /// the bottom (the core's list) at its foot, above the status bar.
+    pub(super) fn stripe_buttons(&self) -> Vec<(Bounds<Pixels>, StripeItem, bool)> {
+        if self.stripe <= 0.0 { return Vec::new() }
+        let left = -self.stripe - match self.dock { Some((code_core::terminal::Side::Left, w)) => w, _ => 0.0 };
+        let side = icon_button();
+        let x = left + (self.stripe - side) / 2.0;
+        let gap = ui_scale(6.0);
+        let mut out = vec![(rect(x, self.bar_h() + gap, side, side), StripeItem::Explorer, self.sidebar_w > 0.0)];
+        let tools = self.session.state().tool_windows();
+        let mut y = self.height - self.status_h() - gap - tools.len() as f32 * (side + gap);
+        for (tool, shown) in tools {
+            out.push((rect(x, y, side, side), StripeItem::Tool(tool), shown));
+            y += side + gap;
+        }
+        out
+    }
+
+    /// The command a stripe button runs.
+    fn stripe_command(item: StripeItem) -> CommandId {
+        match item { StripeItem::Explorer => CommandId::ToggleExplorer, StripeItem::Tool(t) => t.command() }
+    }
+
+    /// A click on the stripe: its window comes to the bottom or goes. True when it was there.
+    pub(super) fn stripe_click(&mut self, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.stripe <= 0.0 || f32::from(at.x) >= -match self.dock { Some((code_core::terminal::Side::Left, w)) => w, _ => 0.0 } { return false }
+        match self.stripe_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
+            Some((_, StripeItem::Tool(tool), _)) => self.dispatch(Command::ToggleToolWindow(tool), cx),
+            Some((_, item, _)) => self.run_command(Self::stripe_command(item), window, cx),
+            None => {}
+        }
+        cx.notify();
+        true
+    }
+
+    /// The stripe as it is drawn this frame.
+    pub(super) fn stripe_paint(&self) -> Option<StripePaint> {
+        (self.stripe > 0.0).then(|| StripePaint { width: self.stripe, buttons: self.stripe_buttons(), bars: self.bars() })
+    }
+
     /// What names the icon button at `at`: its command and keys, or why it cannot run now.
     pub(super) fn button_tip(&self, at: gpui::Point<Pixels>) -> Option<String> {
+        if let Some((_, item, _)) = self.stripe_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
+            return Some(self.session.find_tooltip(Self::stripe_command(item)));
+        }
         let (x, y) = (f32::from(at.x), f32::from(at.y));
         let over = |buttons: Vec<Button>| buttons.into_iter().find(|b| (b.0..b.1).contains(&x)).map(|b| self.session.find_tooltip(b.2));
         if (0.0..toolbar_h()).contains(&y) { return over(self.nav_buttons()); }
         if (self.bar_h()..self.body_y()).contains(&y) {
             return over(self.explorer_buttons()).or_else(|| self.tab_button_at(x, y).map(|b| b.map_or_else(|_| "Tab actions".into(), |id| self.session.find_tooltip(id))));
+        }
+        // The debug toolbar's icons: their names and keys, or why they cannot run now.
+        if self.debug_panel_shown() && let Some((_, id, _)) = self.results_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
+            return Some(self.session.find_tooltip(id));
         }
         // A switch cut to its icon keeps its name here.
         self.status_items().into_iter().find(|i| i.label.is_empty() && i.bounds.contains(&at)).and_then(|i| i.action).map(|id| self.session.find_tooltip(id))
@@ -413,6 +548,32 @@ impl Bars {
         }
     }
 
+    /// One of the debug toolbar's icons, as RubyMine's: Rerun and Resume green, Stop and the breakpoints red, the rest
+    /// in the bar's ink; dimmed when it cannot run now; Mute Breakpoints filled while on.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_debug_tool(&self, window: &mut Window, cx: &mut App, x0: f32, y0: f32, b: Bounds<Pixels>, id: CommandId, tool: code_core::session::DebugTool, enabled: bool, on: bool, p: &lenz_content::theme::Palette) {
+        use code_core::session::DebugTool as T;
+        let (x, y, w, h) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height));
+        if w <= 0.0 { return; }
+        let (side, icon) = (icon_button().min(w), ui_scale(16.0).min(w));
+        if on || enabled && self.hover == Some(id) { ui::round(window, x + (w - side) / 2.0, y + (h - side) / 2.0, side, side, 5.0, if on { self.chrome.on } else { self.chrome.hover }); }
+        let (glyph, tone) = match tool {
+            T::Rerun => (glyphs::DEBUG_RESTART, Some(p.status[0])),
+            T::Stop => (glyphs::STOP, Some(p.error)),
+            T::Resume => (glyphs::DEBUG_CONTINUE, Some(p.status[0])),
+            T::Pause => (glyphs::DEBUG_PAUSE, None),
+            T::StepOver => (glyphs::DEBUG_STEP_OVER, Some(p.accent)),
+            T::StepInto => (glyphs::DEBUG_STEP_INTO, Some(p.accent)),
+            T::StepOut => (glyphs::DEBUG_STEP_OUT, Some(p.accent)),
+            T::Evaluate => (glyphs::SYMBOL_OPERATOR, None),
+            T::Watch => (glyphs::EYE, None),
+            T::Breakpoints => (glyphs::CIRCLE_LARGE_FILLED, Some(p.error)),
+            T::Mute => (glyphs::CIRCLE_SLASH, on.then_some(p.error)),
+        };
+        let color = match (enabled, tone) { (false, _) => self.chrome.ink.disabled, (true, Some(t)) => p.readable_on(t, p.sidebar_bg), (true, None) => self.chrome.ink.normal };
+        self.ui.icon(window, cx, x + (w - icon) / 2.0, y, h, glyph, icon, color);
+    }
+
     /// A 26 px button at `x`, centred in the row `y..y + h`: its fill, then its icon and colour.
     #[allow(clippy::too_many_arguments)]
     fn icon(&self, window: &mut Window, cx: &mut App, x: f32, y: f32, h: f32, glyph: char, enabled: bool, on: bool, hover: bool) {
@@ -449,6 +610,24 @@ impl Bars {
             #[cfg(not(feature = "ai"))]
             let on = false;
             let hover = self.hover == Some(*id);
+            // The run widget's configuration: its name and a chevron, as it opens a list.
+            if *id == CommandId::ChooseRunConfiguration {
+                let (bh, text) = (ui_scale(ui::BUTTON_H), self.ui.width(label, ui_size(), false));
+                if hover { ui::round(window, x0 + from, y0 + (h - bh) / 2.0, text + (2.0 * ui::BUTTON_PAD + ui::ICON_GAP + 14.0) * k, bh, 5.0, c.hover); }
+                let at = x0 + from + ui::BUTTON_PAD * k;
+                self.ui.text(window, cx, at, y0, h, label, ui_size(), false, if *enabled { c.ink.strong } else { c.ink.disabled });
+                self.ui.icon(window, cx, at + text + ui::ICON_GAP * k, y0, h, glyphs::CHEVRON_DOWN, 14.0 * k, c.ink.secondary);
+                continue;
+            }
+            // Run and Debug in the green of things added, Stop in the error's red, as the run widgets of IDEs.
+            if matches!(id, CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration | CommandId::StopLaunch) && let Some(glyph) = button_icon(*id) {
+                let (side, icon) = (icon_button(), ui_scale(16.0));
+                if hover && *enabled { ui::round(window, x0 + from, y0 + (h - side) / 2.0, side, side, 5.0, c.hover); }
+                let tone = if *id == CommandId::StopLaunch { p.error } else { p.status[0] };
+                let color = if *enabled { p.readable_on(tone, c.bar) } else { c.ink.disabled };
+                self.ui.icon(window, cx, x0 + from + (side - icon) / 2.0, y0, h, glyph, icon, color);
+                continue;
+            }
             let Some(glyph) = button_icon(*id) else { continue };
             if label.is_empty() { self.icon(window, cx, x0 + from, y0, h, glyph, *enabled, on, hover); continue; }
             // The branch: its icon, its name, and a chevron, as it opens a list.

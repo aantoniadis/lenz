@@ -113,7 +113,7 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     at_the_bottom(cx, &f);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
-    let bounds = |v: &VisualTestContext| f.view.read_with(v, |r, _| Panel::ALL.map(|p| r.terminal_layout(p).map(|l| l.bounds)));
+    let bounds = |v: &VisualTestContext| f.view.read_with(v, |r, _| [Panel::Shells, Panel::Agents].map(|p| r.terminal_layout(p).map(|l| l.bounds)));
     let keys = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let t = r.session().state().terminal(); t.focused().then(|| t.panel()) });
     let button = |v: &VisualTestContext, panel, id| f.view.read_with(v, |r, _| r.terminal_layout(panel).unwrap().buttons.iter().find(|b| b.1 == id).unwrap().0.center());
 
@@ -136,10 +136,10 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     f.view.update(&mut v, |r, _| r.modal = None);
     v.simulate_click(start.0.center(), Modifiers::default());
     v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
-    draw_until(&mut v, &f, |r| Panel::ALL.iter().all(|p| r.session().state().terminal().view(*p).active().is_some()) && fits(r));
+    draw_until(&mut v, &f, |r| [Panel::Shells, Panel::Agents].iter().all(|p| r.session().state().terminal().view(*p).active().is_some()) && fits(r));
     let [shells, agents] = bounds(&v).map(Option::unwrap);
     assert_eq!((shells.left(), shells.right(), agents.right(), shells.top()), (px(0.0), agents.left(), px(1200.0), agents.top()));
-    let names = f.view.read_with(&v, |r, _| Panel::ALL.map(|p| r.terminal_layout(p).unwrap().tabs.iter().map(|t| t.2.clone()).collect::<Vec<_>>()));
+    let names = f.view.read_with(&v, |r, _| [Panel::Shells, Panel::Agents].map(|p| r.terminal_layout(p).unwrap().tabs.iter().map(|t| t.2.clone()).collect::<Vec<_>>()));
     assert_eq!(names, [vec!["Terminal 1".to_owned()], vec!["Claude Code".to_owned()]]);
 
     // The pointer over the agent leaves the keys in the shell; a click takes them there.

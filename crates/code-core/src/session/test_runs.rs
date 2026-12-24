@@ -30,6 +30,8 @@ pub(super) struct TestRuns {
     failure: Option<usize>,
     /// The Run Tests for Changes request whose files are awaited.
     changed_request: Option<u64>,
+    /// The next run starts under the debugger (Debug Test at Caret).
+    pub(super) debug_next: bool,
 }
 
 struct Run {
@@ -59,10 +61,10 @@ impl TestRuns {
 }
 
 /// A folder only this user can read, removed when Lenz exits: report files and Show Difference's values.
-struct PrivateDir(PathBuf);
+pub(super) struct PrivateDir(pub(super) PathBuf);
 
 impl PrivateDir {
-    fn new() -> std::io::Result<Self> {
+    pub(super) fn new() -> std::io::Result<Self> {
         let base = std::env::temp_dir();
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let mut last = None;
@@ -397,10 +399,17 @@ impl Session {
             Err(why) => return self.run_refused(&why),
         };
         if let Some(what) = &what { plan.label = format!("{}: {what}", first.framework.label()); }
+        // Debug Test at Caret: the same command under the debug gem.
+        let debugging = if self.test_runs.debug_next {
+            match self.debug_test_plan(plan.clone(), &runners.root) {
+                Ok((debugged, id, socket)) => { plan = debugged; Some((id, socket)) }
+                Err(why) => return self.run_refused(&why),
+            }
+        } else { None };
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd.clone(), label: plan.label.clone() };
         // The run shows in the terminal panel; the keys stay where they were, as in other editors' test runners.
         let keys = self.state.terminal.focused().then(|| self.state.terminal.active().map(|t| (t.id(), t.panel()))).flatten();
-        let (terminal, mut effect) = match self.run_in_terminal(program, REUSE) {
+        let (terminal, mut effect) = match self.run_in_terminal(program, REUSE, crate::terminal::Panel::Run) {
             Ok(started) => started,
             Err(why) => return self.run_refused(&why),
         };
@@ -410,6 +419,7 @@ impl Session {
             Some(_) => {}
         }
         let generation = self.state.terminal.tabs.iter().find(|t| t.id == terminal).map_or(0, |t| t.generation());
+        if let Some((id, socket)) = debugging { self.debug_test_started(id, terminal, generation, plan.label.clone(), socket); }
         let names = names.unwrap_or_else(|| targets.iter().map(|t| self.target_name(t)).collect());
         let marks = targets.iter().zip(names).map(|(t, name)| (t.file.clone(), name)).collect();
         self.state.test_results.start(id, marks);

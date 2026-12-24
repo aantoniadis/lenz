@@ -127,6 +127,9 @@ pub enum InterfaceAction {
     ConfigureSqlMetadata,
     /// Every command's chord, its preset and any displaced binding: rebinding captures the next key.
     Keymap,
+    /// Open the navigation popup on a scope of its own: a list to choose from (Run…, Debug…), or an input whose
+    /// first row acts on what is typed (Evaluate Expression…, Add Watch…). See [`crate::navigation::Scope::standalone`].
+    Choose(crate::navigation::Scope),
 }
 
 impl Session {
@@ -314,6 +317,7 @@ impl Session {
             CommandId::SoftWrap => Command::SetSoftWrap(!state.soft_wrap()),
             CommandId::StickyScroll => Command::SetStickyScroll(!state.sticky_scroll()),
             CommandId::Breadcrumbs => Command::SetBreadcrumbs(!state.breadcrumbs()),
+            CommandId::ToolWindowBar => Command::SetToolWindowBar(!state.tool_window_bar()),
             CommandId::Animations => Command::SetAnimations(!state.animations()),
             CommandId::CanvasSheet => Command::SetCanvasSheet(!state.canvas_sheet()),
             CommandId::HierarchyMarkers => Command::SetHierarchyMarkers(!state.hierarchy_markers()),
@@ -469,6 +473,63 @@ impl Session {
             CommandId::RunLocalChangesTests => Command::RunChangedTests { branch: false },
             CommandId::RunBranchChangesTests => Command::RunChangedTests { branch: true },
             CommandId::OpenDiffOnMismatch => Command::SetOpenDiffOnMismatch(!state.open_diff_on_mismatch()),
+            CommandId::RunConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Run)),
+            CommandId::DebugConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Debug)),
+            CommandId::RunCurrentFile => Command::LaunchFile { debug: false },
+            CommandId::DebugCurrentFile => Command::LaunchFile { debug: true },
+            CommandId::DebugTestAtCaret => Command::DebugTests(crate::session::RunScope::Caret),
+            CommandId::Relaunch => Command::Relaunch,
+            CommandId::ChooseRunConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Configurations)),
+            CommandId::RunSelectedConfiguration => Command::LaunchSelected { debug: false },
+            CommandId::DebugSelectedConfiguration => Command::LaunchSelected { debug: true },
+            CommandId::StopLaunch => Command::StopLaunch,
+            CommandId::EditRunConfigurations => Command::RunDialog(crate::session::DialogCommand::Open(None)),
+            CommandId::OpenRunConfigurationFile => Command::OpenRunConfigurationFile,
+            CommandId::ImportRunConfigurations => Command::ImportRunConfigurations,
+            CommandId::ToggleBreakpoint => Command::ToggleBreakpoint { line: None },
+            CommandId::ClearBreakpoints => Command::ClearBreakpoints,
+            CommandId::Resume => Command::Debug(crate::session::DebugCommand::Resume),
+            CommandId::Pause => Command::Debug(crate::session::DebugCommand::Pause),
+            CommandId::StepOver => Command::Debug(crate::session::DebugCommand::Step(debug_core::Step::Over)),
+            CommandId::StepInto => Command::Debug(crate::session::DebugCommand::Step(debug_core::Step::Into)),
+            CommandId::StepOut => Command::Debug(crate::session::DebugCommand::Step(debug_core::Step::Out)),
+            CommandId::EvaluateExpression => Command::Debug(crate::session::DebugCommand::OpenEvaluate),
+            CommandId::AddWatch => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Watch)),
+            CommandId::ShowDebugger => Command::Debug(crate::session::DebugCommand::Show),
+            CommandId::StopOnExceptions => Command::SetStopOnExceptions(state.setting(CommandId::StopOnExceptions) != Some(true)),
+            CommandId::InlineValues => Command::SetInlineValues(state.setting(CommandId::InlineValues) != Some(true)),
+            CommandId::ViewBreakpoints => Command::Debug(crate::session::DebugCommand::ViewBreakpoints),
+            CommandId::ShowRunWindow => Command::ToggleToolWindow(crate::session::ToolWindow::Run),
+            CommandId::ShowDebugWindow => Command::ToggleToolWindow(crate::session::ToolWindow::Debug),
+            CommandId::MuteBreakpoints => Command::SetBreakpointsMuted(state.setting(CommandId::MuteBreakpoints) != Some(true)),
+            CommandId::FocusOnBreakpoint => Command::SetFocusOnBreakpoint(state.setting(CommandId::FocusOnBreakpoint) != Some(true)),
+            CommandId::EditBreakpointCondition => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Condition)),
+            CommandId::SetLogpoint => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Logpoint)),
+            CommandId::SetHitCount => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::HitCount)),
+            CommandId::ToggleBreakpointEnabled => Command::ToggleBreakpointEnabled,
+            CommandId::RunToCursor => Command::Debug(crate::session::DebugCommand::RunToCursor),
+            CommandId::AttachToDebugger => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Attach)),
+            CommandId::SelectThread => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Threads)),
+            CommandId::CopyDebugValue => match self.selected_debug_value() {
+                Some(value) => Command::CopyText(value),
+                None => return CatalogAction::Disabled("Select a variable in the debug view or the Evaluate window"),
+            },
+            CommandId::CopyDebugName => match self.selected_debug_variable() {
+                Some((name, _)) => Command::CopyText(name),
+                None => return CatalogAction::Disabled("Select a variable in the debug view or the Evaluate window"),
+            },
+            CommandId::WatchDebugValue => match self.selected_debug_variable().and_then(|(_, e)| e) {
+                Some(expression) => Command::Debug(crate::session::DebugCommand::AddWatch(expression)),
+                None => return CatalogAction::Disabled("Select a variable that has an expression in the debug view or the Evaluate window"),
+            },
+            CommandId::EvaluateDebugValue => match self.selected_debug_variable().and_then(|(_, e)| e) {
+                Some(expression) => Command::Debug(crate::session::DebugCommand::EvaluateIn(expression)),
+                None => return CatalogAction::Disabled("Select a variable that has an expression in the debug view or the Evaluate window"),
+            },
+            CommandId::RemoveWatch => match self.selected_watch() {
+                Some(i) => Command::Debug(crate::session::DebugCommand::RemoveWatch(i)),
+                None => return CatalogAction::Disabled("Select a watch in the debug view"),
+            },
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
             CommandId::InstallServer => Command::OpenServerInstall,
@@ -546,8 +607,10 @@ pub enum CommandGroup {
     Find,
     Selection,
     Git,
-    /// Running tests.
+    /// Running tests and Run Configurations.
     Run,
+    /// Breakpoints and the debugger.
+    Debug,
     LanguageServers,
     Sql,
     Application,
@@ -584,7 +647,7 @@ pub enum CommandGroup {
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 39] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Canvas, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 40] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::Debug, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Canvas, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -640,7 +703,7 @@ impl CommandGroup {
             Self::Metadata => Some(Self::Sql),
             Self::Dialect => Some(Self::Sql),
             Self::Keybindings => Some(Self::Application),
-            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::Run | Self::LanguageServers | Self::Sql | Self::Application => None,
+            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::Run | Self::Debug | Self::LanguageServers | Self::Sql | Self::Application => None,
         }
     }
 
@@ -654,6 +717,7 @@ impl CommandGroup {
             Self::Selection => "Edit",
             Self::Git => "Git",
             Self::Run => "Run",
+            Self::Debug => "Debug",
             Self::LanguageServers => "Language Servers",
             Self::Sql => "SQL",
             Self::Application => "Application",
@@ -728,7 +792,7 @@ impl CommandId {
             Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::PinTab => return G::Tabs,
             Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison => return G::Compare,
             Self::SplitRight | Self::SplitDown | Self::Unsplit | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::ToggleExplorer | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::EnlargeFirstPane | Self::EnlargeSecondPane | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog => return G::Layout,
-            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
+            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::ToolWindowBar | Self::HierarchyMarkers | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
             Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports => return G::Folding,
             Self::DocumentationOnHover | Self::AutoCompletion | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting => return G::Hints,
             Self::LocateFile | Self::RunExplorerTests | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile => return G::Explorer,
@@ -758,7 +822,7 @@ impl CommandId {
             | Self::NewScratch | Self::ScratchFiles | Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::Close | Self::PinTab | Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp
             | Self::ReadOnlyMode | Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison
             | Self::ResolveExternalChange => G::File,
-            Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
+            Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::ToolWindowBar | Self::HierarchyMarkers | Self::Outline
             | Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports
             | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
             | Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell
@@ -794,7 +858,11 @@ impl CommandId {
             | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => G::Sql,
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
-            | Self::OpenDiffOnMismatch => G::Run,
+            | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
+            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
+            Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
+            | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
+            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::CopyDebugName | Self::WatchDebugValue | Self::EvaluateDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread => G::Debug,
             Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiFeatures | Self::CloseWindow | Self::QuitAll
@@ -819,7 +887,9 @@ impl CommandId {
             | Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent
             | Self::NextTerminal | Self::PreviousTerminal | Self::FindAction | Self::CloseTerminal | Self::StopTerminal
             | Self::RenameTerminal | Self::RestartTerminal | Self::CopyTerminalSelection | Self::FindTerminal
-            | Self::PasteTerminalPath | Self::SendSelectionToTerminal)
+            | Self::PasteTerminalPath | Self::SendSelectionToTerminal
+            // A debugged server's log is in the terminal: its controls work from there.
+            | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut | Self::StopLaunch | Self::RunToCursor)
     }
 
     /// The fixed editing keys adapters map as text input themselves. Semantic commands take their keys from the

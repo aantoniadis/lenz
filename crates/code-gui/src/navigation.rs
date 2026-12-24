@@ -142,7 +142,7 @@ impl ReaderView {
                     self.dispatch(Command::ForgetNavigation { revision, index }, cx);
                 }
             }
-            "tab" if scope != Scope::Recent => {
+            "tab" if !scope.standalone() => {
                 let i = Scope::ALL.iter().position(|s| *s == scope).unwrap_or(0);
                 scope = Scope::ALL[(i + if m.shift { 3 } else { 1 }) % 4];
                 self.update_navigation(scope, query, Some(caret), cx);
@@ -189,7 +189,7 @@ impl ReaderView {
     fn navigation_scopes(&self) -> Vec<(f32, f32)> {
         let Some(search) = self.session.state().navigation() else { return Vec::new() };
         let mut x = ui_scale(PAD);
-        let scopes = if search.scope == Scope::Recent { &[Scope::Recent][..] } else { &Scope::ALL[..] };
+        let scopes = if search.scope.standalone() { std::slice::from_ref(&search.scope) } else { &Scope::ALL[..] };
         scopes.iter().map(|scope| {
             let from = x;
             x += self.ui.width(scope.label(), ui_size(), false) + ui_scale(18.0);
@@ -199,7 +199,7 @@ impl ReaderView {
 
     /// The scope whose button is at `x`, `y` from the popup's corner.
     fn navigation_scope_at(&self, x: f32, y: f32) -> Option<usize> {
-        if self.session.state().navigation()?.scope == Scope::Recent || !(0.0..ui_scale(SCOPES)).contains(&y) { return None; }
+        if self.session.state().navigation()?.scope.standalone() || !(0.0..ui_scale(SCOPES)).contains(&y) { return None; }
         self.navigation_scopes().iter().position(|(a, b)| (*a..*b).contains(&x))
     }
 
@@ -283,7 +283,7 @@ impl ReaderView {
 
     pub(super) fn navigation_rows(&self) -> Vec<(String, Option<&'static str>)> {
         let Some(search) = self.session.state().navigation() else { return Vec::new() };
-        let heading = if search.scope == Scope::Recent { search.scope.label().to_string() } else { Scope::ALL.iter().map(|s| if *s == search.scope { format!("[{}]", s.label()) } else { s.label().to_string() }).collect::<Vec<_>>().join("  ") };
+        let heading = if search.scope.standalone() { search.scope.label().to_string() } else { Scope::ALL.iter().map(|s| if *s == search.scope { format!("[{}]", s.label()) } else { s.label().to_string() }).collect::<Vec<_>>().join("  ") };
         let mut rows = vec![(heading, None), (format!("Search › {}", search.query), None), (self.session.navigation_status(), None)];
         rows.extend(search.rows.iter().map(|r| (format!("{} — {}{}", code_core::chrome::toggle_text(&r.label, r.on), r.detail, navigation_shortcut(r).map_or(String::new(), |k| format!(" · {k}"))), r.disabled)));
         rows
@@ -301,7 +301,7 @@ impl Frame {
         let (k, body, small) = (ui_scale(1.0), ui_size(), ui_scale(12.0));
         lenz_gpui::popup::surface(window, x, y, w, h, p);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-            let scopes = if self.scope == Scope::Recent { &[Scope::Recent][..] } else { &Scope::ALL[..] };
+            let scopes = if self.scope.standalone() { std::slice::from_ref(&self.scope) } else { &Scope::ALL[..] };
             let high = SCOPES * k;
             for (i, (scope, (a, b))) in scopes.iter().zip(&self.scopes).enumerate() {
                 let (chosen, hovered) = (*scope == self.scope && scopes.len() > 1, self.hover_tab == Some(i));
@@ -357,7 +357,17 @@ impl Frame {
             let foot = y + h - FOOTER * k;
             lenz_gpui::fill(window, x, foot, w, FOOTER * k, bg);
             lenz_gpui::fill(window, x, foot, w, 1.0, line);
-            let keys = match self.scope { Scope::Actions => "Enter to run    Esc to close", Scope::Recent => "Enter to open    Delete to forget    Esc to close", _ => "Enter to open    Esc to close" };
+            let keys = match self.scope {
+                Scope::Actions | Scope::Run => "Enter to run    Esc to close",
+                Scope::Recent => "Enter to open    Delete to forget    Esc to close",
+                Scope::Debug => "Enter to debug    Esc to close",
+                Scope::Evaluate => "Enter to evaluate    Esc to close",
+                Scope::Watch => "Enter to watch    Esc to close",
+                Scope::Condition | Scope::Logpoint | Scope::HitCount => "Enter to set    Esc to close",
+                Scope::Attach => "Enter to attach    Esc to close",
+                Scope::Threads | Scope::Configurations => "Enter to choose    Esc to close",
+                Scope::All | Scope::Files | Scope::Symbols => "Enter to open    Esc to close",
+            };
             let keys_w = ui.width(keys, small, false);
             // What was found, and what the results leave out, before the keys where both do not fit.
             let status = ui.fit(&self.status, small, false, w - 34.0 * k);

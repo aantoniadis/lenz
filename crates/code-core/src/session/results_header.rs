@@ -48,6 +48,12 @@ impl Session {
     pub fn results_controls(&self) -> Vec<(CommandId, &'static str)> {
         let Some(r) = self.state.results() else { return Vec::new() };
         let mut controls = Vec::new();
+        if r.kind == ResultsKind::Debug {
+            // The debug toolbar, as RubyMine's: every control, those that cannot run now dimmed (their tooltips say why).
+            controls.extend(crate::session::DebugTool::ALL.map(|t| (t.command(), t.label())));
+            controls.extend([(CommandId::ToggleResults, "Hide"), (CommandId::CloseResults, "×")]);
+            return controls;
+        }
         if !self.results_back.is_empty() || !self.results_forward.is_empty() {
             controls.extend([(CommandId::PreviousResults, "‹"), (CommandId::NextResults, "›")]);
         }
@@ -150,6 +156,18 @@ impl Session {
                 h.title = format!("Equally good matches for {}", r.query());
                 h.detail = count(r.hits().len(), "file");
                 h.hint = open.to_string();
+            }
+            ResultsKind::Debug => {
+                let (title, detail) = self.state.debug_headline().unwrap_or_else(|| ("Breakpoints".into(), "nothing debugged yet".into()));
+                h.title = title;
+                h.detail = detail;
+                let key = |id: CommandId| self.key_hint(id).map(|k| format!(" ({k})")).unwrap_or_default();
+                // The keys that apply now.
+                h.hint = match self.state.debug().map(|d| d.debugger.status()) {
+                    Some(debug_core::Status::Stopped) => "Tab: evaluate · Enter: open a frame".to_owned(),
+                    Some(debug_core::Status::Running | debug_core::Status::Starting) => format!("Pause{} stops it where it is", key(CommandId::Pause)),
+                    Some(debug_core::Status::Ended) | None => "Enter: open a breakpoint's line".into(),
+                };
             }
             ResultsKind::Tests => {
                 h.title = "Test results".into();
