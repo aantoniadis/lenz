@@ -4,7 +4,8 @@
 
 use crate::run_config::{GROUPS, Kind, ruby::MINITEST};
 use crate::test_run::Selector;
-use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle};
+use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle, Want, detect, parse_with};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The framework of a test written in `style` in project-relative file `rel`. For a language with several that run the same
@@ -47,6 +48,13 @@ pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Sel
         }
         _ => None,
     }
+}
+
+/// The tests of the file at `path` as it is on disk; `None` where its language has none, or it cannot be read.
+pub(crate) fn read(path: &Path) -> Option<TabTests> {
+    let text = crate::run_config::blood::text(path);
+    let found = parse_with(detect(path, "")?, text.into(), Want { tests: true, ..Want::default() }, || true)?.tests?;
+    (!found.items.is_empty()).then(|| TabTests::new(Arc::new(found), 1))
 }
 
 /// The tests of one tab's text.
@@ -186,11 +194,20 @@ pub fn short_name(test: &Test<'_>) -> String {
 mod tests {
     use super::*;
     use crate::run_config::{go::GO_TEST, java::JUNIT, javascript::VITEST, python::PYTEST, ruby::RSPEC, rust::CARGO_TEST};
-    use lenz_content::highlight::{Language, Want, parse_with};
+    use lenz_content::highlight::Language;
 
     fn parsed(src: &str, version: u64) -> TabTests {
         let items = parse_with(Language::Ruby, src.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).unwrap();
         TabTests::new(Arc::new(items), version)
+    }
+
+    #[test]
+    fn a_file_is_read_as_it_is_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| { std::fs::write(d.path().join(name), text).unwrap(); d.path().join(name) };
+        let tests = read(&file("a_spec.rb", "describe 'A' do\n  it 'b' do\n  end\nend\n")).unwrap();
+        assert_eq!(tests.iter().map(|t| (t.item.name.as_str(), t.first_line)).collect::<Vec<_>>(), [("A", 0), ("A b", 1)]);
+        assert!(read(&file("a.rb", "class A\nend\n")).is_none() && read(&file("a.txt", "describe 'A' do")).is_none() && read(&d.path().join("gone_spec.rb")).is_none());
     }
 
     #[test]
