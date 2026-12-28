@@ -871,7 +871,7 @@ impl Session {
                 _ if self.state.run_selected.as_deref().is_some_and(|n| self.all_run(n)) => Some("It is already running"),
                 // An entry Lenz cannot use says its own reason when it is run.
                 _ if id == CommandId::DebugSelectedConfiguration => self.state.runs.configurations.iter().find(|c| Some(&c.name) == self.state.run_selected.as_ref())
-                    .and_then(|c| run_config::undebuggable(c, &self.state.runs, &self.state.found)),
+                    .map_or_else(|| self.test_runs.listed(self.state.run_selected.as_deref()?)?.undebugged(&self.state.found), |c| run_config::undebuggable(c, &self.state.runs, &self.state.found)),
                 _ => None,
             },
             CommandId::StopLaunch => self.to_stop(&On::Focus).err(),

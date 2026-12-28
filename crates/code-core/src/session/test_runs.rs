@@ -26,6 +26,8 @@ pub(super) struct TestRuns {
     next: u64,
     run: Option<Run>,
     last: Option<Last>,
+    /// The last tests that ran without a configuration: an entry of the run lists, as IntelliJ's temporary configuration.
+    pub(super) listed: Option<Listed>,
     dir: Option<PrivateDir>,
     /// Lenz Diff opens for this failure (file, name) when the adapter next asks.
     pub(super) difference: Option<(PathBuf, String)>,
@@ -44,6 +46,28 @@ pub(super) enum Last {
     Targets(Vec<TestGroup>),
     /// A Run Configuration of a test framework.
     Configuration(Box<Configuration>),
+}
+
+/// Tests that ran, as the run lists offer them again.
+pub(super) struct Listed {
+    pub(super) name: String,
+    groups: Vec<TestGroup>,
+}
+
+impl Listed {
+    fn kind(&self) -> Option<Kind> {
+        Some(self.groups.first()?.targets.first()?.framework)
+    }
+
+    pub(super) fn icon(&self) -> Option<run_config::Icon> {
+        self.kind().map(|k| k.icon)
+    }
+
+    /// Why they cannot be debugged.
+    pub(super) fn undebugged(&self, found: &run_config::Found) -> Option<&'static str> {
+        if self.groups.len() > 1 { return Some("They run in several programs: debug the tests of one") }
+        run_config::undebugged_tests(self.kind()?, found)
+    }
 }
 
 /// Tests one command runs: one framework in one project.
@@ -135,14 +159,24 @@ impl TestRuns {
         self.next
     }
 
-    /// Another folder opened: the last run's configuration is not of it (its tests, by their whole paths, still run).
+    /// Another folder opened: the last run's configuration is not of it (its tests, by their whole paths, still run), and
+    /// its lists do not have the tests of this one.
     pub(super) fn forget_configuration(&mut self) {
         self.last.take_if(|l| matches!(l, Last::Configuration(_)));
+        self.listed = None;
     }
 
-    /// The configuration the last run was of.
-    pub(super) fn configuration(&self) -> Option<&str> {
-        match &self.last { Some(Last::Configuration(c)) => Some(&c.name), _ => None }
+    /// What the run lists call the last run.
+    pub(super) fn name(&self) -> Option<&str> {
+        match self.last.as_ref()? {
+            Last::Configuration(c) => Some(&c.name),
+            Last::Targets(_) => self.listed.as_ref().map(|l| &*l.name),
+        }
+    }
+
+    /// The tests that the run lists call `name`.
+    pub(super) fn listed(&self, name: &str) -> Option<&Listed> {
+        self.listed.as_ref().filter(|l| l.name == name)
     }
 
     pub(super) fn configuration_mut(&mut self) -> Option<&mut Configuration> {
@@ -634,6 +668,14 @@ impl Session {
     /// `run` started: `marks` (files, and the test in each) show as running, and `last` is what Rerun runs again.
     fn run_started(&mut self, run: Run, marks: Vec<(PathBuf, Option<String>)>, last: Last) {
         self.state.test_results.start(run.id, marks);
+        if let Last::Targets(groups) = &last {
+            // The run widget follows it, as it does a configuration that was run; it has one name, run or debugged.
+            let label = run.label();
+            let name = label.strip_prefix("Debug ").unwrap_or(&label).to_owned();
+            self.state.run_selected = Some(name.clone());
+            // A configuration of that name is what the name means.
+            self.test_runs.listed = (!self.state.runs.has(&name)).then(|| Listed { name, groups: groups.clone() });
+        }
         self.test_runs.last = Some(last);
         self.test_runs.failure = None;
         self.begin_test_view(run.id);
@@ -773,6 +815,21 @@ impl Session {
         }
         groups.sort_by_key(|((i, _), _)| *i);
         groups.into_iter().map(|(_, group)| group).collect()
+    }
+
+    /// Runs, or debugs, the tests that the run lists call `name`.
+    pub(super) fn launch_listed(&mut self, name: &str, debug: bool) -> Option<Effect> {
+        let tests = self.test_runs.listed(name)?;
+        let (why, last) = (tests.undebugged(&self.state.found).filter(|_| debug), Last::Targets(tests.groups.clone()));
+        Some(match why { Some(why) => self.launch_refused(why), None => self.repeat(last, debug) })
+    }
+
+    /// Runs `last` again, or debugs it.
+    pub(super) fn repeat(&mut self, last: Last, debug: bool) -> Effect {
+        self.test_runs.debug_next = debug;
+        let effect = self.run_again(last);
+        self.test_runs.debug_next = false;
+        effect
     }
 
     pub(super) fn run_again(&mut self, last: Last) -> Effect {

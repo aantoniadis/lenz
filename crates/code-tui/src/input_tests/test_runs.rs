@@ -427,3 +427,31 @@ fn a_right_click_on_a_run_control_offers_run_and_debug() {
     settle(&mut a, |a| !a.session.state().test_results().running());
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
 }
+
+#[test]
+fn the_last_tests_run_again_from_the_run_widget_and_its_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = spec_project(dir.path(), SPEC);
+    let args = || std::fs::read_to_string(dir.path().join("args")).unwrap_or_default();
+    let cell = |a: &App, id: CommandId| a.layout.controls.iter().find(|(i, _)| *i == id).map(|(_, r)| *r);
+    a.run(CommandId::RunTestsInFile);
+    draw_screen(&mut a, 140, 30);
+    assert!(cell(&a, CommandId::StopLaunch).is_some(), "it is stopped there");
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.lines().next().unwrap().contains(" RSpec: spec/api_spec.rb ▾ "), "{screen}");
+    // Run in the widget.
+    std::fs::remove_file(dir.path().join("args")).unwrap();
+    let run = cell(&a, CommandId::RunSelectedConfiguration).unwrap();
+    click(&mut a, run.x + 1, run.y);
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(args(), "spec/api_spec.rb\n");
+    // First in Run…, where Enter runs it.
+    std::fs::remove_file(dir.path().join("args")).unwrap();
+    a.run(CommandId::RunConfiguration);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.contains("RSpec: spec/api_spec.rb") && screen.contains("last test run"), "{screen}");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(args(), "spec/api_spec.rb\n");
+}

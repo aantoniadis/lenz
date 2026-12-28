@@ -413,3 +413,34 @@ fn gui_a_right_click_on_a_run_control_offers_run_and_debug(cx: &mut TestAppConte
     settle(cx, &f, |r| !running(r));
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
 }
+
+#[gpui::test]
+fn gui_the_last_tests_run_again_from_the_run_widget_and_its_list(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let window = crate::testing::window(cx, &f.view);
+    let mut v = VisualTestContext::from_window(window.into(), cx);
+    v.simulate_resize(size(px(1200.0), px(600.0)));
+    let button = |v: &mut VisualTestContext, id: CommandId| {
+        draw(v);
+        f.view.read_with(v, |r, _| r.nav_buttons().into_iter().find(|b| b.2 == id).map(|b| (point(px((b.0 + b.1) / 2.0), px(crate::frame::toolbar_h() / 2.0)), b.4)))
+    };
+    let args = || std::fs::read_to_string(root.join("args")).unwrap_or_default();
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunTests(code_core::session::RunScope::File), cx));
+    assert!(button(&mut v, CommandId::StopLaunch).is_some(), "it is stopped there");
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(button(&mut v, CommandId::ChooseRunConfiguration).unwrap().1, "RSpec: spec/api_spec.rb");
+    // Run in the widget.
+    std::fs::remove_file(root.join("args")).unwrap();
+    let run = button(&mut v, CommandId::RunSelectedConfiguration).unwrap().0;
+    v.simulate_click(run, Modifiers::default());
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(args(), "spec/api_spec.rb\n");
+    // First in Run…, where Enter runs it.
+    std::fs::remove_file(root.join("args")).unwrap();
+    v.update(|w, cx| f.view.update(cx, |r, cx| r.run(CommandId::RunConfiguration, w, cx)));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| { let row = &r.session().state().navigation().unwrap().rows[0]; row.label == "RSpec: spec/api_spec.rb" && row.detail == "last test run" }));
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(args(), "spec/api_spec.rb\n");
+}

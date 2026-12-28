@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::{On, Running};
+use crate::session::{On, RunWidget, Running};
 use crate::terminal::Panel;
 use crate::test_results::Mark;
 use crate::test_results::Outcome;
@@ -1173,4 +1173,122 @@ fn a_host_hiding_run_shows_no_test_controls_and_a_line_click_starts_nothing() {
     assert!(!s.state().test_results().running() && !s.state().terminal().view(Panel::Run).shown(), "no run starts");
     s.dispatch(Command::SetHost(None));
     assert!(s.state().has_test_controls(tab));
+}
+
+/// The rows of the list `scope`, each with what is said beside its name.
+fn listed(s: &mut Session, scope: crate::navigation::Scope) -> Vec<(String, String)> {
+    super::run_debug::choices(s, scope).into_iter().map(|r| (r.label, r.detail)).collect()
+}
+
+#[test]
+fn the_last_tests_are_chosen_in_the_run_widget_and_first_in_its_lists() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    let before = listed(&mut s, Scope::Configurations).len();
+    s.dispatch(Command::RunTests(RunScope::File));
+    let file = "RSpec: spec/api_spec.rb".to_owned();
+    assert_eq!(s.run_widget(), RunWidget { name: Some(file.clone()), running: Some(Running::Runs), buttons: vec![CommandId::Relaunch, CommandId::DebugSelectedConfiguration, CommandId::StopLaunch] });
+    assert_eq!(listed(&mut s, Scope::Configurations)[0], (file.clone(), "running · selected · last test run".into()));
+    test_run_over(&mut s);
+    assert_eq!(s.run_widget(), RunWidget { name: Some(file.clone()), running: None, buttons: vec![CommandId::RunSelectedConfiguration, CommandId::DebugSelectedConfiguration] });
+    let all = listed(&mut s, Scope::Configurations);
+    assert_eq!((all.len(), &all[0]), (before + 1, &(file.clone(), "selected · last test run".into())));
+    assert_eq!(listed(&mut s, Scope::Run)[0], (file.clone(), "last test run".into()));
+
+    // The next run takes its place.
+    caret_to(&mut s, 3);
+    s.dispatch(Command::RunTests(RunScope::Caret));
+    test_run_over(&mut s);
+    let caret = s.run_widget().name.unwrap();
+    let all = listed(&mut s, Scope::Configurations);
+    assert!(caret != file && all.len() == before + 1 && all[0].0 == caret, "{caret}: {all:?}");
+
+    // One of a configuration has its own entry: the tests before it keep theirs, and can be chosen again.
+    s.dispatch(Command::Launch { name: "Api".into(), debug: false });
+    test_run_over(&mut s);
+    assert_eq!(s.run_widget().name.as_deref(), Some("Api"));
+    let all = listed(&mut s, Scope::Configurations);
+    assert_eq!((all.len(), &all[0]), (before + 1, &(caret.clone(), "last test run".into())));
+    s.dispatch(Command::SelectRunConfiguration(caret.clone()));
+    s.reread_runs();
+    assert_eq!(s.run_widget().name, Some(caret), "also when the project's file is read again");
+}
+
+#[test]
+fn the_last_tests_run_debug_and_stop_from_the_run_widget() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
+    ruby_provider_env(&mut s, &root, serde_json::json!({"PATH": path}));
+    caret_to(&mut s, 3);
+    s.dispatch(Command::RunTests(RunScope::Caret));
+    test_run_over(&mut s);
+    let name = s.run_widget().name.unwrap();
+    let args = |root: &Path| std::fs::read_to_string(root.join("args")).unwrap_or_default();
+    let first = args(&root);
+    // Another program and another file's tests in front change nothing of it.
+    open(&mut s, Command::Open(root.join("spec/other_spec.rb")), "other_spec.rb");
+    for command in [Command::LaunchSelected { debug: false }, Command::Launch { name: name.clone(), debug: false }] {
+        std::fs::remove_file(root.join("args")).unwrap();
+        s.dispatch(command);
+        assert!(s.state().test_results().running(), "{:?}", s.state().messages);
+        test_run_over(&mut s);
+        assert_eq!(args(&root), first);
+    }
+    assert_eq!(super::run_debug::choices(&mut s, Scope::Debug)[0].disabled, None);
+    s.dispatch(Command::Launch { name: name.clone(), debug: true });
+    assert_eq!((s.running(&name), s.run_widget().name), (Some(Running::Debugged), Some(name.clone())), "{:?}", s.state().messages);
+    settle(&mut s, |s| !s.state().test_results().running() && s.disabled(CommandId::StopLaunch).is_some());
+    assert_eq!(s.running(&name), None);
+
+    std::fs::write(root.join("bin/rspec"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+    for debug in [false, true] {
+        s.dispatch(Command::Launch { name: name.clone(), debug });
+        assert_eq!(s.running(&name), Some(if debug { Running::Debugged } else { Running::Runs }), "{:?}", s.state().messages);
+        s.dispatch(Command::StopLaunch(On::Named(name.clone())));
+        settle(&mut s, |s| !s.state().test_results().running() && s.disabled(CommandId::StopLaunch).is_some());
+        assert_eq!(s.running(&name), None);
+    }
+}
+
+#[test]
+fn the_last_tests_leave_the_run_lists_with_their_folder() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    s.dispatch(Command::RunTests(RunScope::File));
+    test_run_over(&mut s);
+    let other = root.join("tools");
+    s.dispatch(Command::OpenRoot(other.clone()));
+    settle(&mut s, |s| s.state().project().is_some_and(|p| p.root() == other));
+    assert_eq!(s.run_widget().name, None);
+    assert!(listed(&mut s, Scope::Run).iter().all(|(name, _)| !name.starts_with("RSpec: ")));
+    s.dispatch(Command::Launch { name: "RSpec: spec/api_spec.rb".into(), debug: false });
+    assert!(!s.state().test_results().running());
+}
+
+#[test]
+fn tests_of_two_frameworks_say_why_they_are_not_debugged_together() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    stand_in_runner(&root, "rspec", false, &RSPEC_RESULTS);
+    stand_in_runner(&root, "rails", false, &MINITEST_RESULTS);
+    let mut s = project_with_two_frameworks(&root);
+    s.dispatch(Command::RunTests(RunScope::Explorer));
+    test_run_over(&mut s);
+    assert_eq!(s.run_widget().name.as_deref(), Some("Tests (2 groups)"));
+    let why = "They run in several programs: debug the tests of one";
+    assert_eq!(super::run_debug::choices(&mut s, Scope::Debug)[0].disabled, Some(why));
+    assert_eq!(s.disabled(CommandId::DebugSelectedConfiguration), Some(why));
+    s.dispatch(Command::Launch { name: "Tests (2 groups)".into(), debug: true });
+    assert!(!s.state().test_results().running() && s.state().messages.last().is_some_and(|m| m.contains(why)), "{:?}", s.state().messages);
+    s.dispatch(Command::LaunchSelected { debug: false });
+    test_run_over(&mut s);
+    assert_eq!(order(&root).len(), 8, "both ran again");
 }

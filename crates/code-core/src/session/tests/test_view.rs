@@ -726,7 +726,6 @@ fn show_test_results_brings_the_list_back() {
     s.dispatch(Command::Terminal(T::New));
     back(&mut s, "a shell");
     // Another program's tab in the Run window.
-    settle(&mut s, |s| s.state().run_selected() == Some("Say"));
     s.dispatch(Command::Launch { name: "Say".into(), debug: false });
     settle(&mut s, |s| s.state().terminal().view(Panel::Run).active().is_some_and(|t| t.label() == "Say" && !t.running()));
     s.dispatch(Command::Terminal(T::Focus(false)));

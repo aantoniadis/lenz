@@ -11483,8 +11483,12 @@ impl Session {
         let undebugged: Vec<_> = configurations.configurations.iter().map(|c| (scope == navigation::Scope::Debug).then(|| crate::run_config::undebuggable(c, &configurations, &self.state.found)).flatten()).collect();
         // Those that can run, each with its command, then the file's entries Lenz cannot use, each with its reason.
         let unusable = configurations.broken.into_iter().map(|b| (b.name, b.why));
+        // The last tests that ran are first: run again as a configuration is.
+        let tests = self.test_runs.listed.as_ref().filter(|_| matches!(scope, navigation::Scope::Run | navigation::Scope::Debug | navigation::Scope::Configurations));
+        let chosen = |name: &str| scope == navigation::Scope::Configurations && self.state.run_selected.as_deref() == Some(name);
         let snapshot = Snapshot {
-            runs: configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) })
+            runs: tests.map(|t| navigation::RunRow { icon: t.icon(), disabled: (scope == navigation::Scope::Debug).then(|| t.undebugged(&self.state.found)).flatten(), running: self.running(&t.name) }).into_iter()
+                .chain(configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) }))
                 .chain(unusable.clone().map(|(name, _)| navigation::RunRow { icon: None, disabled: cannot_run, running: self.running(&name) })).collect(),
             sessions: if scope == navigation::Scope::Sessions { self.state.debug_sessions() } else { Vec::new() },
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
@@ -11494,12 +11498,12 @@ impl Session {
             actions: if matches!(scope, navigation::Scope::All | navigation::Scope::Actions) { self.actions() } else { Vec::new() },
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
-            choices: match scope {
+            choices: tests.map(|t| (t.name.clone(), if chosen(&t.name) { "selected · last test run".into() } else { "last test run".into() })).into_iter().chain(match scope {
                 navigation::Scope::Run | navigation::Scope::Debug => configurations.configurations.into_iter().map(|c| { let d = c.detail(); (c.name, d) }).chain(unusable).collect(),
                 // The chosen one says so; the current file's script is Run Current File's, not a choice here.
                 navigation::Scope::Configurations => configurations.configurations.into_iter().map(|c| {
                     let d = c.detail();
-                    let detail = if self.state.run_selected.as_deref() == Some(c.name.as_str()) { format!("selected · {d}") } else { d };
+                    let detail = if chosen(&c.name) { format!("selected · {d}") } else { d };
                     (c.name, detail)
                 }).chain(unusable).collect(),
                 navigation::Scope::Condition => self.caret_breakpoint_texts(navigation::BreakpointField::Condition),
@@ -11512,7 +11516,7 @@ impl Session {
                 navigation::Scope::Attach => crate::run_config::debuggable().into_iter().map(|d| (format!("Ruby {}: {}", d.pid, d.what), d.socket.to_string_lossy().into_owned())).collect(),
                 navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),
                 _ => Vec::new(),
-            },
+            }).collect(),
         };
         // Recent files and actions are few, and so are a standalone scope's choices: listed at once, so that a name typed
         // and Enter right after it runs.
