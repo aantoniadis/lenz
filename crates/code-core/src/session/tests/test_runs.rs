@@ -244,6 +244,122 @@ fn stand_in_runner(root: &Path, name: &str, waits: bool, results: &[(&str, u32, 
     std::fs::set_permissions(root.join("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A `bin/rspec` that reports `events` (without their `file`, which is the spec) and then runs `end`.
+fn reporting(root: &Path, events: &[&str], end: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let file = root.join("spec/api_spec.rb").display().to_string();
+    let mut script = "#!/bin/sh\n".to_owned();
+    for event in events { script.push_str(&format!("echo '{{\"file\":\"{file}\",{event}}}' >> \"$LENZ_TEST_REPORT\"\n")) }
+    script.push_str(&format!("echo \"$*\" >> ran\necho reported\n{end}\n"));
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), script).unwrap();
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The last run's results of the spec: each one's name, line and outcome.
+fn last_results(s: &Session, root: &Path) -> Vec<(String, u32, Outcome)> {
+    s.state().test_results().last_entries(&root.join("spec/api_spec.rb")).map(|e| (e.name.clone(), e.line, e.outcome)).collect()
+}
+
+/// A loop writes two tests on one line: the later one's pass does not hide the failure, for the mark and for Rerun Failed.
+#[test]
+fn examples_of_a_loop_keep_every_result() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let spec = "RSpec.describe \"Api\" do\n  [1, 2].each do |n|\n    # both\n    it \"adds #{n}\" do\n    end\n  end\nend\n";
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api adds 1","status":"failed","message":"no""#, r#""event":"example","line":4,"name":"Api adds 2","status":"passed""#], "exit 1");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", spec)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(last_results(&s, &root), [("Api adds 1".into(), 4, Outcome::Failed), ("Api adds 2".into(), 4, Outcome::Passed)]);
+    assert_eq!(marks(&s), [(0, '✗'), (3, '✗')]);
+    assert_eq!(s.state().test_results().failures().map(|(_, e)| e.name.as_str()).collect::<Vec<_>>(), ["Api adds 1"]);
+    // Both failed: their line runs both again, once.
+    reporting(&root, &[1, 2].map(|n| format!(r#""event":"example","line":4,"name":"Api adds {n}","status":"failed","message":"no""#)).each_ref().map(|e| e.as_str()), "exit 1");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(s.state().test_results().failures().count(), 2);
+    // Neither old result is left, and while it runs the mark says so.
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api adds 1","status":"passed""#], "exit 0");
+    std::fs::remove_file(root.join("ran")).unwrap();
+    s.dispatch(Command::RerunTests { failed: true });
+    assert_eq!(marks(&s), [(0, '●'), (3, '●')]);
+    settle(&mut s, |s| !s.state().test_results().running());
+    let ran = std::fs::read_to_string(root.join("ran")).unwrap();
+    assert!(ran.trim().ends_with("spec/api_spec.rb:4") && ran.matches("api_spec.rb").count() == 1, "{ran}");
+    assert_eq!(last_results(&s, &root), [("Api adds 1".into(), 4, Outcome::Passed)]);
+    assert_eq!(marks(&s), [(0, '✓'), (3, '✓')]);
+}
+
+#[test]
+fn two_examples_of_one_name_keep_both_results() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let spec = "RSpec.describe \"Api\" do\n\n\n  it \"works\" do\n  end\n\n\n  it \"works\" do\n  end\nend\n";
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api works","status":"failed","message":"no""#, r#""event":"example","line":8,"name":"Api works","status":"passed""#], "exit 1");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", spec)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(last_results(&s, &root), [("Api works".into(), 4, Outcome::Failed), ("Api works".into(), 8, Outcome::Passed)]);
+    assert_eq!(marks(&s), [(0, '✗'), (3, '✗'), (7, '✓')]);
+    assert_eq!(s.state().test_results().failures().map(|(_, e)| e.line).collect::<Vec<_>>(), [4]);
+}
+
+/// What Stop interrupted did not fail; what a crash interrupted did.
+#[test]
+fn a_stopped_test_is_no_failure() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let begins = [r#""event":"example","line":8,"name":"Api passes","status":"passed""#, r#""event":"begin","line":4,"name":"Api matches""#];
+    reporting(&root, &begins, "exec sleep 30");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    for stop in [Command::StopTestRun, Command::StopLaunch(On::Tab)] {
+        let _ = std::fs::remove_file(root.join("ran"));
+        s.dispatch(Command::RunTests(RunScope::File));
+        settle(&mut s, |s| root.join("ran").exists() && s.state().test_results().begun().len() == 1);
+        assert_eq!(s.state().test_results().begun()[0], (root.join("spec/api_spec.rb"), 4, "Api matches".into()));
+        s.dispatch(stop);
+        settle(&mut s, |s| !s.state().test_results().running());
+        assert_eq!(last_results(&s, &root), [("Api passes".into(), 8, Outcome::Passed), ("Api matches".into(), 4, Outcome::Stopped)]);
+        assert_eq!(s.state().test_results().failures().count(), 0);
+        assert_eq!(s.disabled(CommandId::RerunFailedTests), Some("No failed tests in the last run"));
+        assert_eq!(marks(&s), [(2, '✓'), (3, '▶'), (7, '✓')]);
+        assert_eq!(s.state().test_results().last_summary(), crate::test_results::Summary { passed: 1, failed: 0, skipped: 0 });
+    }
+}
+
+#[test]
+fn a_crashed_test_is_still_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    reporting(&root, &[r#""event":"begin","line":4,"name":"Api matches""#], "exit 1");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(last_results(&s, &root), [("Api matches".into(), 4, Outcome::Error)]);
+    let messages: Vec<_> = s.state().test_results().failures().map(|(_, e)| e.message.clone()).collect();
+    assert_eq!(messages, [Some("It did not finish".to_owned())]);
+    assert!(s.state().test_results().begun().is_empty());
+}
+
+/// The run's files stay known when it ends, also those that nothing was reported of.
+#[test]
+fn the_files_of_the_last_run_stay_when_it_ends() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api matches","status":"passed""#], "while [ ! -e go ]; do sleep 0.02; done");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("spec/tax_spec.rb", SPEC)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::Directory));
+    let files = [root.join("spec/api_spec.rb"), root.join("spec/tax_spec.rb")];
+    settle(&mut s, |s| !last_results(s, &root).is_empty());
+    let results = s.state().test_results();
+    assert!(results.last_files().iter().eq(&files) && files.iter().all(|f| results.still_runs(f)), "{:?}", results.last_files());
+    std::fs::write(root.join("go"), "").unwrap();
+    settle(&mut s, |s| !s.state().test_results().running());
+    let results = s.state().test_results();
+    assert!(results.last_files().iter().eq(&files) && !files.iter().any(|f| results.still_runs(f)), "{:?}", results.last_files());
+}
+
 /// The runners' starts and ends, without what they ran.
 fn order(root: &Path) -> Vec<String> {
     std::fs::read_to_string(root.join("order")).unwrap_or_default().lines().map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect()

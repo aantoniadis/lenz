@@ -96,7 +96,7 @@ fn paint_run_mark(window: &mut Window, x: f32, y: f32, line_h: f32, mark: code_c
         Mark::Ended(Outcome::Passed) => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.95, 0.05)); p.line_to(at(-0.3, 0.7)); p.line_to(at(0.95, -0.75)); p }
         Mark::Ended(Outcome::Failed | Outcome::Error) => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.75, -0.75)); p.line_to(at(0.75, 0.75)); p.move_to(at(0.75, -0.75)); p.line_to(at(-0.75, 0.75)); p }
         Mark::Running => return circle(window, r * 1.5, color, px(0.0)),
-        Mark::Ended(Outcome::Skipped) => return circle(window, r * 1.7, gpui::transparent_black(), stroke),
+        Mark::Ended(Outcome::Skipped | Outcome::Stopped) => return circle(window, r * 1.7, gpui::transparent_black(), stroke),
     };
     if let Ok(path) = path.build() { window.paint_path(path, color); }
 }

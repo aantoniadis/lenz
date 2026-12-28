@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::terminal::Panel;
+use crate::test_results::Outcome;
 
 const CART_TEST: &str = "package store
 
@@ -258,4 +259,36 @@ fn a_package_that_does_not_compile_is_one_error_at_its_line() {
     go_says(&root, &STORE_FAILS.replace("FAIL:", "PASS:"));
     assert_eq!(ran(&mut s, &root, Command::RerunTests { failed: true }), go_test(&["./store"]));
     assert!(!listed(&mut s).iter().any(|l| l == error));
+}
+
+/// Go itself says of a test it was killed in that it failed: after Stop it did not.
+#[test]
+fn stopping_go_tests_leaves_no_failure() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = go_project(&root, &[]);
+    go_says(&root, ">=== RUN   TestTotal\n>--- PASS: TestTotal (0.00s)\n>=== RUN   TestTax\n");
+    let tool = std::fs::read_to_string(root.join("tools/go")).unwrap();
+    std::fs::write(root.join("tools/go"), tool.replace("\nexit 1\n", "\nexec sleep 30\n")).unwrap();
+    s.dispatch(Command::RunTests(RunScope::File));
+    let file = root.join("api/store/cart_test.go");
+    settle(&mut s, |s| s.state().test_results().last_entries(&file).count() == 1);
+    s.dispatch(Command::StopTestRun);
+    settle(&mut s, |s| !s.state().test_results().running());
+    let results = s.state().test_results();
+    // Whether Go's own words of the test it was in still came depends on who ends first.
+    assert!(results.last_entries(&file).all(|e| (e.name.as_str(), e.outcome) == ("TestTotal", Outcome::Passed) || (e.name.as_str(), e.outcome) == ("TestTax", Outcome::Stopped)));
+    assert_eq!(results.failures().count(), 0);
+    assert_eq!(marks(&s), [(2, '✓'), (3, '▶'), (5, '▶'), (9, '▶')]);
+}
+
+#[test]
+fn what_a_runner_says_of_a_run_that_was_stopped_is_no_failure() {
+    use crate::{session::test_runs::interrupted, test_results::{Entry, Extent}};
+    let entry = |outcome, extent, message: &str| Entry { name: "TestTax".into(), of: None, line: 10, outcome, message: Some(message.into()), difference: None, frames: vec![], duration: 0.0, run: 1, extent, package: None };
+    let after = |e| interrupted(e).map(|e| (e.outcome, e.message));
+    assert_eq!(after(entry(Outcome::Error, Extent::Test, "It did not finish: signal: killed")), Some((Outcome::Stopped, None)));
+    assert_eq!(after(entry(Outcome::Error, Extent::Package, "store: signal: killed")), None);
+    assert_eq!(after(entry(Outcome::Error, Extent::Test, "boom")), Some((Outcome::Error, Some("boom".into()))), "it raised before Stop");
+    assert_eq!(after(entry(Outcome::Failed, Extent::Test, "no")), Some((Outcome::Failed, Some("no".into()))));
 }

@@ -5,7 +5,7 @@
 
 use crate::run_config::{Tests, ruby::RSPEC_TESTS, test_framework};
 use crate::test_items::{TabTests, Test};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,6 +18,8 @@ pub enum Outcome {
     Error,
     /// Pending or skipped.
     Skipped,
+    /// Stop ended the run while it ran: no result, and no failure.
+    Stopped,
 }
 
 impl Outcome {
@@ -31,6 +33,18 @@ impl Outcome {
             Outcome::Failed => "failed",
             Outcome::Error => "error",
             Outcome::Skipped => "skipped",
+            Outcome::Stopped => "stopped",
+        }
+    }
+
+    /// Which of a test's results its mark shows, when it has several (a loop's, a table's): the lowest.
+    fn rank(self) -> u8 {
+        match self {
+            Outcome::Failed => 0,
+            Outcome::Error => 1,
+            Outcome::Skipped => 2,
+            Outcome::Passed => 3,
+            Outcome::Stopped => 4,
         }
     }
 }
@@ -45,6 +59,11 @@ pub enum Mark {
 }
 
 impl Mark {
+    /// The mark of a test that ended so: one that was stopped is as if it had not run.
+    pub fn ended(outcome: Outcome) -> Mark {
+        if outcome == Outcome::Stopped { Mark::NotRun } else { Mark::Ended(outcome) }
+    }
+
     /// One character for the mark, the same in both adapters.
     pub fn glyph(self) -> char {
         match self {
@@ -52,7 +71,7 @@ impl Mark {
             Mark::Running => '●',
             Mark::Ended(Outcome::Passed) => '✓',
             Mark::Ended(Outcome::Failed | Outcome::Error) => '✗',
-            Mark::Ended(Outcome::Skipped) => '○',
+            Mark::Ended(Outcome::Skipped | Outcome::Stopped) => '○',
         }
     }
 
@@ -73,7 +92,7 @@ impl Mark {
             Mark::Running => p.accent,
             Mark::Ended(Outcome::Passed) => lenz_content::branches::FileStatus::Added.color(p),
             Mark::Ended(Outcome::Failed | Outcome::Error) => p.error,
-            Mark::Ended(Outcome::Skipped) => p.dim,
+            Mark::Ended(Outcome::Skipped | Outcome::Stopped) => p.dim,
         }
     }
 }
@@ -121,8 +140,11 @@ pub struct Frame {
 /// One test's last result.
 #[derive(Debug, Clone)]
 pub struct Entry {
-    /// Its name as the file's tests call it (see [`crate::test_items`]), else as the reporter did.
+    /// Its name as the reporter called it.
     pub name: String,
+    /// The test it is a result of, as the open file calls it (see [`crate::test_items`]), where the reporter named it otherwise:
+    /// a title that a loop filled in.
+    pub of: Option<String>,
     /// 1-based line it was defined on when it ran.
     pub line: u32,
     pub outcome: Outcome,
@@ -170,6 +192,8 @@ struct Running {
     run: u64,
     /// By file, the names of the tests (a group covers its tests); `None` for the whole file.
     targets: HashMap<PathBuf, Vec<Option<String>>>,
+    /// Files that the command that runs now reported without being asked for them.
+    unasked: HashSet<PathBuf>,
 }
 
 /// A finished run's counts.
@@ -187,6 +211,7 @@ impl Summary {
             Outcome::Passed => self.passed += 1,
             Outcome::Failed | Outcome::Error => self.failed += 1,
             Outcome::Skipped => self.skipped += 1,
+            Outcome::Stopped => {}
         }
     }
 
@@ -215,9 +240,13 @@ impl std::fmt::Display for Summary {
 pub struct TestResults {
     files: HashMap<PathBuf, FileResults>,
     running: Option<Running>,
-    /// The last run's id, and the failures it reported in order (file, name).
+    /// The last run's id, and the failures it reported in order (file, name, line).
     last: u64,
-    failures: Vec<(PathBuf, String)>,
+    failures: Vec<(PathBuf, String, u32)>,
+    /// The files it was asked for or reported.
+    last_files: BTreeSet<PathBuf>,
+    /// Its tests that began and have not ended: where each is, and its name.
+    begun: Vec<(PathBuf, u32, String)>,
     revision: u64,
 }
 
@@ -251,34 +280,95 @@ impl TestResults {
             let results = self.files.entry(file.clone()).or_default();
             match &name {
                 None => results.entries.clear(),
-                Some(name) => results.entries.retain(|e| !within(&e.name, name)),
+                Some(name) => results.entries.retain(|e| !within(&e.name, name) && !e.of.as_ref().is_some_and(|of| within(of, name))),
             }
             results.modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
             results.stale = false;
             running.entry(file).or_default().push(name);
         }
-        self.running = Some(Running { run, targets: running });
+        self.last_files = running.keys().cloned().collect();
+        self.running = Some(Running { run, targets: running, unasked: HashSet::new() });
         self.last = run;
         self.failures.clear();
+        self.begun.clear();
         self.revision += 1;
     }
 
     pub(crate) fn record(&mut self, file: PathBuf, entry: Entry) {
-        if entry.outcome.failed() && entry.extent != Extent::Outer && entry.run == self.last {
-            self.failures.push((file.clone(), entry.name.clone()));
-        }
+        self.seen(&file);
+        let exact = naming(&file).exact;
+        let failure = (entry.outcome.failed() && entry.extent != Extent::Outer && entry.run == self.last).then(|| (file.clone(), entry.name.clone(), entry.line));
         let entries = &mut self.files.entry(file).or_default().entries;
-        match entries.iter_mut().find(|e| e.name == entry.name) {
+        // Where names are not exact, two tests may have one name, and a test that is reported twice keeps its worse result.
+        let old = entries.iter_mut().find(|e| e.name == entry.name && (exact || e.line == entry.line));
+        let known = old.as_ref().is_some_and(|e| e.run == entry.run && e.outcome.failed());
+        match old {
+            Some(old) if !exact && old.run == entry.run && old.outcome.rank() < entry.outcome.rank() => {}
             Some(old) => *old = entry,
             None => entries.push(entry),
         }
+        if !known { self.failures.extend(failure) }
         self.revision += 1;
+    }
+
+    /// The last run reported something of `file`.
+    fn seen(&mut self, file: &Path) {
+        if self.last_files.contains(file) { return }
+        self.last_files.insert(file.to_path_buf());
+        if let Some(running) = &mut self.running { running.unasked.insert(file.to_path_buf()); }
+    }
+
+    /// The test `name` on 1-based `line` of `file` begins.
+    pub(crate) fn begin(&mut self, file: PathBuf, line: u32, name: String) {
+        self.seen(&file);
+        self.begun.push((file, line, name));
+        self.revision += 1;
+    }
+
+    /// What began as `name` in `file` is over.
+    pub(crate) fn end(&mut self, file: &Path, name: &str) {
+        let before = self.begun.len();
+        self.begun.retain(|(f, _, n)| f != file || n != name);
+        if self.begun.len() != before { self.revision += 1 }
+    }
+
+    /// The tests that never ended, once the command that ran them did.
+    pub(crate) fn take_begun(&mut self) -> Vec<(PathBuf, u32, String)> {
+        std::mem::take(&mut self.begun)
+    }
+
+    /// The tests that run now, as far as the runner says so: where each is, and its name.
+    pub fn begun(&self) -> &[(PathBuf, u32, String)] {
+        &self.begun
+    }
+
+    /// The files that the last run was asked for or reported, by path. They stay when it ends.
+    pub fn last_files(&self) -> &BTreeSet<PathBuf> {
+        &self.last_files
+    }
+
+    /// The last run's results of `file`, in the order they came.
+    pub fn last_entries(&self, file: &Path) -> impl Iterator<Item = &Entry> {
+        self.entries(file).iter().filter(|e| e.run == self.last)
+    }
+
+    /// What the last run's results add up to.
+    pub fn last_summary(&self) -> Summary {
+        let mut all = Summary::default();
+        for e in self.last_files.iter().flat_map(|f| self.last_entries(f)).filter(|e| e.extent != Extent::Outer) { all.add(e.outcome) }
+        all
+    }
+
+    /// Whether the command that runs `file` has not ended.
+    pub fn still_runs(&self, file: &Path) -> bool {
+        self.running.as_ref().is_some_and(|r| r.targets.contains_key(file) || r.unasked.contains(file))
     }
 
     /// Of run `run` only the tests of `files` still run.
     pub(crate) fn run_only(&mut self, run: u64, files: &HashSet<&Path>) {
         if let Some(running) = self.running.as_mut().filter(|r| r.run == run) {
             running.targets.retain(|file, _| files.contains(file.as_path()));
+            running.unasked.clear();
             self.revision += 1;
         }
     }
@@ -315,16 +405,16 @@ impl TestResults {
 
     /// The last run's failures, in the order they were reported.
     pub fn failures(&self) -> impl Iterator<Item = (&Path, &Entry)> {
-        self.failures.iter().filter_map(|(file, name)| {
-            let entry = self.entries(file).iter().find(|e| &e.name == name && e.run == self.last)?;
+        self.failures.iter().filter_map(|(file, name, line)| {
+            let exact = naming(file).exact;
+            let entry = self.entries(file).iter().find(|e| &e.name == name && (exact || e.line == *line) && e.run == self.last && e.outcome.failed())?;
             Some((file.as_path(), entry))
         })
     }
 
-    /// The result of `test` in `file`: its own entry (by name, else by the line it ran on when the reporter's name
-    /// differs), or for a group what its tests add up to.
-    pub fn entry(&self, file: &Path, test: &Test<'_>) -> Option<&Entry> {
-        entry_in(self.entries(file), test, naming(file).exact)
+    /// The results of `test` in `file`, which are several for one that a loop writes; none of a group's tests.
+    pub(crate) fn entries_of<'e>(&'e self, file: &Path, test: &Test<'_>) -> Vec<&'e Entry> {
+        entries_in(self.entries(file), test, naming(file).exact)
     }
 
     /// The mark of `test` in `file`.
@@ -336,7 +426,7 @@ impl TestResults {
     fn mark_in(&self, file: &Path, naming: &Tests, entries: &[Entry], test: &Test<'_>) -> Mark {
         let within = naming.within;
         let name = test.item.name.as_str();
-        let entry = entry_in(entries, test, naming.exact);
+        let entry = entries_in(entries, test, naming.exact).into_iter().min_by_key(|e| e.outcome.rank());
         // A test's cases have results of their own, where a name says whose they are.
         let holds = test.is_group() || naming.exact;
         if let Some(running) = &self.running {
@@ -349,7 +439,7 @@ impl TestResults {
         if let Some(e) = entry {
             // Its own tests may have run without the others, whose failures stay.
             let failed = e.extent == Extent::Outer && entries.iter().any(|e| e.outcome.failed() && e.name != name && within(&e.name, name));
-            return Mark::Ended(if failed { Outcome::Failed } else { e.outcome });
+            return Mark::ended(if failed { Outcome::Failed } else { e.outcome });
         }
         if !holds { return Mark::NotRun; }
         let mut any = false;
@@ -357,7 +447,8 @@ impl TestResults {
         // A title that is filled in when it runs may fit a neighbour's too: then the line says which are its own.
         let here = |e: &Entry| !test.is_group() && e.line as usize == test.first_line + 1;
         let some = entries.iter().any(|e| here(e) && within(&e.name, name));
-        for e in entries.iter().filter(|e| within(&e.name, name) && (!some || here(e))) {
+        let held = |e: &Entry| within(&e.name, name) || e.of.as_ref().is_some_and(|of| within(of, name));
+        for e in entries.iter().filter(|e| e.outcome != Outcome::Stopped && held(e) && (!some || here(e))) {
             any = true;
             match e.outcome {
                 Outcome::Failed | Outcome::Error => return Mark::Ended(Outcome::Failed),
@@ -395,11 +486,16 @@ impl TestResults {
     }
 }
 
-/// A test's own entry among its file's `entries`: by name, else, where that is not `exact`, by the line it ran on (a group
-/// has no line of its own).
-fn entry_in<'e>(entries: &'e [Entry], test: &Test<'_>, exact: bool) -> Option<&'e Entry> {
-    entries.iter().find(|e| e.name == test.item.name)
-        .or_else(|| (!exact && !test.is_group()).then(|| entries.iter().find(|e| e.line as usize == test.first_line + 1)).flatten())
+/// A test's own entries among its file's `entries`: by name, else, where that is not `exact`, by the line it ran on (a group
+/// has no line of its own). Of tests with one name each has those on its line, while the lines are where they were.
+fn entries_in<'e>(entries: &'e [Entry], test: &Test<'_>, exact: bool) -> Vec<&'e Entry> {
+    let name = &test.item.name;
+    if exact { return entries.iter().find(|e| e.name == *name).into_iter().collect() }
+    let here = |e: &Entry| !test.is_group() && e.line as usize == test.first_line + 1;
+    let mut own: Vec<&Entry> = entries.iter().filter(|e| e.name == *name || e.of.as_ref() == Some(name)).collect();
+    if own.iter().any(|e| here(e)) { own.retain(|e| here(e)) }
+    if own.is_empty() { own = entries.iter().filter(|e| here(e)).collect() }
+    own
 }
 
 #[cfg(test)]
@@ -412,7 +508,7 @@ mod tests {
         TabTests::new(Arc::new(items), 1)
     }
     fn entry(name: &str, line: u32, outcome: Outcome, run: u64) -> Entry {
-        Entry { name: name.into(), line, outcome, message: None, difference: None, frames: vec![], duration: 0.0, run, extent: Extent::Test, package: None }
+        Entry { name: name.into(), of: None, line, outcome, message: None, difference: None, frames: vec![], duration: 0.0, run, extent: Extent::Test, package: None }
     }
     fn marks(r: &TestResults, file: &Path, t: &TabTests) -> Vec<(usize, char)> {
         r.controls(file, t, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()

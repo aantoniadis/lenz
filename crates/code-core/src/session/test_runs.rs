@@ -107,8 +107,6 @@ struct Started {
     cwd: PathBuf,
     reader: Option<report::Reader>,
     label: String,
-    /// Its tests that have begun and not ended: where each is, and its name.
-    begun: Vec<(PathBuf, u32, String)>,
 }
 
 impl Run {
@@ -168,6 +166,17 @@ impl TestRuns {
         self.tab() == Some(tab) || self.run.as_ref().is_some_and(|r| r.earlier.contains(&tab))
     }
 
+    /// The user stopped what runs in terminal tab `tab`: when that is the run, no other group starts, and what it interrupts did
+    /// not fail.
+    pub(super) fn stopped(&mut self, tab: (crate::terminal::Id, u64)) {
+        if let Some(run) = self.run.as_mut().filter(|r| !r.finished && r.now.tab == Some(tab)) { run.stopped = true }
+    }
+
+    /// As [`Self::stopped`], of the debugged run, whose tab may not be there yet.
+    pub(super) fn stopped_debugged(&mut self) {
+        if let Some(run) = self.run.as_mut().filter(|r| !r.finished) { run.stopped = true }
+    }
+
     /// The run in progress starts again once it ended; returns what it is called.
     pub(super) fn restart(&mut self) -> Option<String> {
         let run = self.run.as_mut()?;
@@ -180,6 +189,14 @@ impl TestRuns {
         if let Some(dir) = &self.dir { return Ok(dir.0.clone()); }
         Ok(self.dir.insert(PrivateDir::new()?).0.clone())
     }
+}
+
+/// `entry` as it counts once Stop was asked: what a runner says it did not finish was stopped, and what it says of the package
+/// it was in is no result.
+pub(super) fn interrupted(mut entry: Entry) -> Option<Entry> {
+    if entry.outcome == Outcome::Error && entry.extent == Extent::Package { return None }
+    if entry.outcome == Outcome::Error && entry.message.as_ref().is_some_and(|m| m.starts_with(report::go::UNFINISHED)) { (entry.outcome, entry.message) = (Outcome::Stopped, None) }
+    Some(entry)
 }
 
 /// A folder only this user can read, removed when Lenz exits: report files and Show Difference's values.
@@ -657,7 +674,7 @@ impl Session {
         });
         for note in begun.into_iter().chain(note) { self.state.messages.push(note); }
         effect.repaint = true;
-        Ok((Started { tab, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label, begun: Vec::new() }, effect))
+        Ok((Started { tab, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label }, effect))
     }
 
     /// Has `plan`, `kind`'s, begin as the user chose for the folder `dir`. Returns what of it was left out.
@@ -711,14 +728,15 @@ impl Session {
             let Some(of) = ran.get(file.as_path()).copied().or_else(near).or_else(|| test_framework(&self.project_relative(&file)).map(|k| (0, k))) else { continue };
             let framework = of.1;
             let package = (entry.extent == Extent::Package).then_some(Selector::Package);
-            let selector = package.or_else(|| framework.tests.and_then(|kind| (kind.named)(&entry.name).or_else(|| {
+            let name = entry.of.unwrap_or(entry.name);
+            let selector = package.or_else(|| framework.tests.and_then(|kind| (kind.named)(&name).or_else(|| {
                 let tests = self.state.tabs.iter().find(|t| t.source == file)?.tests.as_ref()?;
-                tests.iter().find(|t| t.item.name == entry.name).and_then(|t| (kind.select)(tests, &t))
+                tests.iter().find(|t| t.item.name == name).and_then(|t| (kind.select)(tests, &t))
             })));
             let target = Target { file, line: Some(entry.line), framework, selector, lines: Vec::new() };
             match groups.iter_mut().find(|(g, _)| *g == of) {
-                Some((_, group)) => { group.targets.push(target); group.names.get_or_insert_default().push(Some(entry.name)) }
-                None => groups.push((of, TestGroup { targets: vec![target], names: Some(vec![Some(entry.name)]), what: None })),
+                Some((_, group)) => { group.targets.push(target); group.names.get_or_insert_default().push(Some(name)) }
+                None => groups.push((of, TestGroup { targets: vec![target], names: Some(vec![Some(name)]), what: None })),
             }
         }
         groups.sort_by_key(|((i, _), _)| *i);
@@ -743,8 +761,9 @@ impl Session {
             let program = self.launches.programs.iter().find(|p| p.tests && !p.over).map(|p| p.id);
             return program.map_or_else(Effect::default, |id| self.stop_program(id));
         };
-        self.stop_terminal(terminal);
+        // Said first: closing the program may be all that its results wait for.
         if let Some(run) = self.test_runs.run.as_mut() { (run.restart, run.stopped) = (false, true) }
+        self.stop_terminal(terminal);
         Effect { repaint: true, ..Effect::default() }
     }
 
@@ -762,6 +781,9 @@ impl Session {
         let Some((run, generation)) = self.test_runs.run.as_mut().filter(|r| !r.finished).and_then(|r| { let (id, generation) = r.now.tab?; (id == terminal).then_some((r, generation)) }) else { return Effect::default() };
         let tab = self.state.terminal.tabs.iter().find(|t| t.id == terminal);
         let (closed, failed_start) = (tab.is_none(), tab.is_some_and(|t| t.generation() == generation && !t.running() && t.error().is_some()));
+        // Closing its tab stops it too.
+        run.stopped |= closed;
+        let cwd = run.now.cwd.clone();
         let events = match run.now.reader.as_mut().map(report::Reader::poll) {
             Some(Ok(events)) => events,
             Some(Err(_)) | None => Vec::new(),
@@ -771,8 +793,8 @@ impl Session {
             match event {
                 Event::Start { .. } => {}
                 Event::Finish { .. } => {}
-                Event::End { file, name } => if let Some(run) = self.test_runs.run.as_mut() { run.now.begun.retain(|(f, _, n)| (f, n) != (&file, &name)) },
-                Event::Begin { file, line, name } => if let Some(run) = self.test_runs.run.as_mut() { run.now.begun.push((file, line, name)) },
+                Event::End { file, name } => { let file = self.reported(&cwd, &file); self.state.test_results.end(&file, &name) }
+                Event::Begin { file, line, name } => { let file = self.reported(&cwd, &file); self.state.test_results.begin(file, line, name) }
                 Event::Example(example) => {
                     self.test_ended(example);
                     repaint = true;
@@ -780,7 +802,7 @@ impl Session {
             }
         }
         if over.is_none() && !failed_start { return Effect { repaint, ..Effect::default() } }
-        for (file, line, name) in self.test_runs.run.as_mut().map(|run| std::mem::take(&mut run.now.begun)).unwrap_or_default() {
+        for (file, line, name) in self.state.test_results.take_begun() {
             self.test_ended(report::Example::unfinished(file, line, name));
         }
         let ended = if failed_start { "did not start".to_owned() } else { over.flatten().unwrap_or(crate::terminal::Exit { code: None, signal: None }).to_string() };
@@ -795,11 +817,12 @@ impl Session {
     /// Keeps the result of a test of the running group.
     fn test_ended(&mut self, example: report::Example) {
         let Some(run) = self.test_runs.run.as_mut() else { return };
-        run.now.begun.retain(|(file, _, name)| (file, name) != (&example.file, &example.name));
-        let (id, cwd) = (run.id, run.now.cwd.clone());
+        let (id, stopped, cwd) = (run.id, run.stopped, run.now.cwd.clone());
         // One outside the folder the run is in is named by the way there.
         let file = self.reported(&cwd, &example.file);
+        self.state.test_results.end(&file, &example.name);
         let entry = self.entry_of(id, &file, &cwd, example);
+        let Some(entry) = (if stopped { interrupted(entry) } else { Some(entry) }) else { return };
         if let Some(run) = self.test_runs.run.as_mut() {
             if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
             if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_diff_on_mismatch {
@@ -863,9 +886,9 @@ impl Session {
 
     fn entry_of(&self, run: u64, file: &Path, cwd: &Path, example: report::Example) -> Entry {
         // The open tab's name for the test on that line, so its mark finds it however the reporter named it.
-        let name = self.state.tabs.iter().find(|t| t.source == file && !crate::test_results::naming(file).exact).and_then(|t| t.tests.as_ref())
+        let of = self.state.tabs.iter().find(|t| t.source == file && !crate::test_results::naming(file).exact).and_then(|t| t.tests.as_ref())
             .and_then(|tests| tests.starting((example.line as usize).saturating_sub(1)).filter(|t| !t.is_group()).map(|t| t.item.name.clone()))
-            .unwrap_or(example.name);
+            .filter(|of| *of != example.name);
         let outcome = match example.status {
             report::Status::Passed => Outcome::Passed,
             report::Status::Failed => Outcome::Failed,
@@ -880,7 +903,7 @@ impl Session {
             _ => None,
         };
         let frames = example.backtrace.into_iter().map(|f| Frame { file: self.reported(cwd, &f.file), line: f.line, label: f.label }).collect();
-        Entry { name, line: example.line, outcome, message: example.message, difference, frames, duration: example.duration, run, extent: example.extent, package: example.package.map(|f| self.reported(cwd, &f)) }
+        Entry { name: example.name, of, line: example.line, outcome, message: example.message, difference, frames, duration: example.duration, run, extent: example.extent, package: example.package.map(|f| self.reported(cwd, &f)) }
     }
 
     /// The failure Show Difference shows: the one of the test at the caret, else the last run's first with values.
@@ -891,7 +914,7 @@ impl Session {
             let line = self.caret_line(tab)?;
             let mut test = tests.at(line);
             while let Some(t) = test {
-                if let Some(e) = results.entry(&tab.source, &t).filter(|e| e.difference.is_some()) { return Some(e); }
+                if let Some(e) = results.entries_of(&tab.source, &t).into_iter().find(|e| e.difference.is_some()) { return Some(e); }
                 test = t.item.parent.and_then(|p| tests.get(p as usize));
             }
             None
@@ -914,7 +937,7 @@ impl Session {
     /// The Lenz Diff a run asked to open by itself (Open Lenz Diff on Test Value Mismatch), once.
     pub fn take_test_difference(&mut self, exe: &Path, terminal: bool) -> Option<Result<lenz_content::open::Launch, String>> {
         let (file, name) = self.test_runs.difference.take()?;
-        let entry = self.state.test_results.entries(&file).iter().find(|e| e.name == name)?.clone();
+        let entry = self.state.test_results.entries(&file).iter().find(|e| e.name == name && e.difference.is_some())?.clone();
         Some(self.difference_launch_for(&entry, exe, terminal))
     }
 

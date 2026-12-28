@@ -534,6 +534,7 @@ impl Session {
                 self.state.terminal.prompt = None;
                 if let Some(decision) = self.terminals.decision.take() {
                     if accept {
+                        if let Decision::Stop(id, generation) = decision { self.test_runs.stopped((id, generation)) }
                         self.finish_terminal_decision(decision);
                     } else if matches!(decision, Decision::View(_)) {
                         self.cancel_close();

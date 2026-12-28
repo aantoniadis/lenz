@@ -727,6 +727,7 @@ impl Session {
         let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) else { return repaint };
         p.restart = false;
         let terminal = p.terminal;
+        if p.tests { self.test_runs.stopped_debugged() }
         if let Some(d) = self.state.session_mut(id) {
             let attached = d.debugger.attached();
             if let (Way::Held { .. }, Some(folder)) = (&d.with.way, &folder) { held::end(folder) }

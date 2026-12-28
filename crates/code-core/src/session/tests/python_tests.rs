@@ -223,14 +223,15 @@ fn a_test_that_never_ends_is_an_error() {
     assert_eq!(shown(&s), unfinished);
     assert_eq!(marks(&s), [(3, '▶'), (6, '✗'), (7, '✓'), (10, '✗')]);
     assert!(s.state().messages.iter().any(|m| m.ends_with("1 passed, 1 failed")), "{:?}", s.state().messages);
-    // So is the one that runs when the run is stopped.
+    // The one that runs when the run is stopped did not fail.
     std::fs::write(root.join("wait"), "").unwrap();
     s.dispatch(Command::RunTests(RunScope::File));
     settle(&mut s, |s| s.state().test_results().entries(&root.join("api/tests/shop/test_cart.py")).iter().any(|e| e.name == "TestCart::test_total"));
     assert_eq!(shown(&s), []);
     s.dispatch(Command::StopTestRun);
     settle(&mut s, |s| !s.state().test_results().running());
-    assert_eq!(shown(&s), unfinished);
+    assert_eq!(shown(&s), []);
+    assert_eq!(marks(&s), [(3, '▶'), (6, '✓'), (7, '✓'), (10, '▶')]);
 }
 
 #[test]
