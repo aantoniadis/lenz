@@ -68,7 +68,8 @@ fn hold(plan: &mut Plan, script: &Path) -> Result<(), String> {
         *file = entries(&text(&plan.cwd.join(&*file))).into_iter().next().ok_or_else(|| format!("{file} has no pub fn main"))?;
     }
     let folder = script.parent().unwrap_or(script);
-    let program = folder.join("built");
+    // Its file's name is what the debugger calls its thread.
+    let program = folder.join(plan.cwd.file_name().unwrap_or("program".as_ref()));
     let words = |all: &[String]| all.iter().map(|a| format!(" {}", quote_arg(a))).collect::<String>();
     let (blood, program) = (quote_arg(&plan.program.to_string_lossy()), quote_arg(&program.to_string_lossy()));
     let run = format!("{blood} build --dev --symbols{} -o {program} && exec /bin/sh {} {program}{}", words(&build), quote_arg(&script.to_string_lossy()), words(args));
@@ -134,7 +135,7 @@ mod unit {
             let mut plan = plan(&Configuration { args: vec!["a b".into()], ..c }, d.path(), &env, Path::new("")).unwrap();
             hold(&mut plan, Path::new("/run/x y/hold.sh")).map(|()| (plan.program.into_string().unwrap(), plan.args[1].to_string_lossy().replace(&tools.path().display().to_string(), "PATH")))
         };
-        let is = |entry: &str| Ok(("/bin/sh".to_owned(), format!("PATH/blood build --dev --symbols --guard {entry} -o '/run/x y/built' && exec /bin/sh '/run/x y/hold.sh' '/run/x y/built' 'a b'")));
+        let is = |entry: &str| Ok(("/bin/sh".to_owned(), format!("PATH/blood build --dev --symbols --guard {entry} -o '/run/x y/shop' && exec /bin/sh '/run/x y/hold.sh' '/run/x y/shop' 'a b'")));
         assert_eq!(held("shop.a.main", "shop"), is("shop.a.main"));
         assert_eq!(held("a.blood", "shop"), is("shop.a.main"));
         assert_eq!(held("none.blood", "shop"), Err("none.blood has no pub fn main".into()));
