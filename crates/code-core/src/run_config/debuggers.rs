@@ -221,9 +221,15 @@ pub fn built(socket: &Path) -> PathBuf {
     path.into()
 }
 
+/// Why the tests that `kind` runs cannot be debugged, whatever is installed.
+pub fn undebugged_tests(kind: Kind, found: &Found) -> Option<&'static str> {
+    if kind == &super::blood::BLOOD_TEST { return Some(super::blood::UNDEBUGGED_TESTS) }
+    for_kind(kind, found).err()
+}
+
 /// Why `c` cannot be debugged; `all` holds the configurations a compound lists.
 pub fn undebuggable(c: &Configuration, all: &Contents, found: &Found) -> Option<&'static str> {
-    if c.kind != &COMPOUND { return for_kind(c.kind, found).err() }
+    if c.kind != &COMPOUND { return undebugged_tests(c.kind, found) }
     let one = |m: &Configuration| m.origin == Origin::File && m.starts_alone() && for_kind(m.kind, found).is_ok() && c.members().contains(&m.name);
     if all.configurations.iter().any(one) { None } else { Some("None of its configurations has a debugger") }
 }

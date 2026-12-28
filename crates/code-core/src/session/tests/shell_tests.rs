@@ -140,3 +140,16 @@ fn the_installed_bats_runs_tests_and_marks_them() {
     let broken = run(&mut s, Command::RunTests(RunScope::File));
     assert!(broken.contains("no results reported") || broken.ends_with("0 passed, 1 failed"), "{broken}");
 }
+
+#[test]
+fn debugging_a_bats_test_is_greyed_with_its_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = shop(&root);
+    open(&mut s, &root.join("test/cart.bats"));
+    let at = CART.find("@test \"adds two prices\"").unwrap();
+    s.dispatch(Command::Select(Selection { anchor: at, head: at }));
+    assert_eq!(s.disabled(CommandId::RunTestAtCaret), None);
+    assert_eq!(s.disabled(CommandId::DebugTestAtCaret), Some("Lenz runs shell scripts, and does not debug them"));
+    assert!(s.caret_test_tooltip().is_some_and(|t| t.starts_with("Run “") && !t.contains("right-click")), "{:?}", s.caret_test_tooltip());
+}

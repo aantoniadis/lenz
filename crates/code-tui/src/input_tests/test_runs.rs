@@ -92,8 +92,8 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
 
     // With the caret on a control's line (and nothing more specific to say), the status bar names what it runs.
     a.dispatch(Command::Select(Selection { anchor: SPEC.find("  it \"matches\"").unwrap(), head: SPEC.find("  it \"matches\"").unwrap() }));
-    assert_eq!(a.session.caret_test_tooltip().as_deref(), Some("Run “Api matches”"));
-    assert!(draw_screen(&mut a, 100, 30).contains("Run “Api matches”"));
+    assert_eq!(a.session.caret_test_tooltip().as_deref(), Some("Run “Api matches” · right-click to debug"));
+    assert!(draw_screen(&mut a, 100, 30).contains("Run “Api matches” · right-click to debug"));
 
     // A click under an open dialog runs nothing.
     key(&mut a, KeyCode::F(1), KeyModifiers::NONE);
@@ -331,7 +331,7 @@ fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
     // Line 5 (0-based 4) is inside "matches", whose control is on line 4.
     mouse(&mut a, MouseButton::Right, text.x + 6, text.y + 4);
     let labels: Vec<String> = a.choices().into_iter().map(|c| c.label).collect();
-    assert_eq!(labels[..2], ["Run Test at Caret".to_string(), "Run Tests in File".to_string()]);
+    assert_eq!(labels[..3], ["Run Test at Caret", "Debug Test at Caret", "Run Tests in File"]);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n')));
     assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap(), "spec/api_spec.rb:4\n");
@@ -400,4 +400,34 @@ fn create_test_writes_a_rust_module_into_the_open_file() {
     let text = |a: &App| { let doc = a.session.state().current_source().unwrap(); doc.copy_range(0..doc.len_bytes()).unwrap() };
     assert_eq!(text(&a), "pub fn total() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn x() {\n    }\n}\n");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "pub fn total() {}\n");
+}
+
+/// A right-click on a run control puts the caret on its test and offers Run and Debug for it; under a dialog it does nothing.
+#[test]
+fn a_right_click_on_a_run_control_offers_run_and_debug() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut a, _) = spec_project(root, SPEC);
+    buffer(&mut a, 100, 30);
+    let g = &a.layout.panes[0];
+    let (x, y) = (g.run_x.unwrap(), g.runs.iter().find(|(_, l)| *l == 7).unwrap().0);
+    let right = |a: &mut App| a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: x, row: y, modifiers: KeyModifiers::NONE }));
+    key(&mut a, KeyCode::F(1), KeyModifiers::NONE);
+    right(&mut a);
+    assert!(!matches!(a.modal, Some(Modal { kind: Prompt::Context { .. }, .. })), "the dialog keeps the click");
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    buffer(&mut a, 100, 30);
+
+    right(&mut a);
+    let Some(Modal { kind: Prompt::Context { entries, .. }, .. }) = &a.modal else { panic!("no menu") };
+    assert_eq!(*entries, [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::DebugTestAtCaret)]);
+    let state = a.session.state();
+    assert_eq!(state.current_source().unwrap().line_of(state.selection().unwrap().head), 7);
+    assert!(!state.test_results().running(), "the menu runs nothing by itself");
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains("Debug Test at Caret"), "{screen}");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(a.session.state().test_results().running());
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
 }

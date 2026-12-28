@@ -76,3 +76,15 @@ fn a_rattle_target_runs_and_its_tests_are_marked() {
         assert!(said(&s).contains("Rattle writes no line numbers into its programs"), "{:?}", s.state().messages);
     }
 }
+
+#[test]
+fn debugging_a_rattle_test_is_greyed_with_its_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = rattle_project(&root);
+    let at = TOTAL.find("fn adds()").unwrap();
+    s.dispatch(Command::Select(Selection { anchor: at, head: at }));
+    assert_eq!(s.disabled(CommandId::RunTestAtCaret), None);
+    assert_eq!(s.disabled(CommandId::DebugTestAtCaret), Some(crate::run_config::rattle::UNDEBUGGED));
+    assert!(s.caret_test_tooltip().is_some_and(|t| t.starts_with("Run “") && !t.contains("right-click")), "{:?}", s.caret_test_tooltip());
+}

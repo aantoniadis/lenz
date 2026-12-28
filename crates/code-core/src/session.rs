@@ -5693,7 +5693,7 @@ impl Session {
         // Running tests leads the menu for a Ruby test (the one clicked: the click moved the caret) or source file.
         if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
             let mut run = Vec::new();
-            if tab.and_then(Tab::runnable_tests).is_some() { run.push(C(CommandId::RunTestAtCaret)); }
+            if tab.and_then(Tab::runnable_tests).is_some() { run.extend([C(CommandId::RunTestAtCaret), C(CommandId::DebugTestAtCaret)]); }
             run.extend(self.run_file_entries());
             entries.splice(0..0, run);
         }

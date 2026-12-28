@@ -93,7 +93,7 @@ fn gui_run_controls_mark_test_lines_and_a_click_runs_that_test(cx: &mut TestAppC
     assert_eq!(colors(&mut v), [dark.error, dark.error, dark.status[0]]);
     v.simulate_mouse_move(control(g, 7.0), None, Modifiers::default());
     draw(&mut v);
-    assert!(f.view.read_with(&v, |r, _| r.run_tooltip()).is_some_and(|t| t.contains("passes") && t.ends_with("(passed)")));
+    assert!(f.view.read_with(&v, |r, _| r.run_tooltip()).is_some_and(|t| t.contains("passes") && t.ends_with("(passed) · right-click to debug")));
 
     // The light appearance draws the same marks in its own colours.
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id("light").unwrap())), cx));
@@ -310,7 +310,7 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     // Line 5 (0-based 4) is inside "matches", whose control is on line 4.
     right(&mut v, point(g.text.origin.x + px(num_w() + 40.0), g.text.origin.y + px(line_h() * 4.5)));
     let rows = f.view.read_with(&v, |r, _| r.modal_rows());
-    assert_eq!(rows.iter().take(2).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Run Test at Caret", "Run Tests in File"]);
+    assert_eq!(rows.iter().take(2).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Run Test at Caret", "Debug Test at Caret"]);
     v.simulate_keystrokes("enter");
     drop(v);
     settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n')));
@@ -375,4 +375,37 @@ fn gui_create_test_writes_a_rust_module_into_the_open_file(cx: &mut TestAppConte
     let text = f.view.read_with(&v, |r, _| { let doc = r.session().state().current_source().unwrap(); doc.copy_range(0..doc.len_bytes()).unwrap() });
     assert_eq!(text, "pub fn total() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn () {\n    }\n}\n");
     assert_eq!(std::fs::read_to_string(root.join("shop/src/lib.rs")).unwrap(), "pub fn total() {}\n");
+}
+
+/// A right-click on a run control puts the caret on its test and offers Run and Debug for it; under a dialog it does nothing.
+#[gpui::test]
+fn gui_a_right_click_on_a_run_control_offers_run_and_debug(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    let g = f.view.read_with(&v, |r, _| r.panes[0]);
+    let right = |v: &mut VisualTestContext| {
+        v.simulate_mouse_down(control(g, 7.0), MouseButton::Right, Modifiers::default());
+        v.simulate_mouse_up(control(g, 7.0), MouseButton::Right, Modifiers::default());
+    };
+    v.simulate_keystrokes("f10");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
+    right(&mut v);
+    assert!(!f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Context { .. }))), "the dialog keeps the click");
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+
+    right(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let Some(Modal::Context { entries, .. }) = &r.modal else { panic!("no menu") };
+        assert_eq!(*entries, [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::DebugTestAtCaret)]);
+        let state = r.session().state();
+        assert_eq!(state.current_source().unwrap().line_of(state.selection().unwrap().head), 7);
+        assert!(!running(r), "the menu runs nothing by itself");
+    });
+    v.simulate_keystrokes("enter");
+    assert!(f.view.read_with(&v, |r, _| running(r)));
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
 }

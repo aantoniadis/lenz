@@ -849,7 +849,7 @@ Xcode's command line tools on macOS. Lenz takes `lldb-dap` on the `PATH`, else t
 - **Stop on Exceptions** stops at every panic, also one that is caught, at the project's own line. A failing `assert!` in a
   test is a panic too.
 - **Step Into** passes by the standard library, and not by other crates.
-- **A test** is debugged by its button or Debug Test at Caret. A configuration that would start several test programs asks
+- **A test** is debugged by a right-click on its button, or by Debug Test at Caret (Ctrl+Shift+F9). A configuration that would start several test programs asks
   you to choose a Target first: one is debugged at a time. Tests in documentation are not debugged.
 - With `--release`, or `debug = "line-tables-only"` in the profile, breakpoints stop but values are missing.
 - After you move or copy a project together with its `target` folder, run `cargo clean`: the built program still names the
@@ -924,7 +924,7 @@ newer when you [choose it](#lldb-or-gdb).
 - **Evaluate**, watches and conditions take C++ expressions, with calls (`cart.items.size()`, `name == "tea"`), and `x = 1`
   changes a value.
 - **Stop on Exceptions** stops at every `throw`, also of one that is caught, at the project's own line.
-- **A test** is debugged by its button or Debug Test at Caret. Of several test programs the debugger takes the first, and the
+- **A test** is debugged by a right-click on its button, or by Debug Test at Caret (Ctrl+Shift+F9). Of several test programs the debugger takes the first, and the
   tab says so: choose a Target. CTest configurations are not debugged, since CTest starts the programs itself.
 - With GDB, Ctrl+C in the tab ends the program, and the program is not told when the tab changes its size.
   It cannot open `/dev/tty`, which some password prompts need.

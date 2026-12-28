@@ -825,14 +825,18 @@ impl State {
     }
 }
 
+/// Whether programs run and are debugged on this system, and what is said where they are not.
+pub(super) const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+pub(super) const UNSUPPORTED: &str = "Run and Debug are currently supported on Linux and macOS";
+
 impl Session {
     pub(super) fn launch_disabled(&self, id: CommandId) -> Option<&'static str> {
         let project = self.state.project.as_ref().map(|p| p.root());
         let debug = self.state.debug().map(|d| d.debugger.status());
         let connected = self.state.debug().is_some_and(|d| d.connection.is_some());
         let stopped = connected && debug == Some(&debug_core::Status::Stopped);
-        if !cfg!(any(target_os = "linux", target_os = "macos")) && !matches!(id, CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations) {
-            return Some("Run and Debug are currently supported on Linux and macOS");
+        if !SUPPORTED && !matches!(id, CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations) {
+            return Some(UNSUPPORTED);
         }
         match id {
             CommandId::RunConfiguration | CommandId::DebugConfiguration => project.is_none().then_some("Open a project folder first"),
@@ -848,7 +852,7 @@ impl Session {
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
                 Some(t) => run_config::unopened(&t.source, &self.state.head(t)),
             },
-            CommandId::DebugTestAtCaret => self.test_disabled(CommandId::RunTestAtCaret),
+            CommandId::DebugTestAtCaret => self.test_disabled(CommandId::RunTestAtCaret).or_else(|| self.state.debug_test_disabled(self.state.active()?.id)),
             CommandId::Relaunch => self.to_rerun(&On::Focus).err(),
             CommandId::ChooseRunConfiguration => project.is_none().then_some("Open a project folder first"),
             CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration => match () {

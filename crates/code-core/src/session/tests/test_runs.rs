@@ -842,7 +842,7 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     fake_rspec(&root);
     let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api\nend\n"), ("notes.txt", "x\n")], "spec/api_spec.rb");
     let menu = s.context_menu();
-    assert_eq!(menu[..4], [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
+    assert_eq!(menu[..5], [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::DebugTestAtCaret), MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
     assert_eq!(s.tab_menu()[..3], [MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
     caret_to(&mut s, 8);
     let crate::actions::CatalogAction::Command(command) = s.action(CommandId::RunTestAtCaret) else { panic!("disabled") };
@@ -870,6 +870,25 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     assert!(!s.context_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInDirectory)));
+}
+
+/// Debug stands beside Run: in the text's menu, in the menu of a run mark, and in what the mark says when pointed at.
+#[test]
+fn debug_stands_beside_run_in_the_menus_and_the_tooltip() {
+    use MenuEntry::Command as C;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api\nend\n")], "spec/api_spec.rb");
+    caret_to(&mut s, 3);
+    assert_eq!(s.context_menu()[..3], [C(CommandId::RunTestAtCaret), C(CommandId::DebugTestAtCaret), C(CommandId::RunTestsInFile)]);
+    assert_eq!(s.test_mark_menu(), [C(CommandId::RunTestAtCaret), C(CommandId::DebugTestAtCaret)]);
+    assert_eq!(s.key_hint(CommandId::DebugTestAtCaret).as_deref(), Some("Ctrl+Shift+F9"));
+    assert_eq!(s.disabled(CommandId::DebugTestAtCaret), None);
+    assert_eq!(s.caret_test_tooltip().as_deref(), Some("Run “Api matches” · right-click to debug"));
+    open_and_settle(&mut s, &root.join("lib/api.rb"));
+    assert_eq!(s.test_mark_menu(), [], "no tests, no marks");
 }
 
 /// A stand-in program at `path`: it appends its own path, its arguments and the Ruby variables it was given to `log`.

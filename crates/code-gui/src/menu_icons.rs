@@ -26,6 +26,7 @@ pub(super) fn command(id: Id) -> Option<char> {
         Id::PreviewBeside => OPEN_PREVIEW,
         Id::ReadOnlyMode => LOCK,
         Id::RunTestAtCaret | Id::RunTestsInFile | Id::RunExplorerTests => PLAY,
+        Id::DebugTestAtCaret => BUG,
         Id::NewExplorerFile | Id::NewDocument => NEW_FILE,
         Id::NewExplorerFolder => NEW_FOLDER,
         Id::RestoreDeleted | Id::Undo => DISCARD,

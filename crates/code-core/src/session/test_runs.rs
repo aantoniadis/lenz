@@ -248,7 +248,21 @@ impl State {
         if let Some(runs) = self.host_runs(tab) { return runs.iter().find(|r| r.line == line).map(|r| r.tip.clone()); }
         let tests = self.language_tests(tab)?;
         let t = self.tabs.iter().find(|t| t.id == tab)?;
-        self.test_results.tooltip(&t.source, tests, line)
+        let mut tip = self.test_results.tooltip(&t.source, tests, line)?;
+        if self.debug_test_disabled(tab).is_none() { tip.push_str(" · right-click to debug") }
+        Some(tip)
+    }
+
+    /// Why the tests of `tab` cannot be debugged, whatever is installed.
+    pub fn debug_test_disabled(&self, tab: TabId) -> Option<&'static str> {
+        if !super::run_debug::SUPPORTED { return Some(super::run_debug::UNSUPPORTED) }
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        run_config::undebugged_tests(framework_of(t.runnable_tests()?, &self.project_relative(&t.source))?, &self.found)
+    }
+
+    /// `file`'s path in the opened folder, or its whole path outside it.
+    pub(super) fn project_relative(&self, file: &Path) -> String {
+        self.project.as_ref().and_then(|p| p.relative(file)).map_or_else(|| file.to_string_lossy().into_owned(), |r| r.to_string())
     }
 
     /// Tab `id`'s tests, unless the host app hides running them.
@@ -282,6 +296,12 @@ impl Session {
     pub fn caret_test_tooltip(&self) -> Option<String> {
         let tab = self.state.active()?;
         self.state.test_control_tooltip(tab.id, self.caret_line(tab)?)
+    }
+
+    /// The menu of a run mark, for the test at the caret, which the click put on the mark's line. None for a host app's marks.
+    pub fn test_mark_menu(&self) -> Vec<MenuEntry> {
+        let marked = self.state.active().is_some_and(|t| self.state.host_runs(t.id).is_none() && self.state.language_tests(t.id).is_some());
+        if marked { [CommandId::RunTestAtCaret, CommandId::DebugTestAtCaret].map(MenuEntry::Command).to_vec() } else { Vec::new() }
     }
 
     /// The 0-based line of `tab`'s caret.
@@ -321,7 +341,7 @@ impl Session {
 
     /// `file`'s path in the open project, else the whole path: what decides its runner.
     pub(super) fn project_relative(&self, file: &Path) -> String {
-        self.state.project.as_ref().and_then(|p| p.relative(file)).map_or_else(|| file.to_string_lossy().into_owned(), |r| r.to_string())
+        self.state.project_relative(file)
     }
 
     /// Whether a tab's menus offer running tests: a file Lenz runs tests of, with some, or one in the open project (a source file

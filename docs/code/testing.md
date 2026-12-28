@@ -27,8 +27,11 @@ test class) shows what its tests add up to. Clicking a control runs that test, o
 holding every test of the file runs the whole file, and Rails runs the lines of the group's tests
 (`bin/rails test path:4:8`), because Rails selects a test only by a line inside its own method.
 
-Right-clicking inside a test offers **Run Test at Caret**, **Run Tests in File** and **Run Tests in Directory** at the
-top of the text menu (the tab menu offers the last two for a project file). The explorer's row menu has **Run Tests**:
+A right-click on a control offers **Run Test at Caret** and **Debug Test at Caret** for that test or group. Debug is greyed,
+with the reason, for [Blood](#blood), [Rattle](#rattle) and [shell](#shell-scripts) tests, which have no debugger, and on Windows.
+
+Right-clicking inside a test offers **Run Test at Caret**, **Debug Test at Caret**, **Run Tests in File** and **Run Tests in
+Directory** at the top of the text menu (the tab menu offers the last two for a project file). The explorer's row menu has **Run Tests**:
 a test file runs whole, a source file runs its test, as Go to Test finds it, and a folder runs every test file in
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
@@ -51,6 +54,7 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | Command | IntelliJ preset | What it does |
 | --- | --- | --- |
 | Run Test at Caret | Ctrl+Shift+F10 | Runs the innermost test around the caret |
+| Debug Test at Caret | Ctrl+Shift+F9 | Runs it [under the debugger](debugging.md#debugging) |
 | Run Tests in File | | Runs the whole file; in a source file, its test (as Go to Test finds it) |
 | Run Tests in Directory | | Every test file in the open file's folder and the folders inside it |
 | Run Tests (explorer) | | The same for the file or folder highlighted in the explorer |

@@ -5118,8 +5118,9 @@ impl ReaderView {
             self.modal = Some(Modal::Context { entries, at: 0, x, y, scroll: 0.0 });
             return cx.notify();
         }
-        // On the blame column: the caret goes to that line, so the commit commands act on it.
-        if let Some((pane, tab, line)) = self.annotation_at(ev.position) {
+        // On a test's run control or the blame column: the caret goes to that line, so the menu's commands act on it.
+        let mark = self.run_control_at(ev.position).and_then(|(pane, c)| Some((pane, self.session.state().shown(pane)?.id(), c.line)));
+        if let Some((pane, tab, line)) = mark.or_else(|| self.annotation_at(ev.position)) {
             if pane != self.session.state().focused_pane() {
                 self.dispatch(Command::FocusPane(pane), cx);
             }
@@ -5127,7 +5128,8 @@ impl ReaderView {
             if let Some(start) = start {
                 self.dispatch(Command::Select(Selection { anchor: start, head: start }), cx);
             }
-            let entries = self.session.context_menu();
+            let entries = if mark.is_some() { self.session.test_mark_menu() } else { self.session.context_menu() };
+            if entries.is_empty() { return; }
             let at = entries.iter().position(|e| *e != MenuEntry::Separator).unwrap_or(0);
             self.modal = Some(Modal::Context { entries, at, x, y, scroll: 0.0 });
             return cx.notify();

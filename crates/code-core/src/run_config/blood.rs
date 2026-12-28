@@ -11,6 +11,9 @@ pub mod tests;
 
 pub use tests::BLOOD_TEST;
 
+/// Why no debugger is offered for its tests.
+pub const UNDEBUGGED_TESTS: &str = "Lenz does not debug Blood's tests: Blood builds and starts their program itself";
+
 pub const PACKAGE: &str = "package.blood";
 pub const WORKSPACE: &str = "workspace.blood";
 

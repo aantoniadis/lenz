@@ -4588,6 +4588,7 @@ impl App {
             Some(code_core::session::PreviewPoint { tab: tab.id(), version: p.version, rendered: byte.min(p.doc.text.len()) })
         }).flatten();
         let gutter = x < pane.text.x;
+        let mark = pane.run_x == Some(x) && pane.runs.iter().any(|(row, _)| *row == y);
         self.dispatch(Command::FocusPane(pane_id));
         if let Some(point) = point { self.dispatch(Command::PointPreview(point)); }
         // In the text, a click inside the selection keeps it; in the gutter the caret goes to that line.
@@ -4600,7 +4601,9 @@ impl App {
             }));
         }
         self.focus = Focus::Text;
-        let entries = self.session.context_menu();
+        // A test's run control has its own menu.
+        let mut entries = if mark { self.session.test_mark_menu() } else { Vec::new() };
+        if entries.is_empty() { entries = self.session.context_menu(); }
         self.prompt(Prompt::Context { x, y, entries });
     }
     /// Follow the core's decision prompts. Any core dispatch can open or settle one (each finishes by accounting
