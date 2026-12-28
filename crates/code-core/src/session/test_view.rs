@@ -72,6 +72,39 @@ impl Detail {
     }
 }
 
+/// A line of the details as an editor draws it: which of [`State::test_details`] it is of, and its text. An empty one between
+/// two of them is of none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailLine {
+    pub detail: Option<usize>,
+    pub text: String,
+}
+
+/// `details` in lines of at most `columns`.
+pub fn detail_lines(details: &[Detail], columns: usize) -> Vec<DetailLine> {
+    let columns = columns.max(8);
+    let mut lines = Vec::new();
+    for (i, detail) in details.iter().enumerate() {
+        let first_frame = matches!(detail, Detail::Frame { .. }) && !matches!(i.checked_sub(1).map(|i| &details[i]), Some(Detail::Frame { .. }));
+        if i > 0 && (first_frame || matches!(detail, Detail::Message(_) | Detail::Difference)) { lines.push(DetailLine { detail: None, text: String::new() }) }
+        let text = match detail {
+            Detail::Name(text) | Detail::Result { text, .. } | Detail::Place { text, .. } | Detail::Message(text) | Detail::Frame { text, .. } | Detail::Note(text) => text,
+            Detail::Difference => "Show Difference",
+        };
+        for line in text.split('\n') {
+            let line: String = line.replace('\t', "    ").chars().filter(|c| !c.is_control()).collect();
+            let (starts, indent) = (lenz_content::wrap::wrap_starts(&line, columns), lenz_content::wrap::continuation_indent(&line, columns));
+            let mut from = 0;
+            for to in starts.into_iter().chain([line.len()]) {
+                let part = line[from..to].trim_end();
+                lines.push(DetailLine { detail: Some(i), text: if from == 0 { part.to_owned() } else { " ".repeat(indent) + part } });
+                from = to;
+            }
+        }
+    }
+    lines
+}
+
 /// The view's state, on [`State`]. All but `failed_only` is of one run.
 pub(super) struct TestView {
     /// The last run (0: none yet), for jobs that read its files: they do not start for one that is over.
@@ -83,7 +116,8 @@ pub(super) struct TestView {
     chosen: bool,
     rows: Vec<Row>,
     counts: Summary,
-    /// The results' revision that the rows show; `None`: they are to be made again.
+    /// The results' revision that was counted, and the one that the rows show; `None`: they are to be made again.
+    counted: Option<u64>,
     built: Option<u64>,
     folds: Folds,
     /// The files that opened because a test in them failed.
@@ -103,7 +137,7 @@ pub(super) struct TestView {
 impl Default for TestView {
     fn default() -> Self {
         TestView {
-            run: Arc::default(), tabs: Vec::new(), tab: TestTab::Output, chosen: false, rows: Vec::new(), counts: Summary::default(), built: None, folds: Folds::default(), opened: HashSet::new(),
+            run: Arc::default(), tabs: Vec::new(), tab: TestTab::Output, chosen: false, rows: Vec::new(), counts: Summary::default(), counted: None, built: None, folds: Folds::default(), opened: HashSet::new(),
             selected: None, at: None, by_user: false, detail: None, tests: HashMap::new(), asked: HashSet::new(), started: Instant::now(), took: None,
         }
     }
@@ -201,9 +235,21 @@ impl State {
         self.terminal.view(Panel::Run).shown() && self.tests_in_run_window() || self.tests_in_debug_window()
     }
 
+    /// Whether the run's counts are on the screen: beside its output too.
+    fn test_heading_shown(&self) -> bool {
+        self.terminal.view(Panel::Run).shown() && !self.test_tabs(true).is_empty() || self.tests_in_debug_window()
+    }
+
     /// Whether the heading's time moves on the screen.
     pub fn test_clock_runs(&self) -> bool {
-        self.test_results.running() && self.test_view_shown()
+        self.test_results.running() && self.test_heading_shown()
+    }
+
+    /// What an empty list says.
+    pub fn test_list_note(&self) -> Option<&'static str> {
+        let (v, running) = (&self.tests_view, self.test_results.running());
+        if !v.rows.is_empty() || !v.ran() { return None }
+        Some(if v.folds.failed_only { "No failed tests" } else if running { "Waiting for the first result" } else { "No results" })
     }
 
     /// The right-click menu of a row.
@@ -255,7 +301,7 @@ impl State {
 
     /// What is known of the selected row.
     pub fn test_details(&self) -> Vec<Detail> {
-        let Some(row) = self.selected_test() else { return Vec::new() };
+        let Some(row) = self.selected_test() else { return if self.tests_view.rows.is_empty() { Vec::new() } else { vec![Detail::Note(UNSELECTED.into())] } };
         let (file, entry) = (&row.key.file, self.test_entry(&row.key));
         let counts = counted(row.counts, false);
         let mut result = if entry.is_none() && !counts.is_empty() { counts } else { vec![row.mark.map_or(row.note, Mark::label).to_owned()] };
@@ -297,9 +343,13 @@ impl Session {
         if !self.state.tests_view.ran() { return false }
         if !self.state.tests_view.tabs.iter().copied().eq(self.test_runs.tabs()) { self.state.tests_view.tabs = self.test_runs.tabs().collect() }
         if self.state.tests_view.took.is_none() && !self.state.test_results.running() { self.test_view_over() }
-        if !self.state.test_view_shown() { return false }
+        if !self.state.test_heading_shown() { return false }
+        let shown = self.state.test_view_shown();
         let (v, results) = (&mut self.state.tests_view, &self.state.test_results);
-        if v.built == Some(results.revision()) { return false }
+        let revision = Some(results.revision());
+        let counted = v.counted != revision;
+        if counted { (v.counts, v.counted) = (results.last_summary(), revision) }
+        if !shown || v.built == revision { return counted }
         for file in results.failed_files() {
             if v.opened.len() == OPENED { break }
             if v.opened.contains(file) { continue }
@@ -312,8 +362,7 @@ impl Session {
         let root = self.state.project.as_ref().map(|p| p.root().to_path_buf());
         let (v, results) = (&mut self.state.tests_view, &self.state.test_results);
         v.rows = rows(results, &v.tests, root.as_deref(), &v.folds);
-        v.counts = results.last_summary();
-        v.built = Some(results.revision());
+        v.built = revision;
         v.at = v.selected.as_ref().and_then(|key| v.rows.iter().position(|r| r.key == *key));
         let free = if v.selected.is_some() { v.folds.failed_only } else { !v.by_user };
         if v.at.is_none() && free {

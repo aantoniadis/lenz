@@ -214,7 +214,7 @@ fn the_output_tab_chosen_in_a_run_stays_for_it_and_not_for_the_next() {
     begins(&mut s, Command::RunTests(RunScope::File));
     let begun = s.state().test_tab();
     tests(&mut s, TestCommand::Tab(TestTab::Output));
-    assert!(!s.state().test_view_shown() && !s.state().test_clock_runs());
+    assert!(!s.state().test_view_shown());
     says(&root, 1, &[example(&root, "spec/cart_spec.rb", 4, "Cart adds both prices", "failed", "")]);
     ends(&mut s, &root);
     assert_eq!(s.state().test_tab(), TestTab::Output);
@@ -621,4 +621,51 @@ fn next_failure_selects_its_row() {
         let at = s.state().test_row().unwrap();
         assert_eq!(s.state().test_rows()[at].name, expected);
     }
+}
+
+#[test]
+fn details_are_wrapped_to_the_width_with_each_line_known() {
+    use crate::session::{Detail, detail_lines};
+    let file = || Path::new("/p/a_spec.rb").to_path_buf();
+    let details = [Detail::Name("Cart adds both prices".into()), Detail::Result { mark: None, text: "failed · 12 ms".into() }, Detail::Place { text: "a_spec.rb:4".into(), file: file(), line: 4 },
+        Detail::Message("expected: 30\n     got: 25\n\n\tan indented line that is long\u{1b}".into()), Detail::Difference,
+        Detail::Frame { text: "a_spec.rb:5".into(), file: file(), line: 5 }, Detail::Frame { text: "b.rb:6  in total".into(), file: file(), line: 6 }];
+    let drawn = |columns| detail_lines(&details, columns).into_iter().map(|l| (l.detail, l.text)).collect::<Vec<_>>();
+    let text = |at: usize, text: &str| (Some(at), text.to_owned());
+    let apart = (None, String::new());
+    assert_eq!(drawn(24), [text(0, "Cart adds both prices"), text(1, "failed · 12 ms"), text(2, "a_spec.rb:4"), apart.clone(), text(3, "expected: 30"), text(3, "     got: 25"), text(3, ""),
+        text(3, "    an indented line"), text(3, "    that is long"), apart.clone(), text(4, "Show Difference"), apart, text(5, "a_spec.rb:5"), text(6, "b.rb:6  in total")]);
+    // Characters two columns wide, in a line without a place to break.
+    let wide = detail_lines(&[Detail::Message("数".repeat(10_000))], 41);
+    assert_eq!((wide.len(), wide[0].text.chars().count()), (500, 20));
+    assert!(!detail_lines(&details, 0).is_empty());
+}
+
+#[test]
+fn an_empty_list_says_why() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = cart(&root);
+    begins(&mut s, Command::RunTests(RunScope::File));
+    says(&root, 1, &[example(&root, "spec/cart_spec.rb", 2, "Cart starts empty", "passed", "")]);
+    ends(&mut s, &root);
+    assert_eq!(s.state().test_list_note(), None);
+    tests(&mut s, TestCommand::FailedOnly(true));
+    assert!(s.state().test_rows().is_empty());
+    assert_eq!(s.state().test_list_note(), Some("No failed tests"));
+}
+
+#[test]
+fn the_heading_counts_beside_the_output_too() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = cart(&root);
+    begins(&mut s, Command::RunTests(RunScope::File));
+    tests(&mut s, TestCommand::Tab(TestTab::Output));
+    says(&root, 1, &[example(&root, "spec/cart_spec.rb", 2, "Cart starts empty", "passed", "")]);
+    settle(&mut s, |s| s.state().test_heading().1.starts_with("1 passed · "));
+    assert!(s.state().test_clock_runs(), "its time shows there");
+    ends(&mut s, &root);
+    assert!(s.state().test_heading().1.starts_with("1 passed · "), "{:?}", s.state().test_heading());
+    assert!(!s.state().test_clock_runs());
 }

@@ -71,7 +71,7 @@ pub use hierarchy_marks::TabMarks;
 mod test_runs;
 mod test_view;
 pub use test_runs::RunScope;
-pub use test_view::{Detail, TestCommand, TestTab};
+pub use test_view::{Detail, DetailLine, TestCommand, TestTab, detail_lines};
 #[path = "session/held.rs"]
 mod held;
 #[path = "session/run_debug.rs"]
