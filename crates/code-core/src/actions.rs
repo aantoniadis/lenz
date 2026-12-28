@@ -3,10 +3,10 @@ use lenz_content::find::FindOption;
 
 use crate::{
     semantics::hierarchy::Direction,
-    session::{Action, Command, CommandId, Session, Split},
+    session::{Action, Command, CommandId, Session, Split, TestCommand},
 };
 #[cfg(feature = "ai")]
-use crate::session::{TestCommand, WalkCommand};
+use crate::session::WalkCommand;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogAction {
