@@ -192,15 +192,10 @@ pub fn file_uri(path: &Path) -> String {
     uri
 }
 
-/// The path of a `file:` URI on this machine; `None` for any other scheme, a remote host or bad escapes.
-pub fn uri_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    if !rest.starts_with('/') {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(rest.len());
-    let mut it = rest.bytes();
+/// `part` of a URI without its escapes (`%2B`); `None` for bad ones.
+fn unescaped(part: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(part.len());
+    let mut it = part.bytes();
     while let Some(b) = it.next() {
         if b == b'%' {
             let hex = [it.next()?, it.next()?];
@@ -209,6 +204,22 @@ pub fn uri_path(uri: &str) -> Option<PathBuf> {
             bytes.push(b);
         }
     }
+    Some(bytes)
+}
+
+/// `part` of a URI as text, without its escapes.
+pub fn decoded(part: &str) -> Option<String> {
+    String::from_utf8(unescaped(part)?).ok()
+}
+
+/// The path of a `file:` URI on this machine; `None` for any other scheme, a remote host or bad escapes.
+pub fn uri_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let bytes = unescaped(rest)?;
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;

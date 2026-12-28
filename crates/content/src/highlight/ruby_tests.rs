@@ -6,11 +6,11 @@
 use tree_sitter::{Node, Tree};
 
 /// Items found in one file at most; past it [`TestItems::limited`] is set and the rest are not listed.
-const MAX_ITEMS: usize = 10_000;
+pub(super) const MAX_ITEMS: usize = 10_000;
 /// The longest name kept, in bytes; longer names are cut at a character boundary and end with `…`.
-const MAX_NAME: usize = 512;
+pub(super) const MAX_NAME: usize = 512;
 /// Nodes visited between checks that the work is still wanted.
-const CHECK_EVERY: usize = 1024;
+pub(super) const CHECK_EVERY: usize = 1024;
 
 /// How a test is written, which decides how a runner names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -19,6 +19,26 @@ pub enum TestStyle {
     Spec,
     /// A test-case class and its `def test_*` methods or Rails `test "…" do` blocks.
     Unit,
+    /// A Go test function (`TestTotal`), or a subtest under it (`TestTotal/two_prices`).
+    Go,
+    /// A Python test function or class as pytest names it in its file (`TestCart::test_total`).
+    Python,
+    /// A Java or Kotlin test method or class, from the outermost class on (`CartTest.Empty.costsNothing`).
+    Java,
+    /// A JavaScript or TypeScript test or suite by its titles, joined by [`super::JS_APART`] (`Cart › adds prices`).
+    Script,
+    /// A Bats test by its name (`adds two prices`).
+    Bats,
+    /// A Rust test function or a module of them, from its file on (`tests::adds`).
+    Rust,
+    /// A GoogleTest test by its suite and name (`CartTest.Total`).
+    GoogleTest,
+    /// A Catch2 test case by its title.
+    Catch2,
+    /// Blood's `test "adds"` or `prop`, after its namespace (`shop.cart.adds`).
+    Blood,
+    /// A Rattle test function, as [`Self::Rust`] names it.
+    Rattle,
 }
 
 /// Whether an item holds other tests or is one.
@@ -42,7 +62,8 @@ pub struct TestItem {
     /// `FooTest#test_bar`.
     pub name: String,
     /// A unit test's method name, for runners that select tests by name (`test "a b"` is `test_a_b`); `None` for
-    /// groups, spec-style examples, and `test` blocks named with interpolation.
+    /// groups, spec-style examples, and `test` blocks named with interpolation. A Rust test's function, unless it runs once
+    /// for each of several values; so for GoogleTest's. None for a Catch2 test that runs only when it is asked for. How the compiled name of a Kotlin `internal` function begins (`hidden$`).
     pub method: Option<String>,
     /// The innermost enclosing group's index in [`TestItems::items`].
     pub parent: Option<u32>,
@@ -57,6 +78,8 @@ pub struct TestItems {
     /// The file does not parse (typically mid-edit: a `do` without its `end`). Complete blocks before the error
     /// are still listed, but a test the error swallowed is missing, so a caller may keep its previous list.
     pub syntax_errors: bool,
+    /// The line of a Rust file's first test module, with tests or without.
+    pub module: Option<u32>,
 }
 
 /// RSpec's (and Minitest spec's) group methods; `x` and `f` prefixes skip and focus.
@@ -336,7 +359,7 @@ mod tests {
 
     fn summary(items: &TestItems) -> Vec<Row<'_>> {
         items.items.iter().map(|t| {
-            let k = match (t.style, t.kind) { (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
+            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Rust, _) => 'R', (TestStyle::Blood, _) => 'B', (TestStyle::Rattle, _) => 'A', (TestStyle::Bats, _) => 'b', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T', _ => '?' };
             (k, t.first_line, t.last_line, t.name.as_str(), t.method.as_deref(), t.parent)
         }).collect()
     }
@@ -509,19 +532,19 @@ end
     }
 
     #[test]
-    fn tests_are_only_found_when_asked_and_only_in_ruby() {
+    fn tests_are_only_found_when_asked_and_not_in_every_language() {
         let ruby = "describe 'a' do\n  it 'b' do; end\nend\n";
         let off = parse_with(Language::Ruby, ruby.into(), Want { folds: true, ..Want::default() }, || true).unwrap();
         assert!(off.tests.is_none());
-        let python = parse_with(Language::Python, "def test_x():\n    pass\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
-        assert!(python.tests.is_none());
+        let script = parse_with(Language::C, "void test_a(void) {}\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
+        assert!(script.tests.is_none());
     }
 
     #[test]
     fn a_parse_stopped_at_its_time_limit_lists_no_tests_and_says_so() {
         let src = "describe 'a' do\n  it 'b' do; end\nend\n";
         let limited = crate::highlight::parse_within(Language::Ruby, src, &|| true, Want { tests: true, ..Want::default() }, std::time::Duration::ZERO).unwrap();
-        assert_eq!(limited.tests, Some(TestItems { items: Vec::new(), limited: true, syntax_errors: false }));
+        assert_eq!(limited.tests, Some(TestItems { limited: true, ..TestItems::default() }));
     }
 
     #[test]

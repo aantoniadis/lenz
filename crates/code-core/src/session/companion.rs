@@ -289,7 +289,7 @@ impl Session {
             return self.notice(why);
         };
         let cwd = self.state.project.as_ref().map(|p| p.root().to_owned()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
-        self.run_agent(crate::terminal::Program { program: program.into(), args: Vec::new(), env: Vec::new(), cwd, label: agent.title().into() }, agent_key(agent))
+        self.run_agent(crate::terminal::Program { program: program.into(), args: Vec::new(), env: Vec::new(), cwd, label: agent.title().into(), tap: None }, agent_key(agent))
     }
 
     fn notice(&mut self, text: impl Into<String>) -> Effect {

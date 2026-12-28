@@ -38,6 +38,9 @@ impl Process {
     pub(crate) fn finished(&self) -> bool {
         true
     }
+    pub(crate) fn pid(&self) -> Option<u32> {
+        None
+    }
     #[cfg(all(feature = "ai", unix))]
     pub(crate) fn holds(&self, _pid: u32) -> bool {
         false
@@ -58,6 +61,7 @@ impl Process {
 /// finding and signalling the processes of its session, and waiting on the descriptors.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
+    use crate::test_report::Tapped;
     use super::super::{encode_key, encode_paste, model::{Mods, Model}, quote_paths};
     use super::*;
     use alacritty_terminal::term::TermMode;
@@ -209,7 +213,7 @@ mod unix {
             tx: async_channel::Sender<session::Completion>,
             colors: crate::terminal::Colors,
         ) -> Result<Self, String> {
-            Self::run(id, generation, &Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() }, tx, colors)
+            Self::run(id, generation, &Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new(), tap: None }, tx, colors)
         }
         /// Runs `program` itself in the PTY: its arguments are passed as they are, with no shell to expand them.
         pub(crate) fn run(
@@ -229,12 +233,15 @@ mod unix {
             for (key, value) in &program.env {
                 command.env(key, value);
             }
-            Self::start(id, generation, command, tx, colors)
+            // Without its report the program runs as it would; the run says that nothing was reported.
+            let tap = program.tap.as_ref().and_then(|t| Tapped::new(t).ok());
+            Self::start(id, generation, command, tap, tx, colors)
         }
         fn start(
             id: Id,
             generation: u64,
             command: CommandBuilder,
+            tap: Option<Tapped>,
             tx: async_channel::Sender<session::Completion>,
             colors: crate::terminal::Colors,
         ) -> Result<Self, String> {
@@ -317,14 +324,18 @@ mod unix {
             let worker = shared.clone();
             std::thread::Builder::new()
                 .name(format!("terminal-{}", id.0))
-                .spawn(move || reactor(worker, reader, fd, pair.master, owned, colors))
+                .spawn(move || reactor(worker, reader, fd, pair.master, owned, tap, colors))
                 .map_err(|e| e.to_string())?;
             Ok(Self { shared })
+        }
+        /// The program's process, which leads the terminal's others.
+        pub(crate) fn pid(&self) -> Option<u32> {
+            Some(self.shared.pid.as_raw_nonzero().get() as u32)
         }
         /// Whether process `pid` runs in this terminal.
         #[cfg(feature = "ai")]
         pub(crate) fn holds(&self, pid: u32) -> bool {
-            os::session_of(pid) == Some(self.shared.pid.as_raw_nonzero().get() as u32)
+            os::session_of(pid) == self.pid()
         }
         pub(crate) fn send(&self, command: Command) -> Result<(), String> {
             if matches!(&command, Command::Search { query, .. } if query.len() > 1024 || query.chars().any(char::is_control)) {
@@ -600,6 +611,7 @@ mod unix {
         mut fd: FileDescriptor,
         master: Box<dyn MasterPty + Send>,
         mut child: OwnedChild,
+        mut tap: Option<Tapped>,
         colors: crate::terminal::Colors,
     ) {
         let mut model = Model::new(colors);
@@ -722,6 +734,8 @@ mod unix {
                     }
                 }
             }
+            // A build's results are in files, looked for a moment after it printed something; the next frame tells of them.
+            tap.take_if(|t| t.due().is_some_and(|d| d.is_zero()) && match t.look() { Ok(new) => { dirty |= new; false } Err(_) => true });
             if dirty && last_frame.elapsed() >= FRAME_INTERVAL {
                 shared.modes.store(model.modes(), Ordering::Release);
                 shared.publish(Some(model.frame()), running, &status, None, None);
@@ -735,7 +749,7 @@ mod unix {
                 } else {
                     FRAME_INTERVAL
                 }
-            });
+            }).into_iter().chain(tap.as_ref().and_then(Tapped::due)).min();
             let pty = (running && read_open).then_some((&fd, !writes.is_empty()));
             let ready = match os::wait(&wake, pty, running.then_some(&child.exit), timeout) {
                 Ok(ready) => ready,
@@ -763,6 +777,7 @@ mod unix {
                         }
                         Ok(count) => {
                             model.advance(&bytes[..count]);
+                            tap.take_if(|t| t.read(&bytes[..count]).is_err());
                             shared.modes.store(model.modes(), Ordering::Release);
                             if let Err(error) = response(&mut writes, model.responses()) {
                                 failure = Some(error);
@@ -826,6 +841,7 @@ mod unix {
                             Ok(0) => break,
                             Ok(count) => {
                                 model.advance(&bytes[..count]);
+                                tap.take_if(|t| t.read(&bytes[..count]).is_err());
                                 // Nothing answers queries once the process has gone.
                                 let _ = model.responses();
                             }
@@ -835,6 +851,8 @@ mod unix {
                         }
                     }
                 }
+                // Its last results are written before anyone hears that it ended.
+                if let Some(mut tap) = tap.take() { let _ = tap.end(); }
                 status = child.cleanup();
                 shared.record_exit(child.status);
                 running = false;
@@ -1289,6 +1307,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "100 MB of a run's text with and without reading its results; emits raw samples"]
+    fn terminal_pty_go_test_text_release_probe() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        const TESTS: usize = 2_000;
+        let functions: String = (0..TESTS).map(|i| format!("func Test{i}(t *testing.T) {{}}\n")).collect();
+        std::fs::write(root.join("a_test.go"), format!("package a\n\n{functions}")).unwrap();
+        let mut text = String::new();
+        for i in 0..TESTS {
+            text.push_str(&format!("\x16=== RUN   Test{i}\n"));
+            for n in 0..520 { text.push_str(&format!("    a_test.go:{}: step {n} of the test says a line of about a hundred characters, as logs often do\n", i + 3)) }
+            text.push_str(&format!("\x16--- PASS: Test{i} (0.00s)\n"));
+        }
+        text.push_str("\x16PASS\n\x16ok  \ta\t1.0s\n");
+        std::fs::write(root.join("text"), &text).unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..10 {
+            for (with, times) in samples.iter_mut().enumerate() {
+                let report = root.join(format!("report-{round}"));
+                let tap = (with == 1).then(|| crate::test_report::Tap::Go(crate::test_report::GoTap { file: report.clone(), cwd: root.into(), home: root.into(), module: "a".into(), package: None }));
+                let start = Instant::now();
+                let process = Process::run(Id(401), round, &Program { tap, ..program(root, "/bin/cat", &["text"], &[]) }, tx.clone(), (0xffffff, 0).into()).unwrap();
+                while process.take().exit.is_none() { assert!(start.elapsed() < Duration::from_secs(30)); std::thread::sleep(Duration::from_millis(1)) }
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+                if with == 1 { assert_eq!(std::fs::read_to_string(&report).unwrap().lines().filter(|l| l.contains("\"passed\"")).count(), TESTS) }
+            }
+        }
+        println!("{}", serde_json::json!({"schema": 1, "probe": "terminal_go_test_text", "bytes": text.len(), "without_ms": samples[0], "with_ms": samples[1]}));
+    }
+
+    #[test]
     fn terminal_pty_cancel_bypasses_saturated_input() {
         let directory = tempfile::tempdir().unwrap();
         let (tx, _rx) = async_channel::unbounded();
@@ -1420,6 +1470,7 @@ mod tests {
             env: env.iter().map(|(k, v)| (k.into(), v.into())).collect(),
             cwd: dir.into(),
             label: "Program".into(),
+            tap: None,
         }
     }
     fn screen(update: &Update) -> String {
@@ -1468,6 +1519,40 @@ mod tests {
         let missing = program(directory.path(), "lenz-missing-program", &[], &[]);
         assert!(Process::run(Id(21), 3, &missing, tx.clone(), (0xffffff, 0).into()).is_err());
         assert!(Process::run(Id(21), 4, &program(directory.path(), "", &[], &[]), tx, (0xffffff, 0).into()).is_err());
+    }
+
+    #[test]
+    fn terminal_pty_a_programs_bytes_reach_its_tap_before_it_is_said_to_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(root.join("a_test.go"), "package a\n\nfunc TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\n").unwrap();
+        let report = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default().lines().map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            format!("{} {}", v["name"].as_str().unwrap(), v["status"].as_str().unwrap())
+        }).collect::<Vec<_>>();
+        let tapped = |file: &str, script: &str| {
+            let tap = crate::test_report::Tap::Go(crate::test_report::GoTap { file: root.join(file), cwd: root.into(), home: root.into(), module: "a".into(), package: Some(root.into()) });
+            Program { tap: Some(tap), ..program(root, "/bin/sh", &["-c", script], &[]) }
+        };
+        let (tx, _rx) = async_channel::unbounded();
+        // The first test's result is there when the terminal shows it, while the program still runs.
+        let run = tapped("one", "printf '\\026=== RUN   TestA\\n\\026--- PASS: TestA (0.00s)\\n\\026=== NAME  \\nshown'; read x; printf '\\026=== RUN   TestB\\n'");
+        let process = Process::run(Id(22), 1, &run, tx.clone(), (0xffffff, 0).into()).unwrap();
+        wait_for(&process, |u| screen(u).contains("shown"));
+        assert_eq!(report("one"), ["TestA passed"]);
+        process.send(Command::Text("\n".into())).unwrap();
+        wait_for(&process, |u| u.exit.is_some());
+        assert_eq!(report("one"), ["TestA passed", "TestB error"], "one that never reported did not finish");
+        // The last bytes before the end, more than the terminal is read of at once.
+        let run = tapped("two", "i=0; while [ $i -lt 3000 ]; do echo \"a line of what the test prints $i\"; i=$((i+1)); done; printf '\\026--- FAIL: TestB (0.00s)'");
+        let process = Process::run(Id(22), 2, &run, tx.clone(), (0xffffff, 0).into()).unwrap();
+        wait_for(&process, |u| u.exit.is_some());
+        assert_eq!(report("two"), ["TestB failed"]);
+        // A report that cannot be written leaves the program as it is.
+        let run = tapped("no/folder", "printf 'still\\026--- PASS: TestA (0.00s)\\n shown'");
+        let process = Process::run(Id(22), 3, &run, tx, (0xffffff, 0).into()).unwrap();
+        let update = wait_for(&process, |u| u.exit.is_some() && screen(u).contains("shown"));
+        assert!(update.exit.unwrap().success());
     }
 
     #[test]

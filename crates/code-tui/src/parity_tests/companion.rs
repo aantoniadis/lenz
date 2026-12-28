@@ -503,8 +503,10 @@ struct Panels { shown: [bool; 2], tabs: [Vec<String>; 2], front: [Option<String>
 
 fn panels(s: &Session) -> Panels {
     let t = s.state().terminal();
-    let front = Panel::ALL.map(|p| t.view(p).active().map(|t| t.label().to_owned()));
-    Panels { shown: Panel::ALL.map(|p| t.view(p).shown()), tabs: Panel::ALL.map(|p| t.view(p).tabs().map(|t| t.label().to_owned()).collect()), front, keys: t.focused().then(|| t.panel()) }
+    // The shells and the agents (programs Lenz runs have the Run panel, apart).
+    const PANELS: [Panel; 2] = [Panel::Shells, Panel::Agents];
+    let front = PANELS.map(|p| t.view(p).active().map(|t| t.label().to_owned()));
+    Panels { shown: PANELS.map(|p| t.view(p).shown()), tabs: PANELS.map(|p| t.view(p).tabs().map(|t| t.label().to_owned()).collect()), front, keys: t.focused().then(|| t.panel()) }
 }
 
 #[gpui::test]

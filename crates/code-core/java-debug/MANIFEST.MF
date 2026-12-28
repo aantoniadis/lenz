@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+Bundle-ManifestVersion: 2
+Bundle-SymbolicName: lenz.java.debug;singleton:=true
+Bundle-Version: 1.0.0
+Bundle-Name: Lenz's end of java-debug
+Fragment-Host: com.microsoft.java.debug.plugin
+Created-By: Lenz

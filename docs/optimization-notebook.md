@@ -4,6 +4,41 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Running and debugging in eleven languages — 2026-12-27
+
+Ruby's part was measured against 0.0.36 ([report](research/ruby-debugger-performance.md)). Each step after it was measured
+against the build before it: launches of the two builds in strict alternation, 20 each, medians; ten tabs at rest; typing and
+saving in a file of the step's language. One Linux machine, software rendering, at times loaded by other programs, so only the
+two figures of one row compare. Raw samples in the ignored `perf-results/`.
+
+| Step, new against before | Open this repository | Open about 40,000 files | Ten tabs at rest, the same two |
+| --- | ---: | ---: | ---: |
+| Several programs, Compound | 176.8 / 176.8 ms | 179.3 / 180.9 ms | 226 / 224, 224–229 / 231–232 MiB |
+| Python | 172.8 / 166.6 ms (order swapped: 173.8 / 175.0) | 176.8 / 177.0 ms | 223.8 / 223.6, 217.3 / 218.0 MiB |
+| Java | 162.6 / 171.7 ms | 168.6 / 168.7 ms | 225.2 / 224.4, 269.1 / 268.0 MiB |
+| JavaScript, TypeScript, Bun | 166.8 / 172.7 ms | 181.1 / 179.0 ms | 223.9 / 225.8, 257.6 / 256.4 MiB |
+| Rust | 188.6 / 187.8 ms | 193.2 / 190.2 ms | 225.4 / 223.6, 240.7 / 242.8 MiB |
+| Choosing a version | 174.7 / 172.7 ms | 168.6 / 170.7 ms | 225.6 / 225.6, 241.4 / 241.2 MiB |
+| Choosing a test runner | 218.1 / 222.1 ms | 179.7 / 183.4 ms | 226.4 / 227.9, 239.3 / 236.1 MiB |
+| C, C++, Kotlin, Blood, Rattle, shell | 162.6 / 172.7 ms | not measured | 227.3 / 225.3 MiB |
+
+- **Preserved:** a typed character shows in 5.3–5.4 ms and a save takes 10.4–10.5 ms before and after each step from Python on.
+- **Go's folder costs 5–10 MiB.** With `_test.go` tabs from 40,000 files, ten tabs rest at 209.4 MiB against 199.2. About 1 MiB
+  is data; the rest is freed memory that the allocator keeps, and it does not grow with 40 tabs. Kept as it is.
+- **Results are read quickly.** 10,000 results: Maven's in 29 ms, Gradle's in 41, JavaScript's runners' in 9–14. Lenz's own
+  reporters cost the test run itself 0.02–0.6 s for 10,000 tests (Jest most: it looks up each test's line).
+- **Size.** The last step grows the stripped desktop editor from 106,789,616 to 110,018,608 bytes and the terminal one from
+  75,746,832 to 79,835,984, mostly for the parsers of Blood and of Rattle's contract files. `lenz` is now 88,582,344 bytes of the
+  gate's 90,000,000.
+- **Fixed: a Kotlin file was parsed once for each failed test.** Rerun Failed Tests with 600 tests of one file took 34.7 s in a
+  debug build, and takes 0.5 s with one parse for each file.
+- **Fixed: the Bats formatter was quadratic** where a failed test printed a colour code: it replaced control characters one
+  character at a time in Bash. Two long outputs took 301 s in its test, and take 1.2 s with one replacement for each code and each
+  line cut at 64 KB first.
+- **Discarded: launches in blocks.** Ten launches of one build and then ten of the other showed a slower start in the 40,000-file
+  folder (332–374 against 180–251 ms) that alternating launches do not.
+- **Not measured:** the whole feature against 0.0.36 beyond Ruby's part, the terminal editor after Ruby's part, a GPU, native macOS.
+
 ## GPUI 0.3 and the dependency refresh — 2026-12-22
 
 GPUI has its own repository and crates.io releases now: `gpui` and `gpui_platform` 0.3.0 replace the Zed v1.29.2 tag. Its

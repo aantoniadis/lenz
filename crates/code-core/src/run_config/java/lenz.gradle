@@ -1,0 +1,66 @@
+// Lenz's: what one run of a build needs beside the project's own files. Its values come as -D properties and are read from
+// the command line, since Gradle's background process keeps its own.
+def asked = { gradle.startParameter.systemPropertiesArgs['lenz.' + it] }
+def names = gradle.startParameter.taskNames.collect { it.tokenize(':').last() }
+def list = { asked(it) ? new groovy.json.JsonSlurper().parseText(asked(it)) : [] }
+
+// The task that runs one main class of the project in the folder Gradle was started for.
+if (asked('main')) allprojects { p ->
+    if (p.projectDir == gradle.startParameter.currentDir) p.plugins.withId('java') {
+        p.tasks.register('lenzRun', JavaExec) {
+            classpath = p.sourceSets.main.runtimeClasspath
+            mainClass = asked('main')
+            args = list('args')
+            jvmArgs = list('jvm')
+            workingDir = asked('dir')
+            standardInput = System.in
+        }
+    }
+}
+
+// The programs of the tasks asked for connect to Lenz's debugger: one process each, whatever the project says.
+if (asked('debug')) allprojects { p ->
+    def agent = '-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=127.0.0.1:' + asked('debug')
+    p.tasks.withType(Test).configureEach { task -> if (task.name in names) doFirst { task.maxParallelForks = 1; task.forkEvery = 0; task.jvmArgs(agent) } }
+    p.tasks.withType(JavaExec).configureEach { task -> if (task.name in names) doFirst { task.jvmArgs(agent) } }
+}
+
+// Each test's start and end go into Lenz's report, which it reads whenever the build prints something: hence a line for each.
+if (asked('report')) allprojects { p ->
+    p.tasks.withType(Test).configureEach { task ->
+        if (!(task.name in names)) return
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+        testLogging.events('passed', 'skipped', 'failed')
+        // Of several projects, some do not have the chosen tests.
+        if (asked('several')) filter.failOnNoMatchingTests = false
+        def lines = new LenzReport(new File(asked('report')), task.path)
+        doFirst {
+            def sets = p.extensions.findByName('sourceSets')?.findAll { !it.output.classesDirs.files.disjoint(testClassesDirs.files) }
+            lines.write([event: 'task', home: p.projectDir.path, dirs: sets?.collectMany { (it.java.srcDirs + (it.extensions.findByName('kotlin')?.srcDirs ?: []))*.path } ?: []])
+        }
+        addTestListener(lines)
+    }
+}
+
+class LenzReport implements TestListener {
+    static final int VALUE = 8 << 20, TRACE = 256 << 10
+    File file
+    String task
+    LenzReport(File file, String task) { this.file = file; this.task = task }
+    void write(Map line) { synchronized (LenzReport) { file.append(groovy.json.JsonOutput.toJson(line + [task: task]) + '\n', 'UTF-8') } }
+    static String cut(value, int most) { def text = value?.toString(); text != null && text.length() > most ? text.substring(0, most) : text }
+    static String trace(Throwable t) { def out = new StringWriter(); t.printStackTrace(new PrintWriter(out)); out.toString() }
+    void beforeSuite(TestDescriptor t) {}
+    void afterSuite(TestDescriptor t, TestResult r) {}
+    void beforeTest(TestDescriptor t) { write([event: 'begin', class: t.className, name: t.name]) }
+    void afterTest(TestDescriptor t, TestResult r) {
+        def line = [event: 'end', class: t.className, name: t.name, status: r.resultType.name(), seconds: (r.endTime - r.startTime) / 1000]
+        // Since Gradle 7.6 a failure says its values.
+        def failure = r.metaClass.respondsTo(r, 'getFailures') ? r.failures.find()?.details : null
+        if (failure) line += [message: cut(failure.message, TRACE), type: failure.className, trace: cut(failure.stacktrace, TRACE), assertion: failure.assertionFailure,
+            expected: cut(failure.expected, VALUE), actual: cut(failure.actual, VALUE), cut: [failure.expected, failure.actual].any { it != null && it.length() > VALUE }]
+        else if (r.exception) line += [message: cut(r.exception.message, TRACE), type: r.exception.class.name, trace: cut(trace(r.exception), TRACE), assertion: r.exception instanceof AssertionError]
+        write(line)
+    }
+}

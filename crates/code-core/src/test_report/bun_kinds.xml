@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="11" assertions="5" failures="5" skipped="2" time="0.003453662">
+  <testsuite name="kinds.test.ts" file="kinds.test.ts" tests="11" assertions="5" failures="5" skipped="2" time="0.001332608">
+    <testcase name="passes" classname="" time="0.000004" file="kinds.test.ts" line="2" assertions="0" />
+    <testsuite name="Cart" file="kinds.test.ts" line="3" tests="9" assertions="5" failures="4" skipped="2" time="0">
+      <testcase name="adds (both) prices" classname="Cart" time="0.000169" file="kinds.test.ts" line="4" assertions="1">
+        <failure type="AssertionError" message="expect(received).toEqual(expected)&#10;&#10;@@ -4,3 +4,3 @@&#10;      1,&#10;-     3,&#10;+     2,&#10;    ],&#10;&#10;- Expected  - 1&#10;+ Received  + 1&#10;">AssertionError: expect(received).toEqual(expected)&#10;&#10;@@ -4,3 +4,3 @@&#10;      1,&#10;-     3,&#10;+     2,&#10;    ],&#10;&#10;- Expected  - 1&#10;+ Received  + 1&#10;&#10;      at kinds.test.ts:5:33&#10;</failure>
+      </testcase>
+      <testcase name="joins" classname="Cart" time="0.00002" file="kinds.test.ts" line="7" assertions="1">
+        <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;  &quot;one&#10;- three&quot;&#10;+ two&quot;&#10;&#10;- Expected  - 1&#10;+ Received  + 1&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;  &quot;one&#10;- three&quot;&#10;+ two&quot;&#10;&#10;- Expected  - 1&#10;+ Received  + 1&#10;&#10;      at kinds.test.ts:7:44&#10;</failure>
+      </testcase>
+      <testcase name="throws" classname="Cart" time="0.000027" file="kinds.test.ts" line="8" assertions="0">
+        <failure type="TypeError" message="no total">TypeError: no total&#10;      at total (kinds.test.ts:18:50)&#10;      at kinds.test.ts:8:26&#10;</failure>
+      </testcase>
+      <testcase name="later" classname="Cart" time="0" file="kinds.test.ts" line="9" assertions="0">
+        <skipped />
+      </testcase>
+      <testcase name="soon" classname="Cart" time="0" file="kinds.test.ts" line="10" assertions="0">
+        <skipped message="TODO" />
+      </testcase>
+      <testcase name="price 1" classname="Cart" time="0.000014" file="kinds.test.ts" line="11" assertions="1" />
+      <testcase name="price 2" classname="Cart" time="0.000019" file="kinds.test.ts" line="11" assertions="1">
+        <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: false&#10;Received: true&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: false&#10;Received: true&#10;&#10;      at kinds.test.ts:11:61&#10;</failure>
+      </testcase>
+      <testcase name="price 3" classname="Cart" time="0." file="kinds.test.ts" line="11" assertions="1" />
+      <testsuite name="deep" file="kinds.test.ts" line="12" tests="1" assertions="0" failures="0" skipped="0" time="0">
+        <testcase name="is" classname="deep &gt; Cart" time="0.000001" file="kinds.test.ts" line="12" assertions="0" />
+      </testsuite>
+    </testsuite>
+    <testsuite name="Shop" file="kinds.test.ts" line="14" tests="1" assertions="0" failures="1" skipped="0" time="0">
+      <testcase name="(unnamed)" classname="Shop" time="0.000013" file="kinds.test.ts" assertions="0">
+        <failure type="Error" message="no database">Error: no database&#10;      at kinds.test.ts:15:50&#10;</failure>
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>

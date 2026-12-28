@@ -1050,6 +1050,7 @@ version = "0.0.36"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
+ "debug-core",
  "filedescriptor",
  "globset",
  "grep-matcher",
@@ -1065,6 +1066,7 @@ dependencies = [
  "notify",
  "pg_parse",
  "portable-pty",
+ "roxmltree",
  "rustix",
  "serde",
  "serde_json",
@@ -1533,6 +1535,14 @@ name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
+
+[[package]]
+name = "debug-core"
+version = "0.0.36"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "deflate64"
@@ -3712,7 +3722,9 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tree-sitter",
+ "tree-sitter-antt",
  "tree-sitter-bash",
+ "tree-sitter-blood",
  "tree-sitter-c",
  "tree-sitter-c-sharp",
  "tree-sitter-containerfile",
@@ -7262,10 +7274,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-antt"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-bash"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-blood"
+version = "0.1.0"
 dependencies = [
  "cc",
  "tree-sitter-language",

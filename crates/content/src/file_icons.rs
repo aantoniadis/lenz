@@ -109,6 +109,9 @@ pub fn file(name: &str) -> Icon {
         "tsx" | "jsx" => ('\u{e7ba}', 0x61dafb, Some(logo!("react"))),
         "js" | "mjs" | "cjs" => ('\u{e74e}', 0xcbcb41, Some(logo!("javascript"))),
         "java" => ('\u{e738}', 0xcc3e44, Some(logo!("java"))),
+        "blood" => ('\u{f043}', 0xcc3e44, None),
+        "rt" => ('\u{f0f3}', 0xd97757, None),
+        "antt" => ('\u{f14a}', 0xd97757, None),
         "kt" | "kts" => ('\u{e634}', 0xa074c4, Some(logo!("kotlin-icon"))),
         "rb" | "rake" | "gemspec" => ('\u{e739}', 0xcc3e44, Some(logo!("ruby"))),
         "md" | "markdown" | "mdx" => (

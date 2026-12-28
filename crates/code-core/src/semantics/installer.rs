@@ -27,6 +27,8 @@ pub struct Plan {
 }
 
 pub struct Preview {
+    /// What is installed, as the dialog names it.
+    pub name: &'static str,
     pub command: String,
     pub disabled: Option<String>,
     pub plan: Option<Plan>,
@@ -36,6 +38,8 @@ pub struct Preview {
 pub struct Install {
     pub request: u64,
     pub provider: &'static str,
+    /// For the debugger of the provider's languages, not its server.
+    pub debugger: bool,
     pub preview: Preview,
     pub source: PathBuf,
     pub expected: Settings,
@@ -49,8 +53,16 @@ impl Drop for Install {
     fn drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); }
 }
 impl Install {
+    /// The command that opens this dialog.
+    pub fn opener(&self) -> crate::session::CommandId {
+        if self.debugger { crate::session::CommandId::InstallDebugger } else { crate::session::CommandId::InstallServer }
+    }
+
+    /// What the dialog is called.
+    pub fn title(&self) -> &'static str { if self.debugger { "Install debugger" } else { "Install language server" } }
+
     pub fn text(&self) -> String {
-        let mut text = format!("Install {}\n\n{}\n\n{}", self.provider, self.message, self.preview.command);
+        let mut text = format!("Install {}\n\n{}\n\n{}", self.preview.name, self.message, self.preview.command);
         if let Some(reason) = &self.preview.disabled { text.push_str(&format!("\n\n{reason}")); }
         if !self.output.is_empty() { text.push_str(&format!("\n\nInstaller output (up to 32 KiB; busy output may be omitted)\n{}", self.output)); }
         text
@@ -58,9 +70,9 @@ impl Install {
 }
 
 /// Build argv from this allowlist alone. No global install, project manifests or shell evaluation.
-pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path) -> Preview {
-    if let Some(preview) = toolchains::preview(provider, settings, home) { return preview; }
-    let Some(package) = node_package(provider.id) else { return Preview { command: provider.setup.into(), disabled: Some("No managed installer is available for this server. Follow the setup instructions above, then Restart Language Server.".into()), plan: None }; };
+pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path, root: Option<&Path>) -> Preview {
+    if let Some(preview) = toolchains::preview(provider, settings, home, root) { return preview; }
+    let Some(package) = node_package(provider.id) else { return Preview { name: provider.id, command: provider.setup.into(), disabled: Some("No managed installer is available for this server. Follow the setup instructions above, then Restart Language Server.".into()), plan: None }; };
     let directory = home.join(provider.id);
     let mut args = vec!["install".into(), "--prefix".into(), directory.display().to_string(), "--no-audit".into(), "--no-fund".into(), "--package-lock=false".into(), "--ignore-scripts".into(), package.into()];
     if provider.id == "typescript-language-server" { args.push("typescript@6".into()); }
@@ -91,7 +103,20 @@ pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path) ->
         env.push(("npm_config_engine_strict".into(), "true".into()));
         Plan { provider: provider.id, manager, args, executable: directory.join("node_modules/.bin").join(provider.executable), directory, env, runtime, package, toolchain: Toolchain::Node }
     });
-    Preview { command, disabled, plan }
+    Preview { name: provider.id, command, disabled, plan }
+}
+
+/// Whether `provider`'s languages have a debugger that Lenz downloads.
+pub fn has_debugger(provider: &str) -> bool { toolchains::has_debugger(provider) }
+
+/// The same for that debugger. Java's runs in its server, so without one this says how to install the server.
+pub fn debugger_preview(provider: &'static Provider, settings: &Settings, home: &Path, root: Option<&Path>) -> Preview {
+    toolchains::debugger(provider, settings, home).unwrap_or_else(|| preview(provider, settings, home, root))
+}
+
+/// js-debug's `dapDebugServer.js`, as the settings name it: the installed one, or the user's own.
+pub(crate) fn js_debug(settings: &Settings) -> Option<PathBuf> {
+    settings.providers.get("typescript-language-server")?.debugger.clone().filter(|file| file.is_file())
 }
 
 pub fn node_package(provider: &str) -> Option<&'static str> {
@@ -205,6 +230,7 @@ pub fn persist(plan: &Plan, file: &Path, expected: &Settings, cancel: &AtomicBoo
             return Err("Provider settings changed during installation; installed files were kept, settings were not replaced".into());
         }
         if cancel.load(Ordering::Relaxed) { return Err("Installation cancelled; provider settings were not changed".into()); }
+        if matches!(plan.toolchain, Toolchain::Download(_)) { provider.insert("debugger".into(), serde_json::json!(plan.executable)); return Ok(()); }
         provider.insert("executable".into(), serde_json::json!(plan.executable));
         let env = provider.entry("env").or_insert_with(|| serde_json::json!({})).as_object_mut().ok_or("Provider env must be an object")?;
         if let Some((_, path)) = plan.env.iter().find(|(key,_)| key == "PATH") { env.insert("PATH".into(), serde_json::json!(path)); }

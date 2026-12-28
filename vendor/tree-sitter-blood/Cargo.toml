@@ -1,0 +1,18 @@
+[package]
+name = "tree-sitter-blood"
+description = "Blood grammar for tree-sitter, as its authors publish it"
+version = "0.1.0"
+license = "MIT"
+repository = "https://github.com/anomalyco/tree-sitter-blood"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

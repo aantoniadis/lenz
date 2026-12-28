@@ -70,6 +70,17 @@ pub use hierarchy_marks::TabMarks;
 #[path = "session/test_runs.rs"]
 mod test_runs;
 pub use test_runs::RunScope;
+#[path = "session/held.rs"]
+mod held;
+#[path = "session/run_debug.rs"]
+mod run_debug;
+mod launches;
+pub use launches::{On, RunWidget, Running};
+pub mod debug_text;
+mod run_dialog;
+pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, SessionRow, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
+pub use run_dialog::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, DEBUGGER, RUNNER, RunDialog, TreeRow, first_row, menu_rows};
+pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;
 #[path = "session/explorer.rs"]
@@ -439,6 +450,7 @@ pub enum Command {
     SetStickyScroll(bool),
     /// Show the path and the declarations at the caret above each pane's text (remembered).
     SetBreadcrumbs(bool),
+    SetToolWindowBar(bool),
     /// Show the ↑/↓ hierarchy markers beside declarations (remembered).
     SetHierarchyMarkers(bool),
     /// Click the active tab's hierarchy marker on 0-based `line`: ↑ (`up`) is Go to Super, ↓ lists the subtypes or
@@ -695,6 +707,50 @@ pub enum Command {
     RunChangedTests { branch: bool },
     /// Open Lenz Diff by itself for a test run's first value mismatch (remembered).
     SetOpenDiffOnMismatch(bool),
+    /// Start the Run Configuration named `name` in the Run terminal tab, under the debugger when `debug`.
+    Launch { name: String, debug: bool },
+    /// Run (or debug) the active Ruby file as a script.
+    LaunchFile { debug: bool },
+    /// Run tests under the debugger (Debug Test at Caret, or a line's).
+    DebugTests(RunScope),
+    /// Run a program again as it was started, stopping it first when it still runs.
+    Relaunch(On),
+    /// The top bar's chooser picked the configuration its Run and Debug start.
+    SelectRunConfiguration(String),
+    /// Start the configuration the top bar shows (under the debugger when `debug`).
+    LaunchSelected { debug: bool },
+    /// Stop a program Run or Debug started, or the tests that run.
+    StopLaunch(On),
+    /// Add or remove the breakpoint on a line of the active file (the caret's when `None`).
+    ToggleBreakpoint { line: Option<usize> },
+    ClearBreakpoints,
+    Debug(DebugCommand),
+    /// Stop the debugger on every exception raised (remembered).
+    SetStopOnExceptions(bool),
+    /// Show the stopped frame's values beside the lines that name them (remembered).
+    SetInlineValues(bool),
+    /// A stop brings Lenz forward (the desktop window to the front; a terminal's bell and notification).
+    SetFocusOnBreakpoint(bool),
+    SetBreakpointsMuted(bool),
+    /// Show the tool window at the bottom, or hide it when it shows there (the left stripe's buttons).
+    ToggleToolWindow(ToolWindow),
+    /// The condition (`None`: none) of the breakpoint on the active file's caret line, adding one there if needed.
+    SetBreakpointCondition(Option<String>),
+    /// Make the caret line's breakpoint a logpoint printing this (`None`: a breakpoint again), adding one if needed.
+    SetLogpoint(Option<String>),
+    /// The caret line's breakpoint hit count (`None`: every hit), adding one there if needed; refused unless the debug
+    /// gem reads it ([`crate::breakpoints::hit_count_meaning`]).
+    SetBreakpointHitCount(Option<String>),
+    /// Enable or disable the breakpoint on the caret's line.
+    ToggleBreakpointEnabled,
+    /// Open the project's `.lenz/run.toml`, creating it with the detected configurations.
+    OpenRunConfigurationFile,
+    /// Add the project's RubyMine run configurations to `.lenz/run.toml`.
+    ImportRunConfigurations,
+    /// A step of the Run/Debug Configurations dialog.
+    RunDialog(DialogCommand),
+    /// Attach the debugger to a program serving the debug gem on `socket`.
+    Attach { socket: PathBuf },
     /// A message from the adapter (a launch it could not start), shown with the core's own.
     Notice(String),
     /// Mark the occurrences of the name at the caret (asked in the background; never cancels another request).
@@ -726,6 +782,8 @@ pub enum Command {
     /// just before (any other input to the dialog moves it back).
     TrustFocus(FocusMove),
     OpenServerInstall,
+    /// The same dialog for the debugger of the file's language.
+    OpenDebuggerInstall,
     StartServerInstall,
     CancelServerInstall,
     CloseServerInstall,
@@ -902,6 +960,8 @@ pub enum CommandId {
     StickyScroll,
     /// The path and declarations bar above each pane's text; remembered.
     Breadcrumbs,
+    /// The tool window buttons at the window's left edge (Terminal, Run, Debug); remembered.
+    ToolWindowBar,
     /// The ↑/↓ markers beside types and methods that extend, override or are overridden; remembered.
     HierarchyMarkers,
     /// Give the keys to the focused pane's breadcrumb bar (Ctrl+Shift+.).
@@ -1162,6 +1222,52 @@ pub enum CommandId {
     RunLocalChangesTests,
     RunBranchChangesTests,
     OpenDiffOnMismatch,
+    /// Choose a Run Configuration to run.
+    RunConfiguration,
+    /// Choose a Run Configuration to debug.
+    DebugConfiguration,
+    RunCurrentFile,
+    DebugCurrentFile,
+    DebugTestAtCaret,
+    Relaunch,
+    ChooseRunConfiguration,
+    RunSelectedConfiguration,
+    DebugSelectedConfiguration,
+    StopLaunch,
+    EditRunConfigurations,
+    ChooseTools,
+    OpenRunConfigurationFile,
+    ImportRunConfigurations,
+    ToggleBreakpoint,
+    ClearBreakpoints,
+    Resume,
+    Pause,
+    StepOver,
+    StepInto,
+    StepOut,
+    EvaluateExpression,
+    AddWatch,
+    ShowDebugger,
+    StopOnExceptions,
+    InlineValues,
+    FocusOnBreakpoint,
+    EditBreakpointCondition,
+    SetLogpoint,
+    SetHitCount,
+    ToggleBreakpointEnabled,
+    RunToCursor,
+    AttachToDebugger,
+    RemoveWatch,
+    CopyDebugValue,
+    CopyDebugName,
+    WatchDebugValue,
+    EvaluateDebugValue,
+    MuteBreakpoints,
+    ViewBreakpoints,
+    ShowRunWindow,
+    ShowDebugWindow,
+    SelectThread,
+    ChooseDebugSession,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1178,6 +1284,7 @@ pub enum CommandId {
     ServerDetails,
     CopyServerDetails,
     InstallServer,
+    InstallDebugger,
     StartServerInstall,
     CancelServerInstall,
     ServerRuntime,
@@ -1318,7 +1425,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 336] = [
+    pub const ALL: [CommandId; 382] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1352,6 +1459,7 @@ impl CommandId {
         Self::RankNearbyFiles,
         Self::StickyScroll,
         Self::Breadcrumbs,
+        Self::ToolWindowBar,
         Self::HierarchyMarkers,
         Self::FocusBreadcrumbs,
         Self::Outline,
@@ -1441,6 +1549,50 @@ impl CommandId {
         Self::RunLocalChangesTests,
         Self::RunBranchChangesTests,
         Self::OpenDiffOnMismatch,
+        Self::RunConfiguration,
+        Self::DebugConfiguration,
+        Self::RunCurrentFile,
+        Self::DebugCurrentFile,
+        Self::DebugTestAtCaret,
+        Self::Relaunch,
+        Self::ChooseRunConfiguration,
+        Self::RunSelectedConfiguration,
+        Self::DebugSelectedConfiguration,
+        Self::StopLaunch,
+        Self::EditRunConfigurations,
+        Self::ChooseTools,
+        Self::OpenRunConfigurationFile,
+        Self::ImportRunConfigurations,
+        Self::ToggleBreakpoint,
+        Self::ClearBreakpoints,
+        Self::Resume,
+        Self::Pause,
+        Self::StepOver,
+        Self::StepInto,
+        Self::StepOut,
+        Self::EvaluateExpression,
+        Self::AddWatch,
+        Self::ShowDebugger,
+        Self::StopOnExceptions,
+        Self::InlineValues,
+        Self::FocusOnBreakpoint,
+        Self::EditBreakpointCondition,
+        Self::SetLogpoint,
+        Self::SetHitCount,
+        Self::ToggleBreakpointEnabled,
+        Self::RunToCursor,
+        Self::AttachToDebugger,
+        Self::RemoveWatch,
+        Self::CopyDebugValue,
+        Self::CopyDebugName,
+        Self::WatchDebugValue,
+        Self::EvaluateDebugValue,
+        Self::MuteBreakpoints,
+        Self::ViewBreakpoints,
+        Self::ShowRunWindow,
+        Self::ShowDebugWindow,
+        Self::SelectThread,
+        Self::ChooseDebugSession,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1542,6 +1694,7 @@ impl CommandId {
         Self::ServerDetails,
         Self::CopyServerDetails,
         Self::InstallServer,
+        Self::InstallDebugger,
         Self::StartServerInstall,
         Self::CancelServerInstall,
         Self::ServerRuntime,
@@ -1708,6 +1861,7 @@ impl CommandId {
             Self::VimMode => "Vim Editing",
             Self::StickyScroll => "Sticky Scroll",
             Self::Breadcrumbs => "Breadcrumbs",
+            Self::ToolWindowBar => "Tool Window Bar",
             Self::HierarchyMarkers => "Hierarchy Markers",
             Self::FocusBreadcrumbs => "Focus Breadcrumbs",
             Self::Outline => "File Outline",
@@ -1911,7 +2065,7 @@ impl CommandId {
             Self::RunExplorerTests => "Run Tests",
             Self::RerunTests => "Rerun Last Test Run",
             Self::RerunFailedTests => "Rerun Failed Tests",
-            Self::StopTestRun => "Stop Test Run…",
+            Self::StopTestRun => "Stop Test Run",
             Self::ShowTestDifference => "Show Test Difference",
             Self::ShowTestResults => "Show Test Results",
             Self::NextTestFailure => "Next Test Failure",
@@ -1919,6 +2073,50 @@ impl CommandId {
             Self::RunLocalChangesTests => "Run Tests for Local Changes",
             Self::RunBranchChangesTests => "Run Tests for Branch Changes",
             Self::OpenDiffOnMismatch => "Open Lenz Diff on Test Value Mismatch",
+            Self::RunConfiguration => "Run…",
+            Self::DebugConfiguration => "Debug…",
+            Self::RunCurrentFile => "Run Current File",
+            Self::DebugCurrentFile => "Debug Current File",
+            Self::DebugTestAtCaret => "Debug Test at Caret",
+            Self::Relaunch => "Rerun Program",
+            Self::ChooseRunConfiguration => "Choose Run Configuration…",
+            Self::RunSelectedConfiguration => "Run Selected Configuration",
+            Self::DebugSelectedConfiguration => "Debug Selected Configuration",
+            Self::StopLaunch => "Stop Run or Debug",
+            Self::EditRunConfigurations => "Edit Run Configurations…",
+            Self::ChooseTools => "Choose Tools for This Project…",
+            Self::OpenRunConfigurationFile => "Open Run Configuration File",
+            Self::ImportRunConfigurations => "Import RubyMine Run Configurations",
+            Self::ToggleBreakpoint => "Toggle Breakpoint",
+            Self::ClearBreakpoints => "Remove All Breakpoints",
+            Self::Resume => "Resume Program",
+            Self::Pause => "Pause Program",
+            Self::StepOver => "Step Over",
+            Self::StepInto => "Step Into",
+            Self::StepOut => "Step Out",
+            Self::EvaluateExpression => "Evaluate Expression…",
+            Self::AddWatch => "Add Watch…",
+            Self::ShowDebugger => "Show Debugger",
+            Self::StopOnExceptions => "Stop on Exceptions",
+            Self::InlineValues => "Show Values Inline",
+            Self::FocusOnBreakpoint => "Bring Lenz Forward on Breakpoint",
+            Self::EditBreakpointCondition => "Set Breakpoint Condition…",
+            Self::SetLogpoint => "Set Logpoint…",
+            Self::SetHitCount => "Set Hit Count…",
+            Self::ToggleBreakpointEnabled => "Enable / Disable Breakpoint",
+            Self::RunToCursor => "Run to Cursor",
+            Self::AttachToDebugger => "Attach to Debugger…",
+            Self::RemoveWatch => "Remove Watch",
+            Self::CopyDebugValue => "Copy Value",
+            Self::CopyDebugName => "Copy Name",
+            Self::WatchDebugValue => "Add to Watches",
+            Self::EvaluateDebugValue => "Evaluate Variable…",
+            Self::MuteBreakpoints => "Mute Breakpoints",
+            Self::ViewBreakpoints => "View Breakpoints",
+            Self::ShowRunWindow => "Show / Hide Run",
+            Self::ShowDebugWindow => "Show / Hide Debug",
+            Self::SelectThread => "Select Thread…",
+            Self::ChooseDebugSession => "Choose Debugged Program…",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -1933,6 +2131,7 @@ impl CommandId {
             Self::ServerDetails => "Server Details…",
             Self::CopyServerDetails => "Copy Language Server Details",
             Self::InstallServer => "Install Language Server…",
+            Self::InstallDebugger => "Install Debugger…",
             Self::StartServerInstall => "Start Installation",
             Self::CancelServerInstall => "Cancel Installation",
             Self::ServerRuntime => "Choose Language Server Runtime…",
@@ -2112,6 +2311,10 @@ pub enum Completion {
     Shown { project: u64, by: lenz_agent::companion::Agent, drawn: Box<crate::agent::canvas::Drawn>, said: String, reply: lenz_agent::companion::Reply<Result<String, String>> },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
+    /// A message from debug session `id`'s adapter (or its connection's end).
+    Debug { id: u64, message: debug_core::Incoming },
+    /// Debug session `id`'s connection, made off the UI thread.
+    DebugConnected { id: u64, result: Result<Arc<debug_core::Connection>, String> },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
     /// With the name of a remembered base that is gone (forgotten), for a notice.
     ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<(Vec<String>, Option<String>), String> },
@@ -2136,6 +2339,8 @@ pub enum Completion {
     ServerInstallOutput { request: u64, text: String },
     ServerInstalled { request: u64, result: Result<(), String> },
     ServerRuntimes { request: u64, paths: Vec<PathBuf> },
+    /// The versions installed, for a list of the Run/Debug Configurations dialog.
+    ToolsSeen { request: u64, seen: run_dialog::Seen },
     /// The project's formatter ran for format request `request` (Python files).
     ProjectFormatted { request: u64, result: format_work::ToolResult },
     Sql(Box<sql_work::Reply>),
@@ -2150,6 +2355,10 @@ pub enum Completion {
     /// The project's saved places read from `from` (or why not), for saving to `file` (a different file when `from`
     /// is its name before names were canonical).
     PlacesRead { generation: u64, file: PathBuf, from: PathBuf, result: Result<crate::places::Places, crate::places::ReadError> },
+    /// The project's saved breakpoints, read with its places.
+    BreakpointsRead { generation: u64, file: PathBuf, result: Result<crate::breakpoints::Breakpoints, String> },
+    /// What the project offers to run, found in its folders, and the list with its file's configurations.
+    RunConfigurationsRead { generation: u64, asked: u64, found: crate::run_config::Found, runs: crate::run_config::Contents },
     /// A save of sequence `seq` was written merged with another window's changes: the places written.
     PlacesMerged { generation: u64, seq: u64, places: crate::places::Places },
     /// Which listed files no longer exist, checked for the project of generation `generation`.
@@ -2293,6 +2502,7 @@ impl Input {
                 Completion::ArchiveRechecked(..) => "archive-rechecked",
                 Completion::ArchiveRecovered { .. } => "archive-recovered",
                 Completion::TerminalStarted { .. } | Completion::TerminalWake { .. } => "terminal",
+                Completion::Debug { .. } | Completion::DebugConnected { .. } => "debugger",
                 Completion::RecentBranches(_) => "recent branches",
                 #[cfg(all(feature = "ai", unix))]
                 Completion::Companion { .. } | Completion::AgentsMissing(_) | Completion::Shown { .. } => "companion",
@@ -2309,6 +2519,8 @@ impl Input {
                 Completion::Projected(_) => "source projection",
                 Completion::LaidOut(_) => "source layout",
                 Completion::PlacesRead { .. } => "places read",
+                Completion::BreakpointsRead { .. } => "breakpoints read",
+                Completion::RunConfigurationsRead { .. } => "run configurations read",
                 Completion::PlacesMerged { .. } => "places merged",
                 Completion::PlacesChecked { .. } => "places checked",
                 Completion::Checked { .. } => "checked",
@@ -2341,6 +2553,7 @@ impl Input {
                 Completion::ServerInstallOutput { .. } => "server installer output",
                 Completion::ServerInstalled { .. } => "server installed",
                 Completion::ServerRuntimes { .. } => "Server runtimes",
+                Completion::ToolsSeen { .. } => "tools seen",
                 Completion::ProjectFormatted { .. } => "project formatted",
                 Completion::Sql(_) | Completion::SqlMetadata { .. } => "SQL assistance",
                 Completion::ServerRuntimeSaved { .. } => "Server runtime saved",
@@ -2433,6 +2646,25 @@ pub struct State {
     recent_branches: std::collections::HashMap<PathBuf, String>,
     terminal: crate::terminal::State,
     test_results: crate::test_results::TestResults,
+    /// The debug sessions, in the order they started: those that run, and those that ended since the last Debug.
+    debug: Vec<DebugSession>,
+    /// The one the Debug window shows.
+    debug_shown: Option<u64>,
+    /// The Run/Debug Configurations dialog, while open.
+    run_dialog: Option<RunDialog>,
+    /// The configuration the top bar's Run and Debug start, and the project's configurations' names (read when the
+    /// folder opens and after the dialog or an import writes them, never while drawing).
+    run_selected: Option<String>,
+    runs: crate::run_config::Contents,
+    /// What the project offers without its file, found in its folders after each scan.
+    found: Arc<crate::run_config::Found>,
+    /// Mute Breakpoints: the debugger skips every breakpoint (kept, shown dimmed) until unmuted; for this run of Lenz.
+    breakpoints_muted: bool,
+    /// Stops that brought Lenz forward, counted.
+    debug_attention: u64,
+    /// The Evaluate window, while open.
+    evaluate_window: Option<run_debug::EvaluateWindow>,
+    breakpoints: crate::breakpoints::Breakpoints,
     presentation: Option<Box<presentation::Presentation>>,
     comparison: Option<SavedComparison>,
     sources: Sources,
@@ -2578,6 +2810,8 @@ pub struct Documentation {
     pub at: std::ops::Range<usize>,
     pub trigger: DocTrigger,
     pub preview: Arc<crate::markdown::Preview>,
+    /// A value the debugger read, not a language server's documentation: shown while the program stays stopped.
+    pub debug: bool,
 }
 
 /// The occurrences in a document version of the name at a caret: each range, and whether it is written there.
@@ -2665,6 +2899,8 @@ pub enum Ask {
     Subclasses,
     /// A hierarchy marker's ↓ on a method: the methods overriding it, from the symbol index like [`Ask::Super`].
     Overrides,
+    /// The library's source that a debugged program is in, by the address its debugger gave.
+    Frame,
 }
 
 impl Ask {
@@ -2679,7 +2915,7 @@ impl Ask {
             Ask::Symbols => semantics::Question::Symbols,
             Ask::FileSymbols => semantics::Question::FileSymbols,
             // never sent: these read the symbol index
-            Ask::Super | Ask::Subclasses | Ask::Overrides => semantics::Question::Definition,
+            Ask::Super | Ask::Subclasses | Ask::Overrides | Ask::Frame => semantics::Question::Definition,
         }
     }
 
@@ -2697,6 +2933,7 @@ impl Ask {
             Ask::Super => "Go to Super",
             Ask::Subclasses => "Subclasses",
             Ask::Overrides => "Overriding methods",
+            Ask::Frame => "Library source",
         }
     }
 
@@ -2712,7 +2949,7 @@ impl Ask {
 
     fn results(self) -> ResultsKind {
         match self {
-            Ask::Definition => ResultsKind::Definitions,
+            Ask::Definition | Ask::Frame => ResultsKind::Definitions,
             Ask::Peek => ResultsKind::Peek,
             Ask::Implementation => ResultsKind::Implementations,
             Ask::TypeDefinition => ResultsKind::TypeDefinitions,
@@ -3138,7 +3375,10 @@ impl State {
     /// Whether the host hides command `id` from menus and keys.
     pub fn hidden(&self, id: CommandId) -> bool {
         (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !AI) || self.host.as_ref().is_some_and(|h| h.hides(id))
+            || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
     }
+    /// Whether the project has Ruby in it; what works for Ruby alone shows only then.
+    pub fn has_ruby(&self) -> bool { self.found.has(&crate::run_config::ruby::GROUP) }
     /// Whether AI shows and runs at all: a build that has it, whose AI Features setting is on. Off, every AI command is hidden
     /// and refused, and no tab, mark or status item of Claude Code's shows.
     pub fn ai_on(&self) -> bool { AI && self.settings.ai_features }
@@ -3328,10 +3568,13 @@ impl State {
         self.agent_share(if wider { columns + 4 } else { columns - 4 })
     }
     /// Which panels of terminals show at the bottom: side by side, or the one used last in a narrow or low window.
-    pub fn bottom_panels(&self, tall: bool) -> [bool; 2] {
-        if self.agent_dock().is_some() { return [self.terminal.view(crate::terminal::Panel::Shells).shown(), false]; }
+    pub fn bottom_panels(&self, tall: bool) -> [bool; 3] {
+        use crate::terminal::Panel;
+        // The Run tab of a debugged program shows in the Debug window, not here.
+        let run = self.terminal.view(Panel::Run).shown() && !self.run_hosted();
+        if self.agent_dock().is_some() { return [self.terminal.view(Panel::Shells).shown(), false, run]; }
         let both = tall && self.terminal.columns >= crate::terminal::BOTH_COLUMNS;
-        crate::terminal::Panel::ALL.map(|panel| self.terminal.visible(panel, both))
+        Panel::ALL.map(|panel| self.terminal.visible(panel, both) && (panel != Panel::Run || run))
     }
 
     pub fn annotation_cols(&self, tab: &Tab) -> usize {
@@ -3546,7 +3789,8 @@ impl State {
         let d = self.documentation.as_ref()?;
         let shown = [self.active, self.other].contains(&Some(d.tab));
         let t = self.tabs.iter().find(|t| t.id == d.tab)?;
-        (shown && d.session.is_none_or(|s| self.semantics.can_ask(s)) && self.view(t.id).is_some_and(|v| d.source.matches(v.snapshot()))).then_some(d)
+        let current = if d.debug { self.execution_point().is_some() } else { d.session.is_none_or(|s| self.semantics.can_ask(s)) };
+        (shown && current && self.view(t.id).is_some_and(|v| d.source.matches(v.snapshot()))).then_some(d)
     }
 
     /// Whether resting the pointer on a name shows its documentation.
@@ -3581,6 +3825,7 @@ impl State {
             CommandId::VimMode => Some(self.settings.vim_enabled),
             CommandId::StickyScroll => Some(self.settings.sticky_scroll),
             CommandId::Breadcrumbs => Some(self.settings.breadcrumbs),
+            CommandId::ToolWindowBar => Some(self.settings.tool_window_bar),
             CommandId::HierarchyMarkers => Some(self.settings.hierarchy_markers),
             CommandId::DocumentationOnHover => Some(self.settings.documentation_on_hover),
             CommandId::AutoCompletion => Some(self.settings.auto_completion),
@@ -3595,6 +3840,12 @@ impl State {
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
             CommandId::NameLetterSearch => Some(self.settings.name_letter_search),
             CommandId::OpenDiffOnMismatch => Some(self.settings.open_diff_on_mismatch),
+            CommandId::StopOnExceptions => Some(self.settings.debug_exceptions),
+            CommandId::InlineValues => Some(self.settings.inline_values),
+            CommandId::FocusOnBreakpoint => Some(self.settings.focus_on_breakpoint),
+            CommandId::MuteBreakpoints => Some(self.breakpoints_muted),
+            CommandId::ShowRunWindow => Some(self.bottom_panels(true)[crate::terminal::Panel::Run as usize]),
+            CommandId::ShowDebugWindow => Some(self.debug_window_shown()),
             CommandId::RankNearbyFiles => Some(self.settings.rank_nearby_files),
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit => {
                 let indent = self.project_preferences()?.indent;
@@ -3708,6 +3959,28 @@ impl State {
     pub fn documentation_on_hover(&self) -> bool {
         self.settings.documentation_on_hover
     }
+    /// Whether a stopped program's values show beside the lines that name them (Show Values Inline).
+    /// How many stops asked to bring Lenz forward (Bring Lenz Forward on Breakpoint): an adapter raises its window,
+    /// or rings, when this grows.
+    pub fn debug_attention(&self) -> u64 { self.debug_attention }
+
+    /// Bring Lenz Forward on Breakpoint is on.
+    pub fn focus_on_breakpoint(&self) -> bool { self.settings.focus_on_breakpoint }
+    /// Whether the tool window buttons stand at the window's left edge (Tool Window Bar).
+    pub fn tool_window_bar(&self) -> bool { self.settings.tool_window_bar }
+
+    pub fn inline_values(&self) -> bool {
+        self.settings.inline_values
+    }
+    /// Whether resting the pointer on a name asks about it: for documentation, or for its value while the program
+    /// is stopped in the debugger.
+    pub fn hover_asks(&self) -> bool {
+        self.settings.documentation_on_hover || self.debugger_stopped()
+    }
+    /// Whether the program is stopped in the debugger, its frame's values readable.
+    pub fn debugger_stopped(&self) -> bool {
+        self.execution_point().is_some()
+    }
 
     /// Whether files show their file-type icons (the setting; a terminal may override it at startup).
     /// Whether a canvas moves when it shows another of its states.
@@ -3733,6 +4006,7 @@ impl State {
             Ask::Super => "Finding supers",
             Ask::Subclasses => "Finding subclasses",
             Ask::Overrides => "Finding overriding methods",
+            Ask::Frame => "Reading the library's source",
         };
         Some(match self.semantics.waiting() {
             Some(r) if r == a.request => format!("{what}: waiting for the language server to start…"),
@@ -3822,6 +4096,7 @@ pub struct Session {
     pub(crate) hierarchy_tip: std::cell::RefCell<Option<hierarchy_marks::KeptTip>>,
     terminals: terminal_work::Terminals,
     test_runs: test_runs::TestRuns,
+    launches: launches::Launches,
     text_input_enabled: bool,
     vim_group_edit: bool,
     comparison_seq: u64,
@@ -3953,6 +4228,8 @@ pub struct Session {
     install_request: u64,
     install_running: Option<(u64, &'static str, Arc<std::sync::atomic::AtomicBool>)>,
     runtime_request: u64,
+    /// Numbers what a list of versions asked for; only the last one's answer is taken.
+    tools_request: u64,
     restore_workspace: bool,
     /// Ended as an interruption would end it (tests): no clean-exit checkpoint.
     interrupted: bool,
@@ -4169,6 +4446,7 @@ impl Session {
             maven_sources: Default::default(),
             terminals: terminal_work::Terminals::default(),
             test_runs: Default::default(),
+            launches: Default::default(),
             text_input_enabled,
             vim_group_edit: false,
             comparison_seq: 0,
@@ -4190,6 +4468,16 @@ impl Session {
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
                 test_results: Default::default(),
+                debug: Vec::new(),
+                debug_shown: None,
+                run_dialog: None,
+                run_selected: None,
+                breakpoints_muted: false,
+                runs: Default::default(),
+                found: Default::default(),
+                debug_attention: 0,
+                evaluate_window: None,
+                breakpoints: Default::default(),
                 presentation: None,
                 comparison: None,
                 sources: Sources::default(),
@@ -4326,6 +4614,7 @@ impl Session {
             install_request: 0,
             install_running: None,
             runtime_request: 0,
+            tools_request: 0,
             restore_workspace: false,
             interrupted: false,
             trash_home: crate::trash::home_trash(),
@@ -4549,7 +4838,7 @@ impl Session {
     fn walk_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
     /// Whether a command's keys are Lenz's while the terminal has them; every other key goes to its program.
     #[cfg(not(feature = "ai"))]
-    pub fn passes_terminal(&self, id: CommandId) -> bool { id.passes_terminal_focus() }
+    pub fn passes_terminal(&self, id: CommandId) -> bool { id.passes_terminal_focus() || self.reruns_from_terminal(id) }
     #[cfg(not(all(feature = "ai", unix)))]
     fn start_agent(&mut self, _: CommandId) -> Effect { Effect::default() }
     #[cfg(not(all(feature = "ai", unix)))]
@@ -4581,7 +4870,7 @@ impl Session {
             CommandId::Cut | CommandId::Paste | CommandId::Delete | CommandId::SelectAll | CommandId::ExtendSelection | CommandId::ShrinkSelection | CommandId::AddCursorBelow | CommandId::AddCursorAbove | CommandId::SelectNextOccurrence | CommandId::CollapseSelections | CommandId::IndentSelection | CommandId::OutdentSelection | CommandId::ToggleComment | CommandId::MoveLinesUp | CommandId::MoveLinesDown | CommandId::DuplicateLinesUp | CommandId::DuplicateLinesDown | CommandId::DeleteLine | CommandId::Completion | CommandId::FormatDocument | CommandId::FormatSelection | CommandId::OrganizeImports | CommandId::QuickFix | CommandId::ReplaceMatch | CommandId::ReplaceAll) { return Some("Use CSV cell editing or switch to Source"); }
         if self.csv_pending() && id.project_action().is_none() && !matches!(id, CommandId::ChooseTheme | CommandId::About | CommandId::StatusDetails | CommandId::NewWindow | CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails | CommandId::Copy) { return Some(csv_work::PENDING_FIELD); }
         if (self.state.runtime_saving.is_some() || self.state.provider_saves > 0 || self.install_running.is_some()) && matches!(id,
-            CommandId::InstallServer | CommandId::StartServerInstall | CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
+            CommandId::InstallServer | CommandId::InstallDebugger | CommandId::StartServerInstall | CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
             | CommandId::TrustProjectTools | CommandId::UntrustProjectTools | CommandId::FolderTrust
             | CommandId::RestartServer | CommandId::RebuildIndex | CommandId::ExcludeRubyTooling | CommandId::ResetProjectServerSettings) {
             return Some(if self.install_running.is_some() { "Waiting for the current installation to finish or stop" } else { "Waiting for language server settings to finish saving" });
@@ -4605,7 +4894,7 @@ impl Session {
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
             CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
-            CommandId::TallerTerminal | CommandId::ShorterTerminal => (self.state.bottom_panels(true) == [false; 2]).then_some("The terminal is hidden"),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => (self.state.bottom_panels(true) == [false; 3]).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
                 (None, _) => Some("The file panel is not split"),
                 (_, None) => Some("No tab is open"),
@@ -4669,7 +4958,7 @@ impl Session {
                 Some((t, _)) if matches!(self.state.view(t.id).and_then(|v| v.rendering()), Some(Rendering::Preview(_) | Rendering::Pending)) => Some("The preview wraps already; Ctrl+Shift+V shows the source"),
                 _ => None,
             },
-            CommandId::StickyScroll | CommandId::Breadcrumbs | CommandId::HierarchyMarkers | CommandId::PersistentIndex => None,
+            CommandId::StickyScroll | CommandId::Breadcrumbs | CommandId::ToolWindowBar | CommandId::HierarchyMarkers | CommandId::PersistentIndex => None,
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit | CommandId::FormatOnSave => {
                 self.state.project.is_none().then_some("Open a folder to choose its editing preferences")
             }
@@ -4778,15 +5067,23 @@ impl Session {
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
+            CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
+            | CommandId::Relaunch | CommandId::ChooseRunConfiguration | CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration
+            | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ChooseTools | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
+            | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
+            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints | CommandId::ViewBreakpoints | CommandId::ShowRunWindow | CommandId::ShowDebugWindow | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
+            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::CopyDebugName | CommandId::WatchDebugValue | CommandId::EvaluateDebugValue | CommandId::SelectThread | CommandId::ChooseDebugSession => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
                 Some(t) => match self.state.project.as_ref().and_then(|p| p.relative(&t.source)) {
                     None => Some("Open the file's project folder first"),
-                    Some(rel) if !rel.ends_with(".rb") => Some("Not a Ruby file"),
-                    Some(rel) if crate::test_scaffold::is_test_path(&rel) => Some("This file is a test"),
-                    Some(_) => None,
+                    Some(rel) => match crate::run_config::made(&rel) {
+                        None => Some("Lenz cannot create tests for this kind of file yet"),
+                        Some(crate::run_config::Made::File(_)) => crate::run_config::test_path(&rel).then_some("This file is a test"),
+                        Some(crate::run_config::Made::Here(_)) => None,
+                    },
                 },
             },
             CommandId::CopyPathLine | CommandId::CopyReference => match self.state.active() {
@@ -4867,6 +5164,7 @@ impl Session {
             },
             CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails => None,
             CommandId::InstallServer => self.state.current_source().and_then(|d| d.language()).and_then(semantics::provider::for_language).is_none().then_some("No language server for this file"),
+            CommandId::InstallDebugger => self.debugger_provider().is_none().then_some("Open a JavaScript, TypeScript or Java file: other debuggers come with their language's tools"),
             CommandId::StartServerInstall => match self.state.server_install.as_ref() {
                 None => Some("Open Install Language Server first"),
                 Some(m) if m.running => Some("Installation is running"),
@@ -4957,6 +5255,8 @@ impl Session {
             CommandId::CancelProjectSyntax => self.syntax_scan.is_none().then_some("No project syntax check is running"),
             CommandId::ToggleActivityLog | CommandId::CopyActivityLog | CommandId::ClearActivityLog => None,
             CommandId::ShowProblems => (!open && self.state.project.is_none()).then_some("No file or project is open"),
+            // While stopped, Quick Documentation on a variable shows its value, with or without a language server.
+            CommandId::Documentation if self.state.active().zip(self.state.selection()).is_some_and(|(t, s)| self.state.debug_name_at(t.id, s.head).is_some()) => None,
             CommandId::Definition | CommandId::PeekDefinition | CommandId::TypeDefinition | CommandId::Implementation | CommandId::Documentation | CommandId::Completion | CommandId::ParameterInfo | CommandId::QuickFix | CommandId::FormatDocument | CommandId::OrganizeImports | CommandId::CallHierarchy | CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees | CommandId::TypeHierarchy | CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes | CommandId::Usages | CommandId::FileSymbols => match (current.as_ref(), self.state.provider()) {
                 (None, _) => Some("No file is open"),
                 _ if self.state.active().is_some_and(|t| t.retrieved.is_some()) => Some("Not available in source a language server returned"),
@@ -5040,6 +5340,10 @@ impl Session {
             CommandId::RebuildIndex,
         ] {
             rows.push((crate::chrome::toggle_text(id.label(), self.on(id)), Some(id)));
+        }
+        // Only for a language whose debugger Lenz downloads.
+        if self.debugger_provider().is_some() {
+            rows.insert(2.min(rows.len()), (CommandId::InstallDebugger.label().to_owned(), Some(CommandId::InstallDebugger)));
         }
         // The file is outside the build and a Maven profile adds its folder: the fix, right below Server Details.
         if let Some((profile, _)) = self.maven_suggestion() {
@@ -5288,12 +5592,15 @@ impl Session {
             if let Some(Ok(environment)) = v.environment.as_ref().filter(|e| e.as_ref().is_ok_and(|e| !e.is_empty())) {
                 rows.push(environment.clone());
             }
+            let workspace = self.state.project_provider();
+            rows.extend(workspace.as_ref().and_then(|(p, root)| crate::run_config::environment::of_server_said(self.state.semantics.settings(), semantics::provider::PROVIDERS[*p].id, root)));
             if let Some(p) = semantics::provider::PROVIDERS
                 .iter()
                 .find(|p| p.name == v.name)
             {
                 let launch = self.state.semantics.settings().launch(p);
-                rows.push(format!("Executable: {}", launch.executable.display()));
+                let here = workspace.map(|(_, root)| self.state.semantics.settings().launch_in(p, &root, None));
+                rows.push(format!("Executable: {}", here.as_ref().unwrap_or(&launch).executable.display()));
                 if !launch.args.is_empty() { rows.push(format!("Arguments: {}", launch.args.join(" "))); }
                 // Names only: values can hold tokens or paths a shared report must not carry.
                 if !launch.env.is_empty() {
@@ -5317,7 +5624,8 @@ impl Session {
                 } else if unmapped {
                     rows.push("Help: No language server is asked about this template until its embedded languages can be mapped (the template rows above say what is not).".into());
                 } else if matches!(v.status, semantics::Status::Missing(_) | semantics::Status::Failed(_)) {
-                    rows.push(format!("Setup: {}", p.setup));
+                    // The status says what installs it for the version chosen here.
+                    if here.is_none_or(|l| l.lacks.is_none()) { rows.push(format!("Setup: {}", p.setup)) }
                     if self.runtime_kind().is_some() {
                         rows.push("Help: Choose Language Server Runtime to select an existing installation, validate it and restart the server. The failure may be a runtime selection or version problem; an exit code alone does not prove incompatibility.".into());
                     }
@@ -5862,7 +6170,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Open {..} => None,
+                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -5873,6 +6181,8 @@ impl Session {
                 }
             }
         }
+        effect.repaint |= self.follow_programs();
+        if !self.state.debug.is_empty() { effect.repaint |= self.after_debug_input(); }
         // Documentation whose tab is no longer shown as it was is closed, not kept for its return.
         if self.state.documentation.is_some() && self.state.documentation().is_none() {
             self.state.documentation = None;
@@ -5954,6 +6264,8 @@ impl Session {
             .chain([previous.source().to_path_buf(), next.source().to_path_buf()]).collect();
         self.state.history.edited(&paths, &previous, &next, edits);
         if Arc::make_mut(&mut self.state.places).edited(&paths, &previous, &next, edits) { self.places_changed(); }
+        let moved = self.state.breakpoints.edited(&paths, &previous, &next, edits);
+        if !moved.is_empty() { self.breakpoints_changed(&moved); }
         let Some(entry) = self.state.sources.buffers.get_mut(&buffer) else { return Effect::default() };
         entry.snapshot = Some(next.clone());
         entry.document = Default::default();
@@ -6079,6 +6391,7 @@ impl Session {
             Command::ToggleCurrentWorkspaceFile => self.toggle_current_workspace_file(),
             Command::ToggleWorkspaceFile(i) => self.toggle_workspace_file(i),
             Command::Terminal(command) => {
+                if matches!(command, crate::terminal::Command::Restart) && let Some(effect) = self.restart_program() { return effect }
                 let watched = self.test_run_tab();
                 let mut effect = self.terminal_command(command);
                 // Closing or restarting the Tests tab ends its run even when no more output wakes it.
@@ -6365,7 +6678,7 @@ impl Session {
                 None => Effect::default(),
             },
             Command::ColourResults(wanted) => {
-                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests)) { return Effect::default(); }
+                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Debug)) { return Effect::default(); }
                 let Some(r) = self.state.results.as_mut() else { return Effect::default() };
                 if r.spans_asked.len() > search::SPANS_KEPT {
                     r.spans.clear();
@@ -6504,6 +6817,11 @@ impl Session {
                 self.state.settings.sticky_scroll = on;
                 self.settings_changed_declarations()
             }
+            Command::SetToolWindowBar(on) => {
+                self.state.settings.tool_window_bar = on;
+                self.save_settings();
+                Effect { repaint: true, ..Effect::default() }
+            }
             Command::SetBreadcrumbs(on) => {
                 self.state.settings.breadcrumbs = on;
                 self.settings_changed_declarations()
@@ -6565,6 +6883,7 @@ impl Session {
             Command::RerunSearch => match self.state.results.as_ref().map(|r| (r.kind, r.query.clone(), r.scope.clone())) {
                 Some((ResultsKind::Problems, _, _)) => self.show_problems(),
                 Some((ResultsKind::Tests, _, _)) => self.show_test_results(),
+                Some((ResultsKind::Debug, _, _)) => self.show_debug_view(),
                 Some((ResultsKind::Counterparts, _, _)) => Effect::default(),
                 Some((ResultsKind::ProjectSyntax, _, _)) => self.check_project_syntax(),
                 Some((ResultsKind::Text, query, scope)) => {
@@ -6670,6 +6989,8 @@ impl Session {
             },
             Command::Outline => self.outline(),
             Command::FindDeclarations(query) => self.find_declarations(query),
+            Command::SelectResult(i) if self.state.results.as_ref().is_some_and(|r| r.kind == ResultsKind::Debug) => self.debug_row(i, false),
+            Command::OpenResult(i) if self.state.results.as_ref().is_some_and(|r| r.kind == ResultsKind::Debug) => self.debug_row(i, true),
             Command::SelectResult(i) => self.select_result(i),
             Command::OpenResult(i) => self.validate_result(i),
             Command::ClampColumn { viewport, max } => {
@@ -7193,6 +7514,43 @@ impl Session {
             Command::CreateTest => self.create_test(),
             Command::CreateTestAt { path } => self.create_test_at(&path),
             Command::RunTests(scope) => self.run_tests(scope),
+            Command::Launch { name, debug } => self.launch_named(&name, debug),
+            Command::LaunchFile { debug } => self.launch_file(debug),
+            Command::DebugTests(scope) => self.debug_tests(scope),
+            Command::Relaunch(on) => self.relaunch(&on),
+            Command::SelectRunConfiguration(name) => self.select_run_configuration(name),
+            Command::LaunchSelected { debug } => self.launch_selected(debug),
+            Command::StopLaunch(on) => self.stop_launch(&on),
+            Command::ToggleBreakpoint { line } => self.toggle_breakpoint(line),
+            Command::ClearBreakpoints => self.clear_breakpoints(),
+            Command::Debug(c) => self.debug_command(c),
+            Command::SetStopOnExceptions(on) => self.set_stop_on_exceptions(on),
+            Command::SetInlineValues(on) => {
+                self.state.settings.inline_values = on;
+                self.save_settings();
+                Effect { repaint: true, ..Effect::default() }
+            }
+            Command::SetBreakpointsMuted(on) => self.set_breakpoints_muted(on),
+            Command::ToggleToolWindow(tool) => self.toggle_tool_window(tool),
+            Command::SetFocusOnBreakpoint(on) => {
+                self.state.settings.focus_on_breakpoint = on;
+                self.save_settings();
+                Effect { repaint: true, ..Effect::default() }
+            }
+            Command::SetBreakpointCondition(c) => self.edit_caret_breakpoint(|b| b.condition = c.filter(|c| !c.trim().is_empty())),
+            Command::SetLogpoint(m) => self.edit_caret_breakpoint(|b| b.log_message = m.filter(|m| !m.trim().is_empty())),
+            Command::SetBreakpointHitCount(h) => match h.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()) {
+                Some(h) => match crate::breakpoints::hit_count_meaning(&h) {
+                    Ok(_) => self.edit_caret_breakpoint(|b| b.hit_condition = Some(h)),
+                    Err(why) => { self.state.messages.push(why.to_owned()); Effect { repaint: true, ..Effect::default() } }
+                },
+                None => self.edit_caret_breakpoint(|b| b.hit_condition = None),
+            },
+            Command::ToggleBreakpointEnabled => self.edit_caret_breakpoint(|b| b.enabled = !b.enabled),
+            Command::OpenRunConfigurationFile => self.edit_run_configurations(),
+            Command::ImportRunConfigurations => self.import_run_configurations(),
+            Command::RunDialog(c) => self.run_dialog_command(c),
+            Command::Attach { socket } => self.attach_debugger(socket),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
             Command::ShowTestResults => self.show_test_results(),
@@ -7343,10 +7701,12 @@ impl Session {
             Command::Documentation => {
                 let (Some(t), Some(at)) = (self.state.active(), self.state.selection()) else { return Effect::default() };
                 let id = t.id;
+                if let Some(effect) = self.debug_documentation(id, at.head, DocTrigger::Caret) { return effect }
                 let name = self.current_name_at(id, at.head, true).unwrap_or(at.head..at.head);
                 self.document(id, name, DocTrigger::Caret)
             }
             Command::DocumentationAt { tab, offset } => {
+                if let Some(effect) = self.debug_documentation(tab, offset, DocTrigger::Pointer) { return effect }
                 match self.current_name_at(tab, offset, false) {
                     Some(name) => self.document(tab, name, DocTrigger::Pointer),
                     None => Effect::default(),
@@ -7462,7 +7822,8 @@ impl Session {
                 None => Effect::default(),
             },
             Command::Symbols(query) => self.symbols(query),
-            Command::OpenServerInstall => self.open_server_install(),
+            Command::OpenServerInstall => self.open_server_install(false),
+            Command::OpenDebuggerInstall => self.open_server_install(true),
             Command::StartServerInstall => self.start_server_install(),
             Command::CancelServerInstall => self.cancel_server_install(),
             Command::CloseServerInstall => { self.state.server_install = None; repaint }
@@ -7704,6 +8065,7 @@ impl Session {
         self.state.asking = None;
         self.cancel_semantic_analysis();
         self.synced = 0;
+        self.find_run_configurations();
         true
     }
 
@@ -7740,13 +8102,13 @@ impl Session {
                 semantics::Lane::CodeAction => self.pending_code_action.as_ref().is_some_and(|p| p.request() == wait.request),
                 semantics::Lane::Format => self.state.formatting.as_ref().is_some_and(|f| f.request() == wait.request),
                 semantics::Lane::AutoInsert => self.pending_auto_insert.as_ref().is_some_and(|p| p.request() == wait.request),
-                semantics::Lane::CompletionDetail | semantics::Lane::Rename => false,
+                semantics::Lane::CompletionDetail | semantics::Lane::Rename | semantics::Lane::Debugger(_) => false,
             };
             if !current || !requested {
                 if requested { match lane { semantics::Lane::Foreground => { self.state.asking = None; repaint = true; }, semantics::Lane::Hover => self.cancel_documentation(), semantics::Lane::Highlight => self.pending_highlight = None, semantics::Lane::Completion => self.cancel_completion(), semantics::Lane::Signature => self.cancel_signature(), semantics::Lane::CodeAction => self.cancel_code_action(), semantics::Lane::Format => {
                     let why = if self.state.formatting.as_ref().is_some_and(|f| f.tool()) { "the file changed before the project's formatter could run" } else { "the file changed before the language server could be asked" };
                     repaint |= self.format_unavailable(why.into()).repaint;
-                } semantics::Lane::AutoInsert => self.cancel_auto_insert(), semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::Rename => {} } }
+                } semantics::Lane::AutoInsert => self.cancel_auto_insert(), semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::Rename | semantics::Lane::Debugger(_) => {} } }
                 continue;
             }
             let Some(doc) = self.admitted_document(wait.tab, Priority::Visible) else { self.semantic_wait.insert(lane, wait); continue };
@@ -7767,7 +8129,7 @@ impl Session {
                     semantics::Lane::Signature => { let manual = self.pending_signature.as_ref().map(|p| p.manual()); if let Some(manual) = manual { repaint |= self.signature_unavailable(manual, why).repaint; } }
                     semantics::Lane::CodeAction => { if self.pending_code_action.is_some() { repaint |= self.code_action_unavailable(why).repaint; } }
                     semantics::Lane::Format => repaint |= self.format_unavailable(why).repaint,
-                    semantics::Lane::Foreground | semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::AutoInsert | semantics::Lane::Rename => {}
+                    semantics::Lane::Foreground | semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Debugger(_) => {}
                 }
             }
         }
@@ -8292,7 +8654,7 @@ impl Session {
                     semantics::Lane::Foreground => state.asking.as_ref().is_some_and(|asking| asking.request == fence.request && asking.project == fence.project && asking.source == fence.source),
                     semantics::Lane::Hierarchy => state.results.as_ref().is_some_and(|r| Some(r.id) == fence.result_set && r.hierarchy.as_ref().is_some_and(|h| h.session == server && h.loading(fence.request) == fence.node
                         && fence.node.and_then(|node| h.nodes.get(node)).is_some_and(|node| Self::hierarchy_item_current(state, &node.call)))),
-                    semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename => false,
+                    semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Debugger(_) => false,
                 }
             }
         }
@@ -8413,7 +8775,7 @@ impl Session {
                         && let Some(node) = h.loading(fence.request).filter(|node| Some(*node) == fence.node)
                     { h.failed(node, fence.request, why); r.rebuild_hierarchy(); return Effect { repaint: true, copy: None, ..Effect::default() }; }
                 }
-                semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename => {}
+                semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Debugger(_) => {}
             },
         }
         Effect::default()
@@ -8439,6 +8801,7 @@ impl Session {
             semantics::Lane::Format => return self.format_reply(reply),
             semantics::Lane::Rename => return self.rename_reply(reply),
             semantics::Lane::AutoInsert => return self.auto_insert_reply(reply),
+            semantics::Lane::Debugger(id) => return self.debugger_opened(id, reply.result),
         }
         let project = self.state.project.as_ref().map_or(0, |p| p.generation());
         let Some(asking) = self.state.asking.as_ref().filter(|a| a.request == reply.request && a.project == project && self.state.semantics.has_session(reply.session)) else {
@@ -8602,12 +8965,17 @@ impl Session {
                 let mut effect = self.terminal_started(id, generation, result);
                 // A run whose program could not start ends here.
                 effect.repaint |= self.test_run_wake(id).repaint;
+                effect.repaint |= self.launch_wake(id).repaint;
                 effect
             }
+            Completion::Debug { id, message } => self.debug_message(id, message),
+            Completion::DebugConnected { id, result } => self.debug_connected(id, result),
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
+                self.own_exit(id);
                 effect.repaint |= self.test_run_wake(id).repaint;
+                effect.repaint |= self.launch_wake(id).repaint;
                 effect
             }
             Completion::ExplorerCopied { request, copied, result } => self.explorer_copied(request, copied, result),
@@ -8715,6 +9083,7 @@ impl Session {
             }
             Completion::ServerInstallOutput { request, text } => self.server_install_output(request, &text),
             Completion::ServerInstalled { request, result } => self.server_installed(request, result),
+            Completion::ToolsSeen { request, seen } => self.tools_seen(request, seen),
             Completion::ServerRuntimes { request, paths } => {
                 if request != self.runtime_request { return Effect::default(); }
                 if let Some(model) = &mut self.state.server_runtime { model.message = if paths.is_empty() { format!("No installed {} runtime was found. Type the path to its executable or install folder above.", model.kind.label()) } else { String::new() }; model.candidates = paths; }
@@ -9135,6 +9504,14 @@ impl Session {
                 self.state.missing = missing;
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
+            Completion::BreakpointsRead { generation, file, result } => {
+                if self.project_generation.load(Ordering::Relaxed) != generation { return Effect::default(); }
+                self.breakpoints_read(file, result)
+            }
+            Completion::RunConfigurationsRead { generation, asked, found, runs } => {
+                if self.project_generation.load(Ordering::Relaxed) != generation { return Effect::default(); }
+                self.run_configurations_read(asked, found, runs)
+            }
             Completion::PlacesRead { generation, file, from, result } => {
                 if self.project_generation.load(Ordering::Relaxed) != generation {
                     return Effect::default();
@@ -9214,6 +9591,7 @@ impl Session {
                 self.pump_index();
                 if done {
                     self.rewatch(); // folders the walk found
+                    self.find_run_configurations();
                     self.rescanning = false;
                     if std::mem::take(&mut self.rescan_again) {
                         self.rescan();
@@ -9590,7 +9968,7 @@ impl Session {
                 if session.is_some_and(|s| !self.state.semantics.can_ask(s)) || !self.state.view(tab).is_some_and(|v| source.matches(v.snapshot())) { return Effect::default(); }
                 let version = source.key.version;
                 match preview {
-                    Ok(preview) => self.state.documentation = Some(Documentation { source, session, title, tab, version, at, trigger, preview: Arc::new(preview) }),
+                    Ok(preview) => self.state.documentation = Some(Documentation { source, session, title, tab, version, at, trigger, preview: Arc::new(preview), debug: false }),
                     Err(why) if trigger == DocTrigger::Caret => self.state.messages.push(format!("{title}: cannot be shown: {why}")),
                     Err(_) => {}
                 }
@@ -9663,8 +10041,8 @@ impl Session {
                 };
                 self.state.libraries.add_virtual(target.source.clone(), self.state.settings.folders_first);
                 self.state.tree_revision += 1;
-                // A kept tab: its content cannot be read again once replaced.
-                let effect = self.navigate_to(PathBuf::from(&*target.source.uri), true, Some(at), true, Some((RetrievedContent::Loaded(doc), target.source)));
+                // A kept tab: its content cannot be read again once replaced. A debugged program goes through many.
+                let effect = self.navigate_to(PathBuf::from(&*target.source.uri), asked.ask != Ask::Frame, Some(at), true, Some((RetrievedContent::Loaded(doc), target.source)));
                 Effect { repaint: true, ..effect }
             }
             Completion::Moved { tab, token, to, stamp, canonical } => {
@@ -10454,6 +10832,8 @@ impl Session {
             row_dirs: Default::default(),
             hierarchy: None,
             call_nodes: Vec::new(),
+            debug_rows: Vec::new(),
+            debug_details: Vec::new(),
             spans: Default::default(),
             spans_asked: Default::default(),
             matched_files: 0,
@@ -10732,6 +11112,7 @@ impl Session {
                 let source = t.source.clone();
                 if shown { self.mark_shown(id, current.key().version); self.decorate(id); }
                 if self.state.places.has_marks(&source) && Arc::make_mut(&mut self.state.places).relocate(&source, &current) { self.places_changed(); }
+                if self.state.breakpoints.has(&source) && self.state.breakpoints.relocate(&source, &current) { self.breakpoints_changed(std::slice::from_ref(&source)); }
                 if let Some(text) = self.tab_mut(id).and_then(|t| t.find.as_ref()).map(|f| f.query.clone()) { self.find_in(id, text, false); }
                 self.annotate(id);
                 Effect { repaint: true, copy: None, ..Effect::default() }
@@ -10939,6 +11320,13 @@ impl Session {
         let (seq, saves) = (self.recent_seq, self.recent_saves.clone());
         let places_dir = self.places_dir.clone();
         let saved = self.places_saver.flush();
+        let settings = self.state.semantics.settings().clone();
+        // Nothing of the folder before stays on offer.
+        (self.state.found, self.state.runs, self.state.run_selected) = Default::default();
+        self.launches.last = None;
+        self.test_runs.forget_configuration();
+        self.launches.asked += 1;
+        let asked = self.launches.asked;
         // Discovery is background work: loads of files the user is waiting for go first.
         self.jobs.submit(Priority::Background, move || {
             // Two quick root changes save from two workers: the newer list wins.
@@ -10951,7 +11339,14 @@ impl Session {
             let _ = saved.recv();
             let (file, from) = crate::places::files_for(&places_dir, &root);
             let result = crate::places::read(&from, &root);
+            let breakpoints = crate::breakpoints::Breakpoints::file_beside(&file);
             let _ = tx.send_blocking(Completion::PlacesRead { generation, file, from, result });
+            let result = crate::breakpoints::Breakpoints::read(&breakpoints, &root);
+            let _ = tx.send_blocking(Completion::BreakpointsRead { generation, file: breakpoints, result });
+            // The root alone, until its files are listed.
+            let found = crate::run_config::find(&root, [], &settings);
+            let runs = crate::run_config::all(&root, &found).0;
+            let _ = tx.send_blocking(Completion::RunConfigurationsRead { generation, asked, found, runs });
             project::scan(&root, generation, &latest, |batch| {
                 let _ = tx.send_blocking(Completion::Scanned { generation, batch });
             });
@@ -10971,6 +11366,17 @@ impl Session {
                 None => Command::GoToPlace(Place::File(path.clone())),
             })),
             Target::Action(id) => self.disabled(*id).is_none().then_some(Chosen::Action(*id)),
+            Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
+            Target::Select {name} => Some(Chosen::Command(Command::SelectRunConfiguration(name.clone()))),
+            Target::Thread {id} => Some(Chosen::Command(Command::Debug(DebugCommand::SelectThread(*id)))),
+            Target::Session {id} => Some(Chosen::Command(Command::Debug(DebugCommand::ShowSession(*id)))),
+            Target::Attach {socket} => Some(Chosen::Command(Command::Attach {socket: socket.clone()})),
+            Target::Breakpoint {text, field} => Some(Chosen::Command(match field {
+                crate::navigation::BreakpointField::Log => Command::SetLogpoint(text.clone()),
+                crate::navigation::BreakpointField::Condition => Command::SetBreakpointCondition(text.clone()),
+                crate::navigation::BreakpointField::HitCount => Command::SetBreakpointHitCount(text.clone()),
+            })),
+            Target::Evaluate {expression, watch} => Some(Chosen::Command(Command::Debug(if *watch { DebugCommand::AddWatch(expression.clone()) } else { DebugCommand::Evaluate(expression.clone()) }))),
             Target::Open {path, at} => Some(Chosen::Command(match at {
                 Some(at) => Command::OpenAt {path: path.clone(), at: *at},
                 None => Command::Open(path.clone()),
@@ -11004,6 +11410,23 @@ impl Session {
         if n.scope == S::Symbols && n.query.is_empty() { parts.push("Type a symbol name".into()); }
         if let Some(message) = &n.message { parts.push(message.clone()); }
         if n.scope == S::Recent { parts.push("F6 forgets".into()); }
+        match n.scope {
+            S::Run | S::Debug if n.rows.is_empty() && n.query.is_empty() => parts.push("No Run Configurations: Run › Edit Run Configurations adds some".into()),
+            S::Run => parts.push("Enter runs".into()),
+            S::Configurations => parts.push("Enter chooses what the top bar's Run and Debug start".into()),
+            S::Debug => parts.push("Enter debugs".into()),
+            S::Evaluate => parts.push(format!("Type an expression · Enter evaluates in the selected frame{}", self.state.debug().map_or("", |d| d.with.hint))),
+            S::Watch => parts.push("Type an expression · Enter watches it".into()),
+            S::Attach if n.rows.is_empty() && n.query.is_empty() => parts.push("No Ruby program waits for a debugger: start it with rdbg --open (or RUBY_DEBUG_OPEN=true)".into()),
+            S::Attach => parts.push("Enter attaches".into()),
+            S::Threads => parts.push("Enter shows the thread's frames; steps then act on it".into()),
+            S::Sessions => parts.push("Enter shows the program in the Debug window".into()),
+            S::HitCount => parts.push("Type a hit count: 5 (the 5th hit only), >= 5, > 5, % 5 (every 5th)".into()),
+            S::Condition => parts.push("Type a condition · Enter stops only when it is true".into()),
+            S::Logpoint => parts.push("Type a message, {expressions} in braces · Enter prints it instead of stopping".into()),
+            _ => {}
+        }
+        if n.rows.iter().any(|r| r.stops()) && let Some(key) = self.key_hint(CommandId::StopLaunch) { parts.push(format!("{key} stops")) }
         parts.join(" · ")
     }
 
@@ -11019,7 +11442,20 @@ impl Session {
         let recent = if scope == navigation::Scope::Recent {
             self.state.place_rows(PlaceList::RecentFiles, "").into_iter().filter_map(|row| match row.place { Place::File(path) => Some(path), Place::Bookmark(..) | Place::Location(..) => None }).take(navigation::LIMIT).collect()
         } else { self.state.active().into_iter().chain(self.state.tabs.iter().rev()).map(|t| t.source().to_owned()).chain(self.state.places.recent_files().iter().cloned()).take(navigation::LIMIT).collect() };
+        // The configurations a chooser lists, read from the project's file once.
+        let configurations = match scope {
+            navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations(),
+            navigation::Scope::Configurations => self.saved_run_configurations(),
+            _ => Default::default(),
+        };
+        let cannot_run = Some("Fix it in .lenz/run.toml first");
+        let undebugged: Vec<_> = configurations.configurations.iter().map(|c| (scope == navigation::Scope::Debug).then(|| crate::run_config::undebuggable(c, &configurations, &self.state.found)).flatten()).collect();
+        // Those that can run, each with its command, then the file's entries Lenz cannot use, each with its reason.
+        let unusable = configurations.broken.into_iter().map(|b| (b.name, b.why));
         let snapshot = Snapshot {
+            runs: configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) })
+                .chain(unusable.clone().map(|(name, _)| navigation::RunRow { icon: None, disabled: cannot_run, running: self.running(&name) })).collect(),
+            sessions: if scope == navigation::Scope::Sessions { self.state.debug_sessions() } else { Vec::new() },
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
             files: if matches!(scope, navigation::Scope::All | navigation::Scope::Files) { self.state.project.as_ref().map_or_else(Vec::new, Project::entries) } else { Vec::new() },
             symbols: if !query.is_empty() && matches!(scope, navigation::Scope::All | navigation::Scope::Symbols) { self.state.index.snapshot() } else { Vec::new() },
@@ -11027,9 +11463,29 @@ impl Session {
             actions: if matches!(scope, navigation::Scope::All | navigation::Scope::Actions) { self.actions() } else { Vec::new() },
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
+            choices: match scope {
+                navigation::Scope::Run | navigation::Scope::Debug => configurations.configurations.into_iter().map(|c| { let d = c.detail(); (c.name, d) }).chain(unusable).collect(),
+                // The chosen one says so; the current file's script is Run Current File's, not a choice here.
+                navigation::Scope::Configurations => configurations.configurations.into_iter().map(|c| {
+                    let d = c.detail();
+                    let detail = if self.state.run_selected.as_deref() == Some(c.name.as_str()) { format!("selected · {d}") } else { d };
+                    (c.name, detail)
+                }).chain(unusable).collect(),
+                navigation::Scope::Condition => self.caret_breakpoint_texts(navigation::BreakpointField::Condition),
+                navigation::Scope::Logpoint => self.caret_breakpoint_texts(navigation::BreakpointField::Log),
+                navigation::Scope::HitCount => self.caret_breakpoint_texts(navigation::BreakpointField::HitCount),
+                navigation::Scope::Threads => self.state.debug().map(|d| {
+                    let g = &d.debugger;
+                    g.threads().iter().map(|t| (debug_text::thread_label(&t.name), format!("{}{}", t.id, if g.stopped_in(t.id) { " · stopped here" } else { "" }))).collect()
+                }).unwrap_or_default(),
+                navigation::Scope::Attach => crate::run_config::debuggable().into_iter().map(|d| (format!("Ruby {}: {}", d.pid, d.what), d.socket.to_string_lossy().into_owned())).collect(),
+                navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),
+                _ => Vec::new(),
+            },
         };
-        // Recent files and actions are few: listed at once, so that a name typed and Enter right after it runs.
-        if matches!(scope, navigation::Scope::Recent | navigation::Scope::Actions) {
+        // Recent files and actions are few, and so are a standalone scope's choices: listed at once, so that a name typed
+        // and Enter right after it runs.
+        if scope.standalone() || scope == navigation::Scope::Actions {
             let found = navigation::rank(snapshot, scope, &query, || true);
             self.complete(Completion::Navigation {request,files,indexed,found});
             return;
@@ -12285,6 +12741,18 @@ impl Session {
     /// The tooltip as a terminal shows it: without the chords terminals do not deliver (Ctrl+H, Ctrl+Alt+Shift+J).
     pub fn find_terminal_tooltip(&self, id: CommandId) -> String { self.find_tooltip_for(id, true) }
 
+    /// What Stop or Rerun shown with `on` does, its keys, and why it cannot now; [`Self::find_tooltip`] for every other command.
+    pub fn tooltip_on(&self, id: CommandId, on: &On) -> String { self.tooltip_on_for(id, on, false) }
+
+    /// The same as a terminal shows it (see [`Self::find_terminal_tooltip`]).
+    pub fn terminal_tooltip_on(&self, id: CommandId, on: &On) -> String { self.tooltip_on_for(id, on, true) }
+
+    fn tooltip_on_for(&self, id: CommandId, on: &On, terminal: bool) -> String {
+        if !matches!(id, CommandId::StopLaunch | CommandId::Relaunch) { return self.find_tooltip_for(id, terminal) }
+        let tip = self.tooltip_name(id, terminal);
+        match self.disabled_on(id, on) { Some(why) => format!("{tip} — {why}"), None => tip }
+    }
+
     /// What a button of `panel`'s heading does, its keys, and why it cannot now.
     pub fn panel_tooltip(&self, panel: crate::terminal::Panel, id: CommandId) -> String {
         let tip = self.tooltip_name(id, false);
@@ -12320,6 +12788,11 @@ impl Session {
             tip = format!("{tip} · {}", self.find_tooltip_for(CommandId::FindToEditor, terminal));
         }
         if let Some(why) = self.disabled(id) { tip = format!("{tip} — {why}"); }
+        // Resume goes on to them, one by one.
+        if id == CommandId::Resume {
+            let more = self.state.debug().map_or(0, |d| d.debugger.waiting().len());
+            if more > 0 { tip.push_str(&format!(" · {}", run_debug::more_stopped(more))) }
+        }
         tip
     }
 
@@ -12583,6 +13056,7 @@ impl Session {
         let source = t.source.clone();
         if self.is_shown(id) { self.mark_shown(id, snapshot.key().version); self.decorate(id); }
         if self.state.places.has_marks(&source) && Arc::make_mut(&mut self.state.places).relocate(&source, &snapshot) { self.places_changed(); }
+        if self.state.breakpoints.has(&source) && self.state.breakpoints.relocate(&source, &snapshot) { self.breakpoints_changed(std::slice::from_ref(&source)); }
         self.apply_pending_goto();
         if let Some(text) = self.tab_mut(id).and_then(|t| t.find.as_ref()).map(|f| f.query.clone()) { self.find_in(id, text, true); }
         self.annotate(id);
@@ -12747,8 +13221,8 @@ impl Session {
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
-                // Only test files pay for the walk; ordinary Ruby sources get no run controls.
-                let tests = highlight::has_tests(lang) && doc.source().to_str().is_some_and(crate::test_scaffold::is_test_path);
+                // Only test files pay for the walk; ordinary sources get no run controls.
+                let tests = highlight::has_tests(lang) && doc.source().to_str().is_some_and(crate::run_config::test_path);
                 let want = highlight::Want { folds: true, declarations, tests };
                 let (parsed, folds, declarations, tests, problems) = highlight::parse_with(lang, doc.text().clone(), want, lease.cancellation()).map_or((None, None, None, None, None), |s| {
                     let problems = s.errors.filter(|_| diagnostics_work::syntax_supported(&doc, shell_setting.as_deref())).map(|errors| Arc::new(diagnostics_work::syntax_diagnostics(&doc, errors)));
@@ -12806,6 +13280,8 @@ impl Drop for Session {
         self.layouts.cancel_all();
         self.projections.cancel_all();
         self.rx.close();
+        // A debugger's adapter goes with its connection, which may wait here: its reader keeps the channel until then.
+        while self.rx.try_recv().is_ok() {}
         self.navigation_latest.fetch_add(1, Ordering::Relaxed);
         self.branches_requests.fetch_add(1, Ordering::Relaxed);
         self.root_generation.fetch_add(1, Ordering::Relaxed);
@@ -12917,6 +13393,14 @@ struct Settings {
     rank_nearby_files: bool,
     /// A test run opens Lenz Diff by itself for its first value mismatch.
     open_diff_on_mismatch: bool,
+    /// The debugger stops on every exception raised.
+    debug_exceptions: bool,
+    /// While stopped, the frame's values show beside the lines that name them.
+    inline_values: bool,
+    /// A stop brings Lenz forward, as RubyMine's "Focus application on breakpoint".
+    focus_on_breakpoint: bool,
+    /// The tool window buttons at the window's left edge.
+    tool_window_bar: bool,
     vim_enabled: bool,
     /// The enclosing declarations stay pinned at the top of each pane.
     sticky_scroll: bool,
@@ -12958,7 +13442,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, tool_window_bar: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 

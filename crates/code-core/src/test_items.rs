@@ -1,46 +1,51 @@
-//! A tab's Ruby tests, for run controls: the items one parse found (shared, names included) and the lines each spans
+//! A tab's tests, for run controls: the items one parse found (shared, names included) and the lines each spans
 //! in the tab's current text. Edits move the lines without a parse, and a draft that does not parse keeps the last
 //! list, so controls neither vanish nor drift while typing.
 
+use crate::run_config::{GROUPS, Kind, ruby::MINITEST};
+use crate::test_run::Selector;
 use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle};
 use std::sync::Arc;
 
-/// Which runner a test belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Framework {
-    RSpec,
-    Minitest,
+/// The framework of a test written in `style` in project-relative file `rel`. For a language with several that run the same
+/// tests it stands for all of them, until [`crate::run_config::runner`] says which.
+pub fn framework(style: TestStyle, rel: &str) -> Option<Kind> {
+    GROUPS.iter().find_map(|g| (g.test)(style, rel))
 }
 
-impl Framework {
-    pub fn label(self) -> &'static str {
-        match self {
-            Framework::RSpec => "RSpec",
-            Framework::Minitest => "Minitest",
-        }
-    }
+/// The framework of project-relative `rel` by its name and place alone, when that names a Ruby test file: `_spec.rb`
+/// as [`framework`] places spec syntax, `_test.rb` and `test_*.rb` Minitest. Helpers (`spec_helper.rb`,
+/// `test_helper.rb`) and other files are not tests: `None`.
+pub fn ruby_test_file(rel: &str) -> Option<Kind> {
+    let name = rel.rsplit_once('/').map_or(rel, |(_, n)| n);
+    let stem = name.strip_suffix(".rb")?;
+    if stem.ends_with("_spec") { return framework(TestStyle::Spec, rel); }
+    (stem.ends_with("_test") || (stem.starts_with("test_") && stem != "test_helper")).then_some(&MINITEST)
+}
 
-    /// The runner of a test written in `style` in project-relative file `rel`: test-case classes are Minitest;
-    /// `describe` / `it` blocks are RSpec unless the file sits in a `test` folder or is named `_test.rb` (Minitest's
-    /// spec syntax).
-    pub fn of(style: TestStyle, rel: &str) -> Framework {
-        let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-        let minitest_place = file.ends_with("_test.rb") || file.starts_with("test_") || dirs.split('/').any(|d| d == "test");
-        match style {
-            TestStyle::Unit => Framework::Minitest,
-            TestStyle::Spec if minitest_place && !dirs.split('/').any(|d| d == "spec") => Framework::Minitest,
-            TestStyle::Spec => Framework::RSpec,
+/// What plain Minitest filters `test` by.
+pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Selector> {
+    // A spec block's name less its parent's: the reporter's names join them with spaces.
+    let own = |t: &Test<'_>| -> String {
+        let parent = t.item.parent.and_then(|p| tests.get(p as usize));
+        parent.map_or(t.item.name.as_str(), |p| t.item.name.strip_prefix(p.item.name.as_str()).unwrap_or(&t.item.name).trim_start()).to_owned()
+    };
+    match (test.item.style, test.is_group()) {
+        (TestStyle::Unit, false) => test.item.method.clone().map(Selector::Method),
+        (TestStyle::Unit, true) => Some(Selector::Class(test.item.name.clone())),
+        (TestStyle::Spec, false) => Some(Selector::Example(own(test))),
+        (TestStyle::Spec, true) => {
+            // Nested `describe`s name nested classes: `Calc::Adding`.
+            let mut names = vec![];
+            let mut at = Some(*test);
+            while let Some(t) = at {
+                names.push(own(&t));
+                at = t.item.parent.and_then(|p| tests.get(p as usize));
+            }
+            names.reverse();
+            Some(Selector::Class(names.join("::")))
         }
-    }
-
-    /// The runner of project-relative `rel` by its name and place alone, when that names a test file: `_spec.rb`
-    /// as [`Framework::of`] places spec syntax, `_test.rb` and `test_*.rb` Minitest. Helpers (`spec_helper.rb`,
-    /// `test_helper.rb`) and other files are not tests: `None`.
-    pub fn of_file(rel: &str) -> Option<Framework> {
-        let name = rel.rsplit_once('/').map_or(rel, |(_, n)| n);
-        let stem = name.strip_suffix(".rb")?;
-        if stem.ends_with("_spec") { return Some(Framework::of(TestStyle::Spec, rel)); }
-        (stem.ends_with("_test") || (stem.starts_with("test_") && stem != "test_helper")).then_some(Framework::Minitest)
+        _ => None,
     }
 }
 
@@ -52,6 +57,8 @@ pub struct TabTests {
     lines: Arc<[(u32, u32)]>,
     /// The document version the lines are for.
     version: u64,
+    /// The version that was parsed.
+    parsed: u64,
 }
 
 /// One test as the tab shows it now.
@@ -73,7 +80,7 @@ impl Test<'_> {
 impl TabTests {
     pub(crate) fn new(items: Arc<TestItems>, version: u64) -> Self {
         let lines = items.items.iter().map(|t| (t.first_line, t.last_line)).collect();
-        TabTests { items, lines, version }
+        TabTests { items, lines, version, parsed: version }
     }
 
     /// The list for a new parse of `version`: the parse's own, unless the text does not parse and an earlier list
@@ -87,6 +94,13 @@ impl TabTests {
 
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The line of the first module of tests in the text of `version`, with tests or without. The outer `None`: the parse at
+    /// hand does not tell.
+    pub(crate) fn module(&self, version: u64) -> Option<Option<usize>> {
+        let known = self.parsed == version && !self.items.syntax_errors && (!self.items.limited || self.items.module.is_some());
+        known.then(|| self.items.module.map(|line| line as usize))
     }
 
     pub fn len(&self) -> usize {
@@ -155,7 +169,7 @@ impl TabTests {
             let first = line(first, false);
             (first, line(last, true).max(first))
         }).collect();
-        TabTests { items: self.items.clone(), lines, version: next.key().version }
+        TabTests { items: self.items.clone(), lines, version: next.key().version, parsed: self.parsed }
     }
 }
 
@@ -171,6 +185,7 @@ pub fn short_name(test: &Test<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_config::{go::GO_TEST, java::JUNIT, javascript::VITEST, python::PYTEST, ruby::RSPEC, rust::CARGO_TEST};
     use lenz_content::highlight::{Language, Want, parse_with};
 
     fn parsed(src: &str, version: u64) -> TabTests {
@@ -180,21 +195,27 @@ mod tests {
 
     #[test]
     fn frameworks_follow_style_and_place() {
-        assert_eq!(Framework::of(TestStyle::Unit, "test/models/post_test.rb"), Framework::Minitest);
-        assert_eq!(Framework::of(TestStyle::Spec, "spec/models/post_spec.rb"), Framework::RSpec);
-        assert_eq!(Framework::of(TestStyle::Spec, "test/models/post_test.rb"), Framework::Minitest, "Minitest's spec syntax");
-        assert_eq!(Framework::of(TestStyle::Spec, "gems/a/test/calc_test.rb"), Framework::Minitest);
-        assert_eq!(Framework::of(TestStyle::Spec, "lib/thing.rb"), Framework::RSpec);
+        assert_eq!(framework(TestStyle::Unit, "test/models/post_test.rb"), Some(&MINITEST));
+        assert_eq!(framework(TestStyle::Spec, "spec/models/post_spec.rb"), Some(&RSPEC));
+        assert_eq!(framework(TestStyle::Spec, "test/models/post_test.rb"), Some(&MINITEST), "Minitest's spec syntax");
+        assert_eq!(framework(TestStyle::Spec, "gems/a/test/calc_test.rb"), Some(&MINITEST));
+        assert_eq!(framework(TestStyle::Spec, "lib/thing.rb"), Some(&RSPEC));
+        assert_eq!(framework(TestStyle::Go, "test/store_test.go"), Some(&GO_TEST));
+        assert_eq!(framework(TestStyle::Python, "test/test_store.py"), Some(&PYTEST));
+        assert_eq!(framework(TestStyle::Java, "src/test/java/StoreTest.java"), Some(&JUNIT));
+        assert_eq!(framework(TestStyle::Script, "web/a.test.ts"), Some(&VITEST));
+        assert_eq!(framework(TestStyle::Rust, "src/lib.rs"), Some(&CARGO_TEST));
+        assert_eq!(framework(TestStyle::Bats, "test/store.bats"), Some(&crate::run_config::shell::BATS));
     }
 
     #[test]
     fn test_files_are_known_by_name_and_helpers_are_not_tests() {
-        assert_eq!(Framework::of_file("spec/models/post_spec.rb"), Some(Framework::RSpec));
-        assert_eq!(Framework::of_file("test/models/post_spec.rb"), Some(Framework::Minitest), "spec syntax in a test folder");
-        assert_eq!(Framework::of_file("test/models/post_test.rb"), Some(Framework::Minitest));
-        assert_eq!(Framework::of_file("test/test_post.rb"), Some(Framework::Minitest));
+        assert_eq!(ruby_test_file("spec/models/post_spec.rb"), Some(&RSPEC));
+        assert_eq!(ruby_test_file("test/models/post_spec.rb"), Some(&MINITEST), "spec syntax in a test folder");
+        assert_eq!(ruby_test_file("test/models/post_test.rb"), Some(&MINITEST));
+        assert_eq!(ruby_test_file("test/test_post.rb"), Some(&MINITEST));
         for not_a_test in ["test/test_helper.rb", "spec/spec_helper.rb", "spec/rails_helper.rb", "app/models/post.rb", "spec/post_spec.txt"] {
-            assert_eq!(Framework::of_file(not_a_test), None, "{not_a_test}");
+            assert_eq!(ruby_test_file(not_a_test), None, "{not_a_test}");
         }
     }
 

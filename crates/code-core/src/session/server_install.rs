@@ -24,18 +24,25 @@ impl Session {
             .or_else(|| self.state.current_source()?.language().and_then(semantics::provider::for_language).map(|(_,p)|p))
     }
 
-    pub(super) fn open_server_install(&mut self) -> Effect {
-        if self.disabled(CommandId::InstallServer).is_some() { return Effect::default(); }
+    /// Whose debugger Lenz downloads for the current file: its language's first server, whichever of them serves it.
+    pub(super) fn debugger_provider(&self) -> Option<&'static semantics::provider::Provider> {
+        self.state.current_source()?.language().and_then(semantics::provider::for_language).map(|(_, p)| p)
+            .filter(|p| !self.state.plain() && installer::has_debugger(p.id))
+    }
+
+    /// Opens the dialog for the server of the file's language, or for its `debugger`.
+    pub(super) fn open_server_install(&mut self, debugger: bool) -> Effect {
+        if self.disabled(if debugger { CommandId::InstallDebugger } else { CommandId::InstallServer }).is_some() { return Effect::default(); }
         let Some(doc) = self.state.current_source() else { return Effect::default() };
-        let Some(provider) = self.install_provider() else { return Effect::default() };
+        let Some(provider) = (if debugger { self.debugger_provider() } else { self.install_provider() }) else { return Effect::default() };
         let home = self.state.semantics.settings_file().parent().unwrap_or(Path::new("/dev/null")).join("servers");
         self.install_request += 1;
+        let preview = if debugger { installer::debugger_preview } else { installer::preview }(provider, self.state.semantics.settings(), &home, self.state.project_provider().map(|(_, root)| root).as_deref());
         self.state.server_install = Some(installer::Install {
-            request: self.install_request, provider: provider.id, source: doc.source().to_owned(), expected: self.state.semantics.settings().clone(),
-            preview: installer::preview(provider, self.state.semantics.settings(), &home),
+            request: self.install_request, provider: provider.id, debugger, source: doc.source().to_owned(), expected: self.state.semantics.settings().clone(),
             running: false, finished: false,
-            message: "Choose Start Installation (S or Enter) to download and set up this server for Lenz. Project files stay unchanged. Progress appears here; C cancels, D opens Server Details, and Escape closes and cancels. The exact command and destination are below. ShellCheck and shfmt are separate optional tools.".into(),
-            output: String::new(), cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            message: format!("Choose Start Installation (S or Enter) to download and set up {} for Lenz. Project files stay unchanged. Progress appears here; C cancels, D opens Server Details, and Escape closes and cancels. The exact command and destination are below.{}", preview.name, if provider.id == "bash-language-server" { " ShellCheck and shfmt are separate optional tools." } else { "" }),
+            preview, output: String::new(), cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         Effect { repaint: true, ..Effect::default() }
     }
@@ -44,7 +51,8 @@ impl Session {
         let repaint = Effect { repaint: true, ..Effect::default() };
         if self.state.runtime_saving.is_some() || self.state.provider_saves > 0 || self.install_running.is_some() { return repaint; }
         let source = self.state.current_source().map(|d| d.source().to_owned());
-        let provider = self.install_provider().map(|p|p.id);
+        let debugger = self.state.server_install.as_ref().is_some_and(|m| m.debugger);
+        let provider = if debugger { self.debugger_provider() } else { self.install_provider() }.map(|p| p.id);
         let Some(model) = &mut self.state.server_install else { return Effect::default() };
         if source.as_ref() != Some(&model.source) || provider != Some(model.provider) {
             model.message = "The active file or its language provider changed. Close and reopen Install for that file.".into();
@@ -105,8 +113,9 @@ impl Session {
         if let Some(model) = self.state.server_install.as_mut().filter(|m| m.request == request && m.running) {
             model.running = false; model.finished = true;
             model.message = match result {
-                Ok(()) => format!("{provider} installed and validated. Its launch was saved; enabled workspaces will restart."),
-                Err(why) => format!("Installation did not finish: {why}. Choose Install Language Server (S or Enter) to retry. Partial downloads may remain in Lenz's managed directory."),
+                Ok(()) if model.debugger => format!("{} installed and validated. Debug can use it now.", model.preview.name),
+                Ok(()) => format!("{} installed and validated. Its launch was saved; enabled workspaces will restart.", model.preview.name),
+                Err(why) => format!("Installation did not finish: {why}. Choose {} (S or Enter) to retry. Partial downloads may remain in Lenz's managed directory.", model.opener().label().trim_end_matches('…')),
             };
         }
         Effect { repaint: true, ..Effect::default() }
@@ -115,7 +124,7 @@ impl Session {
 
 impl Session {
     pub fn server_install_start_action(&self) -> CommandId {
-        if self.state.server_install.as_ref().is_some_and(|m| m.finished) { CommandId::InstallServer } else { CommandId::StartServerInstall }
+        self.state.server_install.as_ref().filter(|m| m.finished).map_or(CommandId::StartServerInstall, installer::Install::opener)
     }
 
     /// Ordered dialog actions and their labels/availability come from the shared command catalog.
@@ -123,16 +132,15 @@ impl Session {
         let Some(model) = self.state.server_install.as_ref() else { return Vec::new() };
         let mut actions = Vec::new();
         if !model.finished { actions.push(if model.running { CommandId::CancelServerInstall } else { CommandId::StartServerInstall }); }
-        else { actions.push(CommandId::InstallServer); }
+        else { actions.push(model.opener()); }
         if !model.running && model.preview.disabled.is_some() && self.runtime_kind().is_some() { actions.push(CommandId::ServerRuntime); }
         actions.push(CommandId::ServerDetails);
         actions
     }
 
     pub(super) fn refresh_install_runtime(&mut self, provider: &str) {
-        if self.state.server_install.as_ref().is_some_and(|m| !m.running && m.provider == provider
-            && self.state.current_source().is_some_and(|source| source.source() == m.source)) {
-            self.open_server_install();
-        }
+        let open = self.state.server_install.as_ref().filter(|m| !m.running && m.provider == provider
+            && self.state.current_source().is_some_and(|source| source.source() == m.source));
+        if let Some(debugger) = open.map(|m| m.debugger) { self.open_server_install(debugger); }
     }
 }

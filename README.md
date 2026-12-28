@@ -80,6 +80,18 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   Dependency definitions reveal a lazy **Libraries** section for browsing their source files.
   F2 offers [project-scoped LSP settings](docs/code/providers.md#project-language-server-settings),
   including a reversible Ruby tooling-gem exclusion toggle and a reset to inherited settings.
+- **Run and debug** from [Run Configurations](docs/code/debugging.md), in both the desktop and the terminal editor: any
+  command, and the programs and tests of Ruby, Go, Python, Java and Kotlin (Maven, Gradle), JavaScript and TypeScript
+  (Node, Bun), Rust, C and C++ (CMake), Blood, Rattle and shell scripts. Each project in the opened folder has its own: a
+  Rails server, a Go module's programs, a package's `dev` script or a CMake target is found by itself. All but Rattle and
+  shell scripts debug: breakpoints with conditions, log messages and hit counts, stepping, threads, the call stack,
+  variables, watches, evaluation, and values on hover and beside the lines. For Ruby the debugger also attaches to a
+  server started elsewhere (`bin/dev`).
+- **Choose the tools** of each project: [the installed version](docs/code/debugging.md#choosing-the-tools) of its language
+  (from mise, asdf, rbenv, nvm, SDKMAN, rustup, conda, Poetry and more), which its programs, tests, debugger and language
+  server then use; [what runs its tests](docs/code/testing.md#choosing-the-runner) (pytest, unittest or Django; Vitest, Jest,
+  Node or Bun) and what that command starts with (`uv run pytest`); and for Rust, C and C++ on Linux,
+  [LLDB or GDB](docs/code/debugging.md#lldb-or-gdb).
 - **Replace across a project** with a preview of each affected file, inclusion controls and undoable draft edits.
   **Rename Symbol…** uses the language server and the same preview before applying changes. See the
   [replacement and rename guide](docs/code/README.md#project-replacement-and-symbol-rename) and
@@ -510,6 +522,12 @@ a desktop frame takes **0.40 ms** against 0.20 ms, a terminal frame **0.24 ms** 
 terminal. See the
 [notebook](docs/optimization-notebook.md#what-the-ai-features-cost--2026-12-20).
 
+Running and debugging takes nothing until you first choose Run or Debug. Each language was measured against the build before
+it: opening a project, typing, saving and memory with ten tabs stay within the spread between runs, except 5–10 MiB more in a
+40,000-file Go folder with test files open. The newest languages (C, C++, Kotlin, Blood, Rattle and shell scripts) add
+**3.2 MB** to the desktop program and **4.1 MB** to the terminal one. See the
+[notebook](docs/optimization-notebook.md#running-and-debugging-in-eleven-languages--2026-12-27).
+
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
 is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs
 about **34 µs** more per desktop frame (**274→308 µs**). These figures come from alternating Linux release pairs. Both
@@ -756,4 +774,4 @@ children and fails if lingering processes require forced cleanup; see the
 
 ## Licence
 
-The app (`crates/app`) and its shared content crate (`crates/content`: decoding, line offsets, syntax highlighting, themes) are MIT; the diff engine (`crates/engine`) is Apache-2.0 and contains ported IntelliJ Community code (see its NOTICE). Darcula and Light follow IntelliJ's schemes (JetBrains, Apache-2.0); additional base colors adapt Omarchy and upstream editor palettes under MIT. See [theme attribution](docs/themes.md) and [third-party theme notices](LICENSE-THEMES). The Markdown reading views embed IBM Plex Sans and Literata, unmodified, under the SIL Open Font License 1.1 ([font notices](LICENSE-FONTS)).
+The app (`crates/app`) and its shared content crate (`crates/content`: decoding, line offsets, syntax highlighting, themes) are MIT; the diff engine (`crates/engine`) is Apache-2.0 and contains ported IntelliJ Community code (see its NOTICE). Darcula and Light follow IntelliJ's schemes (JetBrains, Apache-2.0); additional base colors adapt Omarchy and upstream editor palettes under MIT. See [theme attribution](docs/themes.md) and [third-party theme notices](LICENSE-THEMES). The Markdown reading views embed IBM Plex Sans and Literata, unmodified, under the SIL Open Font License 1.1 ([font notices](LICENSE-FONTS)). Programs in Bun are debugged with Bun's own debug adapter (MIT) and source-map-js (BSD-3-Clause), which Lenz Code embeds ([their notices](LICENSE-BUN)). Blood's grammar is [tree-sitter-blood](vendor/tree-sitter-blood/UPSTREAM.md) (MIT), and AnTT's is [Rattle's own](vendor/tree-sitter-antt/UPSTREAM.md) (Apache-2.0, Copyright 2026 Anthropic PBC).

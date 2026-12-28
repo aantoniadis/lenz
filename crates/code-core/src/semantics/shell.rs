@@ -145,8 +145,13 @@ fn directive(head: &str) -> Option<String> {
     None
 }
 
+/// Whether a script holds Bats' tests, `@test "…" {`: only shfmt's own dialect for them reads that.
+fn bats(file: &Path, text: &str) -> bool {
+    shebang(text.lines().next().unwrap_or_default()).map_or_else(|| file.extension().is_some_and(|e| e == "bats"), |(_, program)| program == "bats")
+}
+
 /// The first line as written and the program it runs: `#!/bin/sh -e` is `sh`, `#!/usr/bin/env -S bash -x` `bash`.
-fn shebang(first: &str) -> Option<(String, String)> {
+pub(crate) fn shebang(first: &str) -> Option<(String, String)> {
     let mut words = first.strip_prefix("#!")?.split_whitespace();
     let mut program = words.next()?.rsplit('/').next()?;
     if program == "env" {
@@ -470,6 +475,7 @@ pub(crate) fn shfmt_arguments(dialect: &str, indent: Option<u8>, settings: &Valu
 pub fn format(file: &Path, text: &str, settings: &Value, path: Option<&OsStr>, indent: Option<u8>) -> Formatted {
     let identified = identify(file, head(text), settings.get("shell").and_then(Value::as_str));
     let dialect = match &identified.shell {
+        Ok(Shell::Bash) if bats(file, text) => "bats",
         Ok(shell) => match shell.shfmt() { Some(d) => d, None => return Formatted::Unavailable(format!("shfmt does not format {} scripts (the shell is {})", shell.label(), identified.describe())) },
         Err(_) => return Formatted::Unavailable(format!("shfmt formats sh, Bash and ksh scripts; this one is {}", identified.describe())),
     };
@@ -694,6 +700,11 @@ mod tests {
         let (_, fixes) = problems(&report, &doc("/p/a", "#!/bin/sh"));
         let edit = &fixes[0].edits.as_ref().unwrap()[0];
         assert_eq!((edit.range.clone(), &*edit.text), (9..9, "\n# shellcheck disable=SC2148\n"));
+    }
+
+    #[test]
+    fn a_bats_file_is_known_by_its_first_line_or_its_name() {
+        for (file, text, is) in [("a.bats", "", true), ("a", "#!/usr/bin/env bats\n", true), ("a.sh", "echo\n", false), ("a.bats", "#!/bin/bash\n", false)] { assert_eq!(bats(Path::new(file), text), is, "{file} {text}") }
     }
 
     #[test]

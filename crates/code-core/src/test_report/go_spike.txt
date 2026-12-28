@@ -1,0 +1,68 @@
+?   	example.com/spike/cmd/api	[no test files]
+=== RUN   TestPanics
+--- FAIL: TestPanics (0.00s)
+panic: assignment to entry in nil map [recovered, repanicked]
+
+goroutine 7 [running]:
+testing.tRunner.func1.2({0x6bb210, 0x6f2f10})
+	/usr/local/go/src/testing/testing.go:2125 +0x232
+testing.tRunner.func1()
+	/usr/local/go/src/testing/testing.go:2128 +0x329
+panic({0x6bb210?, 0x6f2f10?})
+	/usr/local/go/src/runtime/panic.go:859 +0x125
+example.com/spike/internal/tax.TestPanics(0x2bc228956248?)
+	/work/internal/tax/tax_test.go:7 +0x28
+testing.tRunner(0x2bc228956248, 0x6d8cb0)
+	/usr/local/go/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2260 +0x4d4
+FAIL	example.com/spike/internal/tax	0.004s
+=== RUN   TestTotal
+=== RUN   TestTotal/empty
+--- PASS: TestTotal/empty (0.00s)
+=== NAME  TestTotal
+=== RUN   TestTotal/two_prices
+--- PASS: TestTotal/two_prices (0.00s)
+=== NAME  TestTotal
+=== RUN   TestTotal/wrong
+    store_test.go:16: got 1, want 9
+--- FAIL: TestTotal/wrong (0.00s)
+=== NAME  TestTotal
+=== RUN   TestTotal/literal/name
+    store_test.go:21: a log line
+printed
+--- PASS: TestTotal/literal/name (0.00s)
+=== NAME  TestTotal
+--- FAIL: TestTotal (0.00s)
+=== NAME  
+=== RUN   TestSkipped
+    store_test.go:26: not today
+--- SKIP: TestSkipped (0.00s)
+=== NAME  
+=== RUN   TestParallel
+=== RUN   TestParallel/a
+=== PAUSE TestParallel/a
+=== NAME  TestParallel
+=== RUN   TestParallel/b
+=== PAUSE TestParallel/b
+=== NAME  TestParallel
+=== CONT  TestParallel/a
+no newline--- PASS: TestParallel/a (0.00s)
+=== CONT  TestParallel/b
+    store_test.go:30: b failed
+        second line
+--- FAIL: TestParallel/b (0.00s)
+--- FAIL: TestParallel (0.00s)
+=== NAME  
+=== RUN   FuzzTotal
+=== RUN   FuzzTotal/seed#0
+--- PASS: FuzzTotal/seed#0 (0.00s)
+=== NAME  FuzzTotal
+--- PASS: FuzzTotal (0.00s)
+=== NAME  
+=== RUN   ExampleTotal
+--- PASS: ExampleTotal (0.00s)
+=== NAME   
+FAIL
+FAIL	example.com/spike/store	0.002s
+FAIL

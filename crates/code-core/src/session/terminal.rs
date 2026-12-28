@@ -17,7 +17,7 @@ pub(super) struct Terminals {
     decision: Option<Decision>,
     close_approved: Option<u64>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Decision {
     Close(Id, u64),
     Stop(Id, u64),
@@ -56,6 +56,7 @@ impl Session {
     pub fn panel_disabled(&self, panel: Panel, id: CommandId) -> Option<&'static str> {
         match id {
             CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal => self.terminal_disabled_in(panel, id),
+            _ if panel == Panel::Run => self.disabled_on(id, &On::Tab),
             _ => self.disabled(id),
         }
     }
@@ -116,7 +117,7 @@ impl Session {
                 Some(_) => None,
             },
             CommandId::NextTerminal | CommandId::PreviousTerminal => {
-                (view.tabs().count() < 2).then_some(match panel { Panel::Shells => "Open another terminal tab first", Panel::Agents => "Start another agent first" })
+                (view.tabs().count() < 2).then_some(match panel { Panel::Shells => "Open another terminal tab first", Panel::Agents => "Start another agent first", Panel::Run => "Run another configuration first" })
             }
             _ => None,
         }
@@ -222,7 +223,17 @@ impl Session {
         &mut self,
         program: terminal::Program,
         reuse: &str,
+        panel: Panel,
     ) -> Result<(Id, Effect), String> {
+        self.run_in_tab(program, reuse, panel, true)
+    }
+
+    /// [`Self::run_in_terminal`] in a tab that stays where it is: neither shown nor focused.
+    pub(super) fn run_behind(&mut self, program: terminal::Program, reuse: &str, panel: Panel) -> Result<(Id, Effect), String> {
+        self.run_in_tab(program, reuse, panel, false)
+    }
+
+    fn run_in_tab(&mut self, program: terminal::Program, reuse: &str, panel: Panel, front: bool) -> Result<(Id, Effect), String> {
         if !cfg!(any(target_os = "linux", target_os = "macos")) {
             return Err("Integrated terminals are currently supported on Linux and macOS".into());
         }
@@ -234,7 +245,7 @@ impl Session {
             .terminal
             .tabs
             .iter()
-            .find(|t| !reuse.is_empty() && t.panel == Panel::Shells && t.reuse.as_deref() == Some(reuse));
+            .find(|t| !reuse.is_empty() && t.panel == panel && t.reuse.as_deref() == Some(reuse));
         match existing {
             Some(tab) if tab.running || tab.starting => {
                 return Err(format!("{} is still running; stop it first", tab.label));
@@ -245,7 +256,7 @@ impl Session {
             _ => {}
         }
         let existing = existing.map(|t| t.id);
-        Ok(self.run_program(program, existing, reuse, Panel::Shells))
+        Ok(self.run_program(program, existing, reuse, panel, front))
     }
 
     /// Runs an agent in the agents' panel: in a tab whose `key` agent has ended, or in a new one, named after it and numbered
@@ -260,11 +271,12 @@ impl Session {
         };
         let ended = ended.map(|t| t.id);
         program.label = name;
-        self.run_program(program, ended, key, Panel::Agents).1
+        self.run_program(program, ended, key, Panel::Agents, true).1
     }
 
-    /// Runs `program` in the tab `existing`, whose process has ended, or in a new one of `panel`.
-    fn run_program(&mut self, program: terminal::Program, existing: Option<Id>, reuse: &str, panel: Panel) -> (Id, Effect) {
+    /// Runs `program` in the tab `existing`, whose process has ended, or in a new one of `panel`; `front` shows it, with
+    /// the keys.
+    fn run_program(&mut self, program: terminal::Program, existing: Option<Id>, reuse: &str, panel: Panel, front: bool) -> (Id, Effect) {
         self.cancel_close();
         let label = program_label(&program);
         let id = match existing {
@@ -286,8 +298,10 @@ impl Session {
                 id
             }
         };
-        let effect = self.terminal_command(T::Activate(id));
+        let effect = if front { self.terminal_command_now(T::Activate(id)) } else { Effect { repaint: true, ..Effect::default() } };
         self.start_terminal(id);
+        // Now that its generation is the new program's: the tab's last one may have been debugged.
+        if front { self.terminal_shown() }
         (id, effect)
     }
 
@@ -302,6 +316,27 @@ impl Session {
     }
 
     pub(super) fn terminal_command(&mut self, command: T) -> Effect {
+        let shows = matches!(command, T::Show(_) | T::New | T::Activate(_) | T::Next { .. });
+        let effect = self.terminal_command_now(command);
+        if shows { self.terminal_shown(); }
+        effect
+    }
+
+    /// A terminal panel came to the bottom: the Terminal, Run and Debug windows take turns there. A Run tab whose
+    /// program is debugged shows in the Debug window instead, on its Output tab.
+    fn terminal_shown(&mut self) {
+        let panel = self.state.terminal.panel();
+        if panel == Panel::Agents || !self.state.terminal.view(panel).shown() { return }
+        if panel == Panel::Run && let Some(id) = self.state.session_in_front() {
+            self.show_session(id);
+            if let Some(d) = self.state.debug_mut() { d.tab = crate::session::DebugTab::Output; d.pane_at = None }
+            self.show_debug_view();
+        } else if let Some(r) = self.state.results.as_mut().filter(|r| r.is_debug()) {
+            r.hidden = true;
+        }
+    }
+
+    fn terminal_command_now(&mut self, command: T) -> Effect {
         let keys = self.terminal_keys();
         let mut effect = Effect {
             repaint: true,
@@ -587,7 +622,7 @@ impl Session {
         let result = std::thread::Builder::new()
             .name(format!("terminal-start-{}", id.0))
             .spawn(move || {
-                let program = program.unwrap_or_else(|| terminal::Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() });
+                let program = program.unwrap_or_else(|| terminal::Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new(), tap: None });
                 // A shell and an agent find this window; a test run or another program is not told of it.
                 #[cfg(all(feature = "ai", unix))]
                 let (env, args) = door.map(|door| (door.env(), agent.map(|agent| door.args(agent)).unwrap_or_default())).unwrap_or_default();
@@ -655,7 +690,9 @@ impl Session {
                 if self.state.terminal.active_id() == Some(id) && let Some(query) = &self.state.terminal.find {
                     let _ = process.send(T::Search { query: query.clone(), backwards: false, advance: false });
                 }
+                let pid = process.pid();
                 self.terminals.processes.insert(id, process);
+                self.debugged_runs((id, generation), pid);
                 return self.terminal_wake(id, generation);
             }
             Err(error) => {
@@ -747,6 +784,8 @@ impl Session {
                 self.stop_terminal_process(id, generation);
                 if matches!(decision, Decision::Close(_, _)) {
                     self.state.terminal.remove(id);
+                    // The tab now in front may be a debugged program's.
+                    self.terminal_shown();
                 } else if let Some(tab) = self.state.terminal.tabs.get_mut(index) {
                     tab.running = false;
                     tab.starting = false;
@@ -783,7 +822,7 @@ impl Session {
             self.terminal_decision(Decision::View(ticket), "Close with running terminals?", format!("Close this view and its running terminals?\n\n{names}\n\nRunning commands and attached jobs will be terminated after any unsaved-draft decisions also approve.\n\nEnter confirms; Escape cancels."), "Close view");
         }
     }
-    fn terminal_awaiting(&self, id: Id) -> bool {
+    pub(super) fn terminal_awaiting(&self, id: Id) -> bool {
         self.terminals.starting.contains_key(&id)
             || self
                 .terminals
@@ -803,7 +842,24 @@ impl Session {
             tab.status = if awaiting { "Stopping…" } else { "Stopped" }.into();
         }
     }
+    /// Stop the program of tab `id` without the question [`T::Stop`] asks.
+    pub(super) fn stop_terminal(&mut self, id: Id) {
+        let Some(generation) = self.state.terminal.tabs.iter().find(|t| t.id == id).map(|t| t.generation) else { return };
+        let decision = Decision::Stop(id, generation);
+        // A question whether to stop it has its answer.
+        if self.terminals.decision == Some(decision) { (self.terminals.decision, self.state.terminal.prompt) = (None, None) }
+        self.finish_terminal_decision(decision);
+    }
+
+    /// Whether what tab `id` ran as its start `generation` is over, with how it ended when that is known: a tab closed or
+    /// started again since does not run it, and a program killed early may leave no exit status.
+    pub(super) fn terminal_over(&self, id: Id, generation: u64) -> Option<Option<terminal::Exit>> {
+        let Some(tab) = self.state.terminal.tabs.iter().find(|t| t.id == id && t.generation == generation) else { return Some(None) };
+        (tab.exit.is_some() || !(tab.running || tab.starting || self.terminal_awaiting(id))).then_some(tab.exit)
+    }
+
     fn stop_terminal_process(&mut self, id: Id, generation: u64) {
+        drop(self.take_server_debuggers(Some(id)));
         if let Some((_, cancel)) = self.terminals.starting.get(&id) {
             cancel.store(true, Ordering::Release);
         }
@@ -876,6 +932,8 @@ impl Session {
         }
     }
     pub(super) fn terminal_release_all(&mut self) {
+        // The servers go too: they must have let go first.
+        for debugger in self.take_server_debuggers(None) { debugger.end() }
         for (_, cancel) in self.terminals.starting.values() {
             cancel.store(true, Ordering::Release);
         }
@@ -1103,6 +1161,7 @@ mod tests {
             env: vec![("LENZ_RUN".into(), "env-reached".into())],
             cwd: dir.into(),
             label: label.into(),
+            tap: None,
         }
     }
     fn tab(s: &Session, id: Id) -> &terminal::Tab {
@@ -1116,7 +1175,7 @@ mod tests {
         s.dispatch(Command::Terminal(T::New));
         let shell = s.state.terminal.active().unwrap().id;
         let script = "echo ran >> runs; printf 'out-%s' \"$LENZ_RUN\"; exit 3";
-        let (id, effect) = s.run_in_terminal(sh(dir.path(), script, "  Test:\nfoo_test.rb "), "tests").unwrap();
+        let (id, effect) = s.run_in_terminal(sh(dir.path(), script, "  Test:\nfoo_test.rb "), "tests", Panel::Shells).unwrap();
         assert!(effect.repaint);
         assert_ne!(id, shell);
         let generation = tab(&s, id).generation();
@@ -1149,14 +1208,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session(dir.path());
         let first = sh(dir.path(), "printf 'first-run'; printf '%s' $$ > leader; exec sleep 1000", "Tests");
-        let (id, _) = s.run_in_terminal(first, "tests").unwrap();
+        let (id, _) = s.run_in_terminal(first, "tests", Panel::Shells).unwrap();
         settle(&mut s, |s| {
             text(s).contains("first-run")
                 && std::fs::read_to_string(dir.path().join("leader")).is_ok_and(|pid| !pid.is_empty())
         });
         let leader = std::fs::read_to_string(dir.path().join("leader")).unwrap();
         let generation = tab(&s, id).generation();
-        let refused = s.run_in_terminal(sh(dir.path(), "exit 0", "Other"), "tests").unwrap_err();
+        let refused = s.run_in_terminal(sh(dir.path(), "exit 0", "Other"), "tests", Panel::Shells).unwrap_err();
         assert!(refused.contains("still running; stop it first"), "{refused}");
         assert_eq!(s.state.terminal.tabs.len(), 1);
         assert_eq!(tab(&s, id).generation(), generation);
@@ -1164,15 +1223,15 @@ mod tests {
         assert!(tab(&s, id).running());
 
         // Another key gets its own tab; an empty key never reuses one.
-        let (other, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Other"), "other").unwrap();
-        let (unkeyed, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Unkeyed"), "").unwrap();
-        let (unkeyed_again, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Unkeyed"), "").unwrap();
+        let (other, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Other"), "other", Panel::Shells).unwrap();
+        let (unkeyed, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Unkeyed"), "", Panel::Shells).unwrap();
+        let (unkeyed_again, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Unkeyed"), "", Panel::Shells).unwrap();
         assert_eq!(s.state.terminal.tabs.len(), 4);
         assert!(other != id && unkeyed != unkeyed_again);
-        assert!(s.run_in_terminal(sh(dir.path(), "", ""), "x").is_ok());
+        assert!(s.run_in_terminal(sh(dir.path(), "", ""), "x", Panel::Shells).is_ok());
         let mut empty = sh(dir.path(), "", "");
         empty.program = std::ffi::OsString::new();
-        assert!(s.run_in_terminal(empty, "y").is_err());
+        assert!(s.run_in_terminal(empty, "y", Panel::Shells).is_err());
         assert_eq!(tab(&s, s.state.terminal.active_id().unwrap()).label(), "sh");
 
         // Stop asks first, as for a shell, and ends the program.
@@ -1186,7 +1245,7 @@ mod tests {
         assert_eq!(tab(&s, id).status(), "Stopped");
 
         s.dispatch(Command::Terminal(T::Activate(other)));
-        let (reused, _) = s.run_in_terminal(sh(dir.path(), "printf 'second-run'", "Tests again"), "tests").unwrap();
+        let (reused, _) = s.run_in_terminal(sh(dir.path(), "printf 'second-run'", "Tests again"), "tests", Panel::Shells).unwrap();
         assert_eq!(reused, id);
         assert_eq!(s.state.terminal.tabs.len(), 5);
         assert_eq!(s.state.terminal.active().unwrap().id, id);
@@ -1204,7 +1263,7 @@ mod tests {
     fn two_panels(dir: &Path) -> (Session, [Id; 2], [Id; 2]) {
         let mut s = session(dir);
         s.state.settings.ai_features = true;
-        let shells = ["build", "serve"].map(|label| s.run_in_terminal(sh(dir, "exec cat", label), "").unwrap().0);
+        let shells = ["build", "serve"].map(|label| s.run_in_terminal(sh(dir, "exec cat", label), "", Panel::Shells).unwrap().0);
         let agents = [(); 2].map(|()| { s.run_agent(sh(dir, "exec cat", "Claude Code"), "agent: claude"); s.state.terminal.active_id().unwrap() });
         settle(&mut s, |s| s.state.terminal.tabs.iter().all(|t| t.running && t.frame.is_some()));
         (s, shells, agents)
@@ -1229,7 +1288,7 @@ mod tests {
         s.dispatch(Command::Terminal(T::Next { backwards: true }));
         assert_eq!((has_keys(&s), front(&s, Panel::Agents)), (Some(shells[0]), Some(agents[1])));
         // A heading's buttons are about their own panel.
-        for panel in Panel::ALL { assert_eq!(s.panel_disabled(panel, CommandId::NextTerminal), None); }
+        for panel in [Panel::Shells, Panel::Agents] { assert_eq!(s.panel_disabled(panel, CommandId::NextTerminal), None); }
 
         // Its last tab closed, the agents' panel goes, and the keys are the editor's until the user takes them back.
         for agent in [agents[1], agents[0]] {
@@ -1276,10 +1335,10 @@ mod tests {
 
         // At the right first, a third of the window; the bottom is for the Terminal panel, whose height there is nothing to change of.
         run(&mut s, CommandId::ShowAgentPanel);
-        assert_eq!((s.state.agent_dock(), s.state.bottom_panels(true)), (Some((Side::Right, 60)), [false, false]));
+        assert_eq!((s.state.agent_dock(), s.state.bottom_panels(true)), (Some((Side::Right, 60)), [false, false, false]));
         assert_eq!((s.disabled(CommandId::TallerTerminal), s.disabled(CommandId::WidenAgentPanel)), (Some("The terminal is hidden"), None));
         s.dispatch(Command::Terminal(T::New));
-        assert_eq!((s.state.bottom_panels(true), s.state.bottom_panels(false)), ([true, false], [true, false]));
+        assert_eq!((s.state.bottom_panels(true), s.state.bottom_panels(false)), ([true, false, false], [true, false, false]));
         assert_eq!(s.disabled(CommandId::TallerTerminal), None);
 
         // Moving it shows it, and the menu marks where it is.
@@ -1298,7 +1357,7 @@ mod tests {
             assert_eq!(room(&mut s, columns), Some((Side::Right, wanted)), "{columns} at {share}");
         }
         assert_eq!(room(&mut s, 99), None);
-        assert_eq!((s.state.bottom_panels(true), s.disabled(CommandId::WidenAgentPanel)), ([false, true], Some("The window is too narrow for a panel at its side")));
+        assert_eq!((s.state.bottom_panels(true), s.disabled(CommandId::WidenAgentPanel)), ([false, true, false], Some("The window is too narrow for a panel at its side")));
         for (id, says) in [(CommandId::AgentPanelBottom, false), (CommandId::AgentPanelRight, true)] {
             s.state.messages.clear();
             run(&mut s, id);
@@ -1318,7 +1377,7 @@ mod tests {
             assert_eq!(s.state.agent_dock(), Some((Side::Right, to)));
         }
         run(&mut s, CommandId::AgentPanelBottom);
-        assert_eq!((s.state.agent_dock(), s.state.bottom_panels(true), s.state.bottom_panels(false)), (None, [true, true], [false, true]));
+        assert_eq!((s.state.agent_dock(), s.state.bottom_panels(true), s.state.bottom_panels(false)), (None, [true, true, false], [false, true, false]));
         assert_eq!(s.disabled(CommandId::NarrowAgentPanel), Some("The agent panel is at the bottom"));
         assert_eq!(s.agent_side_menu().len(), 3);
         // Sizes remembered before there was a side.
@@ -1339,14 +1398,14 @@ mod tests {
         let visible = |s: &Session, both| Panel::ALL.map(|p| s.state.terminal.visible(p, both));
         run(&mut s, CommandId::ShowAgentPanel);
         assert!(!s.state.terminal.focused() && s.state.terminal.view(Panel::Agents).active().is_none());
-        assert_eq!((visible(&s, true), visible(&s, false)), ([true, true], [false, true]), "in a narrow window the one used last");
+        assert_eq!((visible(&s, true), visible(&s, false)), ([true, true, false], [false, true, false]), "in a narrow window the one used last");
         // The first press brings back the panel that another may cover, the next hides it.
         run(&mut s, CommandId::ShowTerminal);
-        assert_eq!((visible(&s, true), visible(&s, false)), ([true, true], [true, false]));
+        assert_eq!((visible(&s, true), visible(&s, false)), ([true, true, false], [true, false, false]));
         run(&mut s, CommandId::ShowTerminal);
-        assert_eq!((visible(&s, true), visible(&s, false)), ([false, true], [false, true]));
+        assert_eq!((visible(&s, true), visible(&s, false)), ([false, true, false], [false, true, false]));
         run(&mut s, CommandId::ShowAgentPanel);
-        assert_eq!(visible(&s, true), [false, false]);
+        assert_eq!(visible(&s, true), [false, false, false]);
     }
 
     #[cfg(feature = "ai")]
@@ -1355,7 +1414,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session(dir.path());
         s.state.settings.ai_features = true;
-        let (shell, _) = s.run_in_terminal(sh(dir.path(), "exec cat", "shell"), "").unwrap();
+        let (shell, _) = s.run_in_terminal(sh(dir.path(), "exec cat", "shell"), "", Panel::Shells).unwrap();
         settle(&mut s, |s| tab(s, shell).running() && tab(s, shell).frame().is_some());
         s.dispatch(Command::Terminal(T::Show(Panel::Agents)));
         for id in [CommandId::PasteTerminalPath, CommandId::StopTerminal, CommandId::FindTerminal] { assert_eq!(s.disabled(id), None, "{id:?}"); }

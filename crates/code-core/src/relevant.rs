@@ -1,7 +1,7 @@
 //! Go to Test: the test of the active file, or the file a test tests, found by name in the project inventory, as
 //! RubyMine's and IntelliJ's Navigate › Test do. Naming conventions decide the names (`user.rb` ↔ `user_spec.rb` /
 //! `user_test.rb`, `mod.py` ↔ `test_mod.py`, `Box.java` ↔ `BoxTest.java`, `a.ts` ↔ `a.test.ts`, `x.go` ↔
-//! `x_test.go`); among files with such a name, the one whose folders match the file's best wins
+//! `x_test.go`, `a.sh` ↔ `a.bats`); among files with such a name, the one whose folders match the file's best wins
 //! (`app/models/user.rb` → `spec/models/user_spec.rb` before `spec/requests/user_spec.rb`). A Rails controller's
 //! request or integration test is named for its resource (`users_controller.rb` ↔ `spec/requests/users_spec.rb`), so
 //! that name is looked for in those folders only. Nothing is parsed and no language server is asked; one pass over
@@ -80,8 +80,12 @@ fn generic_names(stem: &str, ext: &str) -> (bool, Vec<String>) {
     let with = |stem: &str, ext: &str| if ext.is_empty() { stem.to_owned() } else { format!("{stem}.{ext}") };
     let scripts: &[&str] = if matches!(ext, "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs") { &["ts", "tsx", "js", "jsx", "mjs", "cjs"] } else { &[] };
     let exts: Vec<&str> = if scripts.is_empty() { vec![ext] } else { scripts.to_vec() };
+    if ext == "bats" {
+        let subject = stem.strip_suffix("_test").or_else(|| stem.strip_prefix("test_")).filter(|s| !s.is_empty()).unwrap_or(stem);
+        return (true, ["sh", "bash", ""].iter().map(|e| with(subject, e)).collect());
+    }
     // Tests.
-    for suffix in ["_spec", "_test"] {
+    for suffix in ["_spec", "_test", "_tests"] {
         if let Some(subject) = stem.strip_suffix(suffix).filter(|s| !s.is_empty()) {
             // Elixir's tests are `.exs` scripts of `.ex` modules.
             let exts: Vec<&str> = if ext == "exs" { vec!["ex", "exs"] } else { exts.clone() };
@@ -101,8 +105,10 @@ fn generic_names(stem: &str, ext: &str) -> (bool, Vec<String>) {
     let tests = match ext {
         "py" => vec![with(&format!("test_{stem}"), ext), with(&format!("{stem}_test"), ext)],
         "go" | "rs" | "zig" | "c" | "cc" | "cpp" | "h" | "hpp" => vec![with(&format!("{stem}_test"), ext)],
+        "blood" => vec![with(&format!("{stem}_tests"), ext), with(&format!("{stem}_spec"), ext)],
         "ex" | "exs" => vec![with(&format!("{stem}_test"), "exs")],
         "java" | "kt" | "kts" | "scala" | "php" | "cs" | "swift" | "groovy" => ["Test", "Tests", "Spec"].iter().map(|s| with(&format!("{stem}{s}"), ext)).collect(),
+        "sh" | "bash" => vec![with(stem, "bats"), with(&format!("{stem}_test"), "bats"), with(&format!("test_{stem}"), "bats"), with(&format!("{stem}_test"), ext), with(&format!("{stem}_spec"), ext), with(&format!("test_{stem}"), ext)],
         _ if !scripts.is_empty() => [".test", ".spec"].iter().flat_map(|s| exts.iter().map(move |e| with(&format!("{stem}{s}"), e))).collect(),
         _ => vec![with(&format!("{stem}_test"), ext), with(&format!("{stem}_spec"), ext), with(&format!("test_{stem}"), ext)],
     };
@@ -204,6 +210,10 @@ mod tests {
     #[test]
     fn a_file_without_a_counterpart_says_what_was_looked_for() {
         assert_eq!(go("lib/alone.rb"), Err("No test found for this file (looked for alone_spec.rb, alone_test.rb, test_alone.rb)".into()));
+        assert_eq!(go("bin/alone.sh"), Err("No test found for this file (looked for alone.bats, alone_test.bats, test_alone.bats, alone_test.sh, alone_spec.sh, test_alone.sh)".into()));
+        assert_eq!(counterpart("bin/cart.sh", ["spec/cart_spec.sh"]), Ok("spec/cart_spec.sh".into()));
+        assert_eq!(counterpart("test/cart.bats", ["bin/cart", "test/cart.bats"]), Ok("bin/cart".into()));
+        assert_eq!(counterpart("bin/cart.sh", ["test/cart.bats", "test/tax.bats"]), Ok("test/cart.bats".into()));
         assert_eq!(go("spec/gone_spec.rb"), Err("No file found for this test (looked for gone.rb)".into()));
     }
 

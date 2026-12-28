@@ -2,7 +2,7 @@
 use crate::app::{App, Details, Modal, Prompt};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use code_core::{session::{Command, CommandId}, terminal::{self, Command as T, Panel}};
+use code_core::{session::{Command, CommandId, On}, terminal::{self, Command as T, Panel}};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -94,7 +94,7 @@ impl App {
                 if !here { self.terminal_command(T::Show(panel)); }
                 match self.session.panel_disabled(panel, id) {
                     Some(why) => self.dispatch(Command::Notice(why.into())),
-                    None => self.run(id),
+                    None => match id.on(On::Tab).filter(|_| panel == Panel::Run) { Some(command) => self.dispatch(command), None => self.run(id) },
                 }
                 return true;
             }

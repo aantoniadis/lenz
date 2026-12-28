@@ -381,7 +381,7 @@ configured ruff or black instead (Pyright does not format), in both adapters ali
 environment Pyright uses ([Pyright](code/providers.md#pyright-python)).
 
 **Restricted mode** works alike in both adapters: until you trust an opened folder, Lenz Code runs no code from it.
-Language servers that run a project's code (rust-analyzer, typescript-language-server, Ruby LSP, JDT LS, Kotlin LSP,
+Language servers that run a project's code (rust-analyzer, typescript-language-server, Ruby LSP, JDT LS, Kotlin LSP, Blood's,
 gopls) and the project's own programs (typescript-go's `node_modules/.bin/tsc`, a configured Python environment's
 interpreter and formatters, erb_lint, haml-lint) stay off with the status "Off until you trust this folder". The first
 time one of them would start in a folder never asked about, the shared folder-trust dialog asks once, naming the folder
@@ -855,6 +855,10 @@ Both adapters build their menus, labels, availability and disabled reasons from 
 - Lenz Code's AI features: a canvas has one font, no rounded cards and no outlines around values here, and nothing shows the
   pointer over a stop or a control; a Walkthrough has no circles and no dotted lines, and its open note stands at the pane's
   foot where there is no room beside the code ([AI features](#ai-features)).
+- Lenz Code's [run widget list](code/debugging.md#several-programs-at-once) draws a running row's stop as `■` at its right
+  edge, clicked as in the window (or Ctrl+Shift+F2 on the highlighted row). The Debug window's program picker is the first
+  cell of its heading, cut with `…` in a narrow terminal; **Choose Debugged Program…** in the menu opens the same list.
+  A Compound's configurations are ticked as `[x]`, without their frameworks' icons.
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.

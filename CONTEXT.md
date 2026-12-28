@@ -173,6 +173,58 @@ _Avoid_: unsafe mode, edit mode
 A **Connection**'s mark (`production = true`) that shows it in the error colour and asks for its name before **Write Mode**.
 _Avoid_: prod flag, danger mode
 
+**Run Configuration**:
+A saved way to start a program or tests from Lenz Code: its **Framework** and that framework's settings, found in the
+project or written in its `.lenz/run.toml`. Run starts it; Debug starts it under its **Debugger**.
+_Avoid_: launch config, target
+
+**Compound**:
+A **Run Configuration** that starts several others together; it has no program of its own.
+_Avoid_: group, multi-run
+
+**Framework**:
+What a **Run Configuration** runs with: a Rails server, RSpec, a command. It decides the settings it has and the command
+it becomes.
+_Avoid_: kind (that is the file's key), type, runner
+
+**Tools**:
+What a project's programs, tests and language server run with: for each language the version and the **Test Runner** the user
+chose, or **Automatic**, what Lenz finds by itself. A choice is the user's and is not kept in the project.
+_Avoid_: SDK, interpreter, environment (that is a process's variables)
+
+**Test Runner**:
+The **Framework** that runs a project's tests (pytest, Vitest) where its language has several. What its command **starts
+with** can be the user's own.
+_Avoid_: test framework, test command
+
+**Debugger**:
+The tool that stops a program for Lenz. Most languages have one: Ruby's is the `debug` gem, Go's is Delve,
+Python's is debugpy, Java's and Kotlin's is java-debug, JavaScript's is js-debug, or Bun's own where Bun runs the program, and Rust's,
+Blood's, C's and C++'s is LLDB, or GDB when the user chooses it (not for Blood).
+_Avoid_: adapter (that is a part of one), debug server
+
+**Adapter**:
+The part of a **Debugger** that Lenz starts and speaks to when the program does not serve it itself: debugpy's asks Lenz
+for the program's tab.
+
+**Breakpoint**:
+A line of a file where the debugger stops the program; it follows its line as the text is edited. Not yet set while
+its file is not loaded.
+_Avoid_: stop point
+
+**Debug Session**:
+One program run under the debugger, from Debug to its end: where it stopped, its frames, variables, watches and
+console. Several can be open; the **Debug View** shows one. The last one stays readable until the next Debug.
+
+**Execution Point**:
+The line of the selected frame where a stopped program is, marked ➤ in the gutter.
+_Avoid_: current line (that is the caret's)
+
+**Debug View**:
+The results panel's list of a **Debug Session**: frames, variables, watches and the console, with the debugger's
+controls in its heading.
+_Avoid_: debug tool window, debug panel
+
 ## Relationships
 
 - A **Change Set** holds one or more **Comparisons**
@@ -181,6 +233,9 @@ _Avoid_: prod flag, danger mode
 - Each **Change Block** has exactly one **Connector**
 - A **Console File** belongs to exactly one **Connection**; a **Connection** has one or more **Console Files**
 - The **Results Pane** shows the last run of the active **Console File**
+- A **Run Configuration** has one **Framework**; a **Debugger** serves every framework of its language
+- A **Compound** lists one or more **Run Configurations** of programs, none of them tests or another **Compound**
+- A **Debug Session** runs one **Run Configuration** and sends its **Debugger** each **Breakpoint** in a file it reads; a stopped one has an **Execution Point**
 - A **Repository Window** shows one **Change Set** at a time, picked in its **Change Set Picker** (in the **Overview**) or given on the command line
 
 ## Flagged ambiguities

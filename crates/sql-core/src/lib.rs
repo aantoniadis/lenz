@@ -81,7 +81,7 @@ impl Editor for Session {
 pub fn host() -> code_core::host::Host {
     use code_core::actions::CommandGroup as G;
     let mut host = code_core::host::Host {
-        hidden_groups: vec![G::Terminal, G::Git, G::Run, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
+        hidden_groups: vec![G::Terminal, G::Git, G::Run, G::Debug, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
             G::Annotations, G::Branches, G::GitCompare, G::Changes, G::Projects, G::CodeNavigation],
         hidden: vec![CommandId::About, CommandId::OpenFolder, CommandId::OpenRecent, CommandId::OpenFolderInProjectTab, CommandId::CloseProjectTab,
             CommandId::NewWindow, CommandId::FolderTrust, CommandId::TrustProjectTools, CommandId::UntrustProjectTools, CommandId::MarkdownSource,

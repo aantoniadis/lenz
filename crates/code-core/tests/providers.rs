@@ -79,6 +79,11 @@ fn real_many(servers: &[(&str, &Path, Option<&str>, Value)], files: &[(&str, &st
 /// As [`real`], with the whole providers.json entry of each installed server, made knowing the fixture's root (for
 /// per-project settings); every other provider off.
 fn real_entries(entries: impl FnOnce(&Path) -> Vec<(String, Value)>, files: &[(&str, &str)]) -> Real {
+    real_chosen(entries, json!({}), files)
+}
+
+/// As [`real_entries`], with the versions `tools` chosen for the fixture: a language and a path each.
+fn real_chosen(entries: impl FnOnce(&Path) -> Vec<(String, Value)>, tools: Value, files: &[(&str, &str)]) -> Real {
     // Not a hidden directory: Pyright (and others) exclude `**/.*` from the workspace by default.
     let dir = tempfile::Builder::new().prefix("reader-fixture-").tempdir().unwrap();
     let root = dir.path().join("fixture");
@@ -89,7 +94,7 @@ fn real_entries(entries: impl FnOnce(&Path) -> Vec<(String, Value)>, files: &[(&
     all.extend(entries(&root));
     let providers = dir.path().join("config/providers.json");
     // The real servers run the fixture's code: its folder is trusted.
-    write(dir.path(), "config/providers.json", &json!({ "providers": all, "trusted": [std::fs::canonicalize(dir.path()).unwrap()] }).to_string());
+    write(dir.path(), "config/providers.json", &json!({ "providers": all, "trusted": [std::fs::canonicalize(dir.path()).unwrap()], "tools": { std::fs::canonicalize(&root).unwrap().to_str().unwrap(): tools } }).to_string());
     // Draft input as on a validated backend: completion edits the draft (never the fixture on disk).
     let s = Session::with_text_input(Config {
         themes: ThemePaths::under(&dir.path().join("config"), &dir.path().join("state"), "lenz-code"),
@@ -370,6 +375,27 @@ fn real_pyright() {
             assert_eq!(std::fs::read_to_string(f.root.join(name)).unwrap(), text, "{name} unchanged");
         }
     }
+}
+
+/// Three servers on a version chosen for the project: each reads that version's own library.
+#[test]
+#[ignore = "needs READER_GOPLS, an installed Pyright, and versions of Go, Python (with `packaging`) and Rust (with rust-analyzer and its source) named by READER_CHOSEN_GO, _PYTHON and _RUST"]
+fn real_servers_run_on_the_chosen_version() {
+    let chosen = |language: &str| std::env::var(format!("READER_CHOSEN_{language}")).unwrap_or_else(|_| panic!("READER_CHOSEN_{language} names no version"));
+    let ask = |key: &str, id: &str, entry: Value, version: &str, files: &[(&str, &str)], file: &str, needle: &str, skip: usize, inside: &str| {
+        let mut f = real_chosen(|_| vec![(id.into(), entry)], json!({ key: { "environment": version } }), files);
+        f.open_ready(file);
+        println!("{id}: {:?}", f.s.state().provider().unwrap().version);
+        f.definition_into(needle, skip, inside);
+        assert!(f.s.state().current_source().unwrap().source().starts_with(std::fs::canonicalize(version).unwrap()) || f.s.state().current_source().unwrap().source().starts_with(version), "{:?}", f.s.state().current_source().unwrap().source());
+    };
+    let (gopls, _) = installed("gopls", "GOPLS").expect("gopls");
+    let go = chosen("GO");
+    ask("go", "gopls", json!({ "executable": gopls }), &go, &[("go.mod", "module x\n\ngo 1.26\n"), ("main.go", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println() }\n")], "main.go", "Println", 1, "src/fmt/print.go");
+    let (pyright, path) = installed("pyright", "PYRIGHT").expect("Pyright");
+    ask("python", "pyright", json!({ "executable": pyright, "env": { "PATH": path.unwrap_or_else(|| std::env::var("PATH").unwrap()) } }), &chosen("PYTHON"),
+        &[("pyproject.toml", ""), ("a.py", "from packaging.version import parse\n\nparse('1')\n")], "a.py", "parse('1')", 1, "site-packages/packaging/version.py");
+    ask("rust", "rust-analyzer", json!({}), &chosen("RUST"), &[("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"), ("src/lib.rs", "pub fn a() -> String { String::from(\"a\") }\n")], "src/lib.rs", "String::", 1, "alloc/src/string.rs");
 }
 
 /// Pyright without its runtime: found, but Node.js is not on the PATH it runs with. Explained, not started.

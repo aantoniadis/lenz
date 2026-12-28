@@ -1,0 +1,140 @@
+[1m[92m   Compiling[0m proc-macro2 v1.0.112
+[1m[92m   Compiling[0m cfg-if v1.0.5
+[1m[92m   Compiling[0m unicode-ident v1.0.27
+[1m[92m   Compiling[0m quote v1.0.47
+[1m[92m   Compiling[0m libc v0.2.192
+[1m[92m   Compiling[0m rand_core v0.10.1
+[1m[92m   Compiling[0m getrandom v0.4.4
+[1m[92m   Compiling[0m regex-syntax v0.8.12
+[1m[92m   Compiling[0m semver v1.0.28
+[1m[92m   Compiling[0m memchr v2.8.4
+[1m[92m   Compiling[0m rustix v1.1.7
+[1m[92m   Compiling[0m cpufeatures v0.3.2
+[1m[92m   Compiling[0m linux-raw-sys v0.12.1
+[1m[92m   Compiling[0m bitflags v2.13.2
+[1m[92m   Compiling[0m autocfg v1.5.2
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m fastrand v2.5.0
+[1m[92m   Compiling[0m quick-error v1.2.3
+[1m[92m   Compiling[0m glob v0.3.4
+[1m[92m   Compiling[0m bit-vec v0.10.2
+[1m[92m   Compiling[0m relative-path v1.9.3
+[1m[92m   Compiling[0m fnv v1.0.7
+[1m[92m   Compiling[0m unarray v0.1.4
+[1m[92m   Compiling[0m pin-project-lite v0.2.19
+[1m[92m   Compiling[0m core_detect v1.0.0
+[1m[92m   Compiling[0m kinds v0.1.0 (/work/kinds)
+[1m[92m   Compiling[0m rand_xorshift v0.5.0
+[1m[92m   Compiling[0m rustc_version v0.4.1
+[1m[92m   Compiling[0m bit-set v0.11.1
+[1m[92m   Compiling[0m chacha20 v0.10.2
+[1m[92m   Compiling[0m num-traits v0.2.19
+[1m[92m   Compiling[0m rstest_macros v0.29.1
+[1m[92m   Compiling[0m aho-corasick v1.1.5
+[1m[92m   Compiling[0m syn v3.0.10
+[1m[92m   Compiling[0m wait-timeout v0.2.1
+[1m[92m   Compiling[0m rand v0.10.5
+[1m[92m   Compiling[0m regex-automata v0.4.19
+[1m[92m   Compiling[0m tempfile v3.27.0
+[1m[92m   Compiling[0m rusty-fork v0.3.1
+[1m[92m   Compiling[0m proptest v1.12.0
+[1m[92m   Compiling[0m regex v1.13.2
+[1m[92m   Compiling[0m test-case-core v3.4.1
+[1m[92m   Compiling[0m tokio-macros v2.7.2
+[1m[92m   Compiling[0m test-case-macros v3.4.1
+[1m[92m   Compiling[0m test-case v3.4.1
+[1m[92m   Compiling[0m tokio v1.55.0
+[1m[92m   Compiling[0m rstest v0.29.1
+[1m[33mwarning[0m[1m: unnecessary braces around block return value[0m
+ [1m[94m--> [0msrc/lib.rs:8:46
+  [1m[94m|[0m
+[1m[94m8[0m [1m[94m|[0m     fn cases(#[case] a: i32, #[case] b: i32) { assert_eq!(a, b) }
+  [1m[94m|[0m                                              [1m[33m^^[0m                [1m[33m^^[0m
+  [1m[94m|[0m
+  [1m[94m= [0m[1mnote[0m: `#[warn(unused_braces)]` (part of `#[warn(unused)]`) on by default
+[1m[96mhelp[0m: remove these braces
+  [1m[94m|[0m
+[1m[94m8[0m [91m- [0m    fn cases(#[case] a: i32, #[case] b: i32) [91m{ [0massert_eq!(a, b)[91m }[0m
+[1m[94m8[0m [92m+ [0m    fn cases(#[case] a: i32, #[case] b: i32) assert_eq!(a, b)
+  [1m[94m|[0m
+
+[1m[33mwarning[0m: `kinds` (lib test) generated 1 warning (run `cargo fix --lib -p kinds --tests` to apply 1 suggestion)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 4.17s
+[1m[92m     Running[0m unittests src/lib.rs (/work/target-kinds/debug/build/kinds/cfa16a44484ef90e/out/kinds-cfa16a44484ef90e)
+
+running 11 tests
+test cart::tests::loud ... [32mok(B[m
+test cart::tests::total ... [32mok(B[m
+test tests::cases::case_2_same ... [32mok(B[m
+test tests::cases::case_1 ... [31mFAILED(B[m
+test tests::boom ... [31mFAILED(B[m
+test tests::helper ... [31mFAILED(B[m
+test tests::table::test_case_1_one_is_one ... [32mok(B[m
+test tests::multi ... [31mFAILED(B[m
+test tests::table::test_case_2_1_2_expects ... [31mFAILED(B[m
+test tests::waits ... [32mok(B[m
+test tests::any ... [32mok(B[m
+
+failures:
+
+---- tests::cases::case_1 stdout ----
+
+thread 'tests::cases::case_1' (4242) panicked at src/lib.rs:8:48:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::boom stdout ----
+
+thread 'tests::boom' (4242) panicked at src/lib.rs:15:59:
+index out of bounds: the len is 0 but the index is 1
+
+---- tests::helper stdout ----
+
+thread 'tests::helper' (4242) panicked at src/lib.rs:17:27:
+assertion `left == right` failed
+  left: 3
+ right: 4
+
+---- tests::multi stdout ----
+
+thread 'tests::multi' (4242) panicked at src/lib.rs:16:26:
+assertion `left == right` failed
+  left: "a\nb"
+ right: "a\nc"
+
+---- tests::table::test_case_2_1_2_expects stdout ----
+
+thread 'tests::table::test_case_2_1_2_expects' (4242) panicked at src/lib.rs:11:32:
+assertion `left == right` failed
+  left: 1
+ right: 2
+
+
+failures:
+    tests::boom
+    tests::cases::case_1
+    tests::helper
+    tests::multi
+    tests::table::test_case_2_1_2_expects
+
+test result: [31mFAILED(B[m. 6 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: test failed, to rerun pass `--lib`
+[1m[92m     Running[0m tests/dies.rs (/work/target-kinds/debug/build/kinds/df9c7c6d2cd165cd/out/dies-df9c7c6d2cd165cd)
+
+running 2 tests
+[1m[91merror[0m: test failed, to rerun pass `--test dies`
+
+Caused by:
+  process didn't exit successfully: `/work/target-kinds/debug/build/kinds/df9c7c6d2cd165cd/out/dies-df9c7c6d2cd165cd` (signal: 6, SIGABRT: process abort signal)
+[1m[92m   Doc-tests[0m kinds
+
+running 0 tests
+
+test result: [32mok(B[m. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: 2 targets failed:
+    `--lib`
+    `--test dies`

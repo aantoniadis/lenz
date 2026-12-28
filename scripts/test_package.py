@@ -32,7 +32,7 @@ class PackageTests(unittest.TestCase):
         (self.root / 'shared-tmp').mkdir()
         self.dist = self.root / 'shared-tmp/lenz-dist'
         (self.root / 'packaging/package.sh').write_text(script.replace('/tmp/lenz-dist', str(self.dist)))
-        for name in ['README.md', 'LICENSE-MIT', 'LICENSE-THEMES', 'LICENSE-FONTS', 'crates/engine/LICENSE', 'crates/engine/NOTICE',
+        for name in ['README.md', 'LICENSE-MIT', 'LICENSE-THEMES', 'LICENSE-FONTS', 'LICENSE-BUN', 'crates/engine/LICENSE', 'crates/engine/NOTICE',
                      'packaging/lenz.desktop', 'packaging/lenz-diff.desktop', 'packaging/lenz-sql.desktop', *ICONS, *(icon.replace('.png', '.icns') for icon in ICONS)]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -88,6 +88,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             self.assertFalse([n for n in archive.getnames() if n.endswith('/lenz-tui')], 'no old terminal name')
             self.assertEqual(archive.extractfile(name + '/LICENSE-THEMES').read(), b'LICENSE-THEMES')
             self.assertEqual(archive.extractfile(name + '/LICENSE-FONTS').read(), b'LICENSE-FONTS')
+            self.assertEqual(archive.extractfile(name + '/LICENSE-BUN').read(), b'LICENSE-BUN')
             for desktop in ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop']:
                 self.assertEqual(archive.extractfile(f'{name}/{desktop}').read(), f'packaging/{desktop}'.encode())
             for icon in ICONS:
@@ -160,6 +161,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             self.assertEqual(sorted(sum((executables for *_, executables in BUNDLES.values()), [])), sorted(built), 'each once')
             self.assertEqual(archive.extractfile(name + '/LICENSE-THEMES').read(), b'LICENSE-THEMES')
             self.assertEqual(archive.extractfile(name + '/LICENSE-FONTS').read(), b'LICENSE-FONTS')
+            self.assertEqual(archive.extractfile(name + '/LICENSE-BUN').read(), b'LICENSE-BUN')
         signed = (self.root / 'codesign.txt').read_text().splitlines()
         self.assertEqual([line.rsplit('/', 1)[1] for line in signed], ['Lenz.app', 'Lenz Diff.app', 'Lenz SQL.app'])
         self.assertTrue(all(line.startswith('--force --sign -') for line in signed), signed)
@@ -257,7 +259,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
         archive.mkdir()
         for name in [installed for installed, _ in SHIPPED] + ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop', 'lenz-code.png', 'lenz-diff.png', 'lenz-sql.png',
                                                              'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE',
-                                                             'LICENSE-THEMES', 'LICENSE-FONTS']:
+                                                             'LICENSE-THEMES', 'LICENSE-FONTS', 'LICENSE-BUN']:
             (archive / name).write_text(name)
         recipe = Path(__file__).resolve().parents[1] / 'packaging/aur/PKGBUILD'
         installed = self.root / 'installed'
@@ -276,6 +278,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             self.assertEqual((installed / 'usr/share/pixmaps' / icon).read_text(), icon, 'the icon the entry names')
         self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-THEMES').read_text(), 'LICENSE-THEMES')
         self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-FONTS').read_text(), 'LICENSE-FONTS')
+        self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-BUN').read_text(), 'LICENSE-BUN')
 
     def test_rejects_version_path_before_build_or_removal(self):
         marker = self.root / 'target/keep'

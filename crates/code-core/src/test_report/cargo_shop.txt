@@ -1,0 +1,63 @@
+[1m[92m   Compiling[0m shop-core v0.1.0 (/work/shop/core)
+[1m[92m   Compiling[0m shop-app v0.1.0 (/work/shop/app)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+[1m[92m     Running[0m unittests src/bin/report.rs (../target-tests/debug/build/shop-app/626e5fcd84c8145a/out/report-626e5fcd84c8145a)
+
+running 0 tests
+
+test result: [32mok(B[m. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/main.rs (../target-tests/debug/build/shop-app/2ed7995cd6634be1/out/shop_app-2ed7995cd6634be1)
+
+running 0 tests
+
+test result: [32mok(B[m. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (../target-tests/debug/build/shop-core/00d65e0f6182469e/out/shop_core-00d65e0f6182469e)
+
+running 6 tests
+test tests::slow ... [33mignored, slow(B[m
+test tests::deep::wrong ... [32mok(B[m
+test tests::deep::result ... [31mFAILED(B[m
+test tests::empty_is_free ... [32mok(B[m
+test tests::panics - should panic ... [32mok(B[m
+test tests::wrong ... [31mFAILED(B[m
+
+failures:
+
+---- tests::deep::result stdout ----
+Error: "not today"
+
+---- tests::wrong stdout ----
+some words
+
+thread 'tests::wrong' (4242) panicked at core/src/lib.rs:32:9:
+assertion `left == right` failed: lists of numbers
+  left: [1, 2]
+ right: [1, 3]
+
+
+failures:
+    tests::deep::result
+    tests::wrong
+
+test result: [31mFAILED(B[m. 3 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: test failed, to rerun pass `-p shop-core --lib`
+[1m[92m     Running[0m tests/api.rs (../target-tests/debug/build/shop-core/4c8e06087f425ebf/out/api-4c8e06087f425ebf)
+
+running 1 test
+test api ... [32mok(B[m
+
+test result: [32mok(B[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m shop_core
+
+running 1 test
+test core/src/lib.rs - (line 1) ... [32mok(B[m
+
+test result: [32mok(B[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.19s; merged doctests compilation took 0.18s
+[1m[91merror[0m: 1 target failed:
+    `-p shop-core --lib`

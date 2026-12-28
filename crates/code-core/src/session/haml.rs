@@ -69,7 +69,7 @@ pub(super) fn format(doc: &Document, organize: bool, project: Option<&Path>, set
     let dirs = || cwd.ancestors().take_while(|d| d.starts_with(&within));
     if !dirs().any(|d| d.join(".haml-lint.yml").is_file()) { return ToolResult::Unavailable(UNCONFIGURED.into()); }
     // The Ruby `providers.ruby-lsp` selects, as for erb_lint and test runs: its environment, and its `PATH` to look on.
-    let mut env = semantics::provider::ruby_provider_env(settings);
+    let mut env = semantics::provider::ruby_provider_env(settings, cwd);
     let inherited = std::env::var_os("PATH");
     let path = semantics::provider::path_in(&env).map(std::ffi::OsStr::to_owned).or(inherited);
     let Some(ruby) = semantics::provider::find_executable(Path::new("ruby"), path.as_deref()) else {

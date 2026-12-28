@@ -1,9 +1,11 @@
-//! Ruby test results: the reporter Lenz loads into an RSpec or Minitest run, and the reader for what it writes.
+//! Test results: the reporters Lenz loads into a run of RSpec, Minitest, pytest or unittest, and the reader for what they write.
 //!
 //! A run gets `RUBYOPT="<existing> -r<installed reporter>"` and `LENZ_TEST_REPORT=<private file>`. The reporter
 //! appends one JSON object per line to that file: a start event, one event per example (where it is defined, its
 //! status and, when two values differed, both of them ready to diff) and a finish event. It is inert without
 //! `LENZ_TEST_REPORT`, requires no gem, and never changes the run's output or exit status; see the reporter itself.
+//! pytest loads its own through `PYTHONPATH` and `PYTEST_PLUGINS`, unittest and Django through a `sitecustomize`; Vitest, Jest, Node's own runner and Bats are given theirs by an option.
+//! These also say when a test begins.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -11,28 +13,138 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-const REPORTER: &str = include_str!("test_report/lenz_test_reporter.rb");
+use crate::test_results::Extent;
+
+mod blood;
+#[cfg(all(test, unix))]
+mod bats;
+mod bun;
+pub(crate) mod cpp;
+pub(crate) mod cargo;
+pub(crate) mod go;
+pub(crate) mod java;
+mod rattle;
+#[cfg(test)]
+mod javascript;
+#[cfg(test)]
+mod pytest;
+#[cfg(test)]
+mod unittest;
+
+pub use blood::BloodTap;
+pub use bun::BunTap;
+pub use cpp::{CppCase, CppTap};
+pub use java::{JavaResults, JavaTap};
+pub use rattle::RattleTap;
+
+/// A test run whose results Lenz reads itself, on the terminal's thread, and turns into the lines of the run's report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tap {
+    Go(GoTap),
+    Java(JavaTap),
+    Bun(BunTap),
+    Blood(BloodTap),
+    Rattle(RattleTap),
+    Cargo(Box<CargoTap>),
+    Cpp(CppTap),
+}
+
+/// What reads them.
+pub(crate) enum Tapped {
+    Go(Box<go::GoText>),
+    Java(Box<java::JavaText>),
+    /// Written once, when it is over.
+    Bun(BunTap),
+    /// The same.
+    Blood(BloodTap),
+    Rattle(Box<rattle::RattleText>),
+    Cargo(Box<cargo::CargoText>),
+    Cpp(Box<cpp::CppText>),
+}
+
+impl Tapped {
+    pub(crate) fn new(tap: &Tap) -> std::io::Result<Self> {
+        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()), Tap::Blood(tap) => Self::Blood(tap.clone()), Tap::Rattle(tap) => Self::Rattle(Box::new(rattle::RattleText::new(tap)?)), Tap::Cpp(tap) => Self::Cpp(Box::new(cpp::CppText::new(tap)?)), Tap::Cargo(tap) => Self::Cargo(Box::new(cargo::CargoText::new(tap)?)) })
+    }
+
+    /// The next of what the program printed. An error is the report's: nothing more can be written there.
+    pub(crate) fn read(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Bun(_) | Self::Blood(_) => Ok(()), Self::Rattle(text) => text.read(bytes), Self::Cargo(text) => text.read(bytes), Self::Cpp(text) => text.read(bytes) }
+    }
+
+    /// When to [`Self::look`] next, from now, if at all.
+    pub(crate) fn due(&self) -> Option<std::time::Duration> {
+        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Rattle(_) | Self::Cargo(_) | Self::Cpp(_) => None, Self::Java(text) => text.due() }
+    }
+
+    pub(crate) fn look(&mut self) -> std::io::Result<bool> {
+        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Rattle(_) | Self::Cargo(_) | Self::Cpp(_) => Ok(false), Self::Java(text) => text.look() }
+    }
+
+    /// The program ended.
+    pub(crate) fn end(&mut self) -> std::io::Result<()> {
+        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Bun(tap) => tap.end(), Self::Blood(tap) => tap.end(), Self::Rattle(text) => text.end(), Self::Cargo(text) => text.end(), Self::Cpp(text) => text.end() }
+    }
+}
+
+/// A run whose own text says its results ([`go::GoText`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoTap {
+    pub file: PathBuf,
+    /// The folder the run starts in.
+    pub cwd: PathBuf,
+    /// Its module's folder and name.
+    pub home: PathBuf,
+    pub module: String,
+    /// The folder of the only package it tests; else each package's results wait for the line that names it.
+    pub package: Option<PathBuf>,
+}
+
+/// A run of `cargo test` ([`cargo::CargoText`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CargoTap {
+    pub file: PathBuf,
+    /// The packages it may test.
+    pub workspace: crate::run_config::rust::manifest::Workspace,
+    /// The only package and program it tests, by their places in `workspace`.
+    pub only: Option<(usize, usize)>,
+    /// The test programs keep what the tests print until they end.
+    pub captured: bool,
+}
+
+/// Ruby's reporter: the name it is loaded by, and its text.
+pub(crate) const RUBY: (&str, &str) = ("lenz_test_reporter.rb", include_str!("test_report/lenz_test_reporter.rb"));
+/// pytest's and unittest's, each after what both of them use, and what loads the latter.
+pub(crate) const PYTEST: (&str, &str) = ("lenz_pytest.py", concat!(include_str!("test_report/lenz_python.py"), include_str!("test_report/lenz_pytest.py")));
+pub(crate) const UNITTEST: (&str, &str) = ("lenz_unittest.py", concat!(include_str!("test_report/lenz_python.py"), include_str!("test_report/lenz_unittest.py")));
+pub(crate) const SITE: (&str, &str) = ("sitecustomize.py", include_str!("test_report/sitecustomize.py"));
+/// Bats' formatter, a program of its own.
+pub(crate) const BATS: (&str, &str) = ("lenz_bats.sh", include_str!("test_report/lenz_bats.sh"));
+/// Those of Vitest, Jest and Node's own runner, each after what all of them use.
+pub(crate) const VITEST: (&str, &str) = ("lenz_vitest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_vitest.cjs")));
+pub(crate) const JEST: (&str, &str) = ("lenz_jest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_jest.cjs")));
+pub(crate) const NODE: (&str, &str) = ("lenz_node.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_node.cjs")));
 /// A longer line (the reporter bounds each value to 8 MiB) is skipped and counted.
 const LINE_LIMIT: usize = 20 << 20;
 /// Bytes accepted from one run's report; later output is ignored and flagged.
 const RUN_LIMIT: u64 = 64 << 20;
 const CHUNK: usize = 64 << 10;
 
-/// Writes the reporter into `cache_dir` once (atomically) and returns its path, which names its content so a
-/// running test never sees the file change under it. Ruby splits RUBYOPT at whitespace with no quoting, so a
-/// path containing whitespace is refused (`InvalidInput`) rather than handed to a run it would break.
-pub(crate) fn install(cache_dir: &Path) -> std::io::Result<PathBuf> {
+/// Writes a reporter into `cache_dir` once (atomically) and returns its path, whose folder names its content so a running
+/// test never sees the file change under it. `apart` says which bytes its language splits the path at, with no quoting: a
+/// path that holds one is refused (`InvalidInput`) rather than handed to a run it would break.
+pub(crate) fn install(cache_dir: &Path, (name, text): (&str, &str), apart: fn(&u8) -> bool) -> std::io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(REPORTER.as_bytes());
+    let digest = Sha256::digest(text.as_bytes());
     let short = crate::index_cache::hex(digest.get(..6).unwrap_or_default());
-    let path = cache_dir.join(format!("lenz-test-reporter-{short}.rb"));
-    if path.as_os_str().as_encoded_bytes().iter().any(u8::is_ascii_whitespace) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "RUBYOPT cannot name a path with whitespace"));
+    let path = cache_dir.join(format!("lenz-reporter-{short}")).join(name);
+    if path.as_os_str().as_encoded_bytes().iter().any(apart) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a path that a test run cannot be given", cache_dir.display())));
     }
-    if std::fs::read(&path).is_ok_and(|bytes| bytes == REPORTER.as_bytes()) {
+    if std::fs::read(&path).is_ok_and(|bytes| bytes == text.as_bytes()) {
         return Ok(path);
     }
-    crate::index_cache::atomic_write(&path, &[REPORTER.as_bytes()])?;
+    crate::index_cache::atomic_write(&path, &[text.as_bytes()])?;
     Ok(path)
 }
 
@@ -40,6 +152,10 @@ pub(crate) fn install(cache_dir: &Path) -> std::io::Result<PathBuf> {
 #[serde(tag = "event", rename_all = "lowercase")]
 pub(crate) enum Event {
     Start { framework: String },
+    /// A test begins; one that never ends did not finish.
+    Begin { file: PathBuf, line: u32, name: String },
+    /// What began is over and has no result of its own: a group of tests.
+    End { file: PathBuf, name: String },
     Example(Example),
     Finish { examples: u64, failures: u64 },
 }
@@ -71,6 +187,19 @@ pub(crate) struct Example {
     /// The project file read during the example whose JSON equals the expected value.
     #[serde(default)]
     pub(crate) fixture: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) extent: Extent,
+    /// For what kept a package from running: a file of its, where the error may be another's.
+    #[serde(default)]
+    pub(crate) package: Option<PathBuf>,
+}
+
+impl Example {
+    /// The result of a test that began and never ended.
+    pub(crate) fn unfinished(file: PathBuf, line: u32, name: String) -> Self {
+        Self { file, line, name, status: Status::Error, duration: 0.0, message: Some(go::UNFINISHED.into()), kind: None, expected: None, actual: None, truncated: false, backtrace: Vec::new(),
+            fixture: None, extent: Extent::Test, package: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -208,7 +337,8 @@ impl Reader {
         if line.iter().all(u8::is_ascii_whitespace) {
             return;
         }
-        match serde_json::from_slice(line) {
+        // A test may say what is not text.
+        match serde_json::from_str(&String::from_utf8_lossy(line)) {
             Ok(event) => events.push(event),
             Err(_) => self.malformed += 1,
         }
@@ -299,17 +429,19 @@ mod tests {
     fn test_report_install_writes_once_under_a_content_name() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
+        let install = |cache: &Path| install(cache, RUBY, u8::is_ascii_whitespace);
         let path = install(&cache).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), REPORTER);
-        let name = path.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with("lenz-test-reporter-") && name.ends_with(".rb") && name.len() == "lenz-test-reporter-.rb".len() + 12, "{name}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), RUBY.1);
+        let folder = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
+        assert!(folder.starts_with("lenz-reporter-") && folder.len() == "lenz-reporter-".len() + 12 && path.ends_with(RUBY.0), "{path:?}");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(install(&cache).unwrap(), path);
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified, "an intact copy is not rewritten");
         std::fs::write(&path, "damaged").unwrap();
         assert_eq!(install(&cache).unwrap(), path);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), REPORTER, "a damaged copy is replaced");
-        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "no temporary file is left");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), RUBY.1, "a damaged copy is replaced");
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
+        assert_ne!(super::install(&cache, PYTEST, |_| false).unwrap().parent(), path.parent());
         let spaced = install(&dir.path().join("my cache")).unwrap_err();
         assert_eq!(spaced.kind(), std::io::ErrorKind::InvalidInput);
         assert!(!dir.path().join("my cache").exists());
@@ -340,7 +472,7 @@ mod tests {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, text).unwrap();
             }
-            let reporter = install(&dir.path().canonicalize().unwrap().join("cache")).unwrap();
+            let reporter = install(&dir.path().canonicalize().unwrap().join("cache"), RUBY, u8::is_ascii_whitespace).unwrap();
             Self { _dir: dir, root, reporter }
         }
 
@@ -734,7 +866,7 @@ end
         assert_eq!(String::from_utf8_lossy(&empty.stdout), "nil", "an empty LENZ_TEST_REPORT counts as unset");
 
         // Loaded twice: the same path repeated, and a second copy at another path.
-        let copy = install(&project.root.parent().unwrap().join("other-cache")).unwrap();
+        let copy = install(&project.root.parent().unwrap().join("other-cache"), RUBY, u8::is_ascii_whitespace).unwrap();
         let twice = format!("{} {} -r{}", project.load(), project.load(), copy.display());
         let (reported, events) = project.reported(&argv, &twice);
         assert_same_output(&plain, &reported);

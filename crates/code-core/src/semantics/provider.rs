@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use lenz_content::highlight::Language;
 use serde_json::{Value, json};
 
+use crate::run_config::environment::{self, Home, Look, Takes, of_server};
+
 pub struct Provider {
     /// Stable identity, also the settings key.
     pub id: &'static str,
@@ -184,7 +186,7 @@ const DEFAULT: Provider = Provider {
     ignores: &[],
 };
 
-pub static PROVIDERS: [Provider; 12] = [
+pub static PROVIDERS: [Provider; 13] = [
 Provider {
     id: "rust-analyzer",
     name: "rust-analyzer",
@@ -440,6 +442,24 @@ Provider {
     config_section: "gopls",
     limits: "Module-aware through the Go toolchain on PATH (`go env`); it may download missing modules through GOPROXY when it loads the workspace, so it starts only in a folder you trust; files outside the module or excluded by build tags are not analyzed",
     runs: "gopls would run the go command on this project, which follows its go.mod and go.work (a toolchain they name) and builds cgo code",
+    ..DEFAULT
+},
+Provider {
+    id: "blood",
+    name: "Blood",
+    languages: &[Language::Blood],
+    language_id: |_, _| "blood",
+    executable: "blood",
+    args: &["lsp"],
+    version: Version::Flag(&["--version"]),
+    tested: Some("0.0.25"),
+    setup: "Install Blood (https://github.com/anomalyco/blood; its language server is `blood lsp`) so that `blood` is on PATH, or set its `executable` in providers.json; the reader never installs it",
+    root: |file, browse, bound| blood_root(file, bound.or(browse)).or_else(|| web_root(file, browse)),
+    no_root: "no folder holds this file; set a workspace root",
+    initialization: || json!({}),
+    config_section: "blood",
+    limits: "Problems, hover, definitions and symbols of the project's packages: Blood's server has no usages, suggestions, rename or formatting yet",
+    runs: "Blood's language server would start the version of Blood that this project's package.blood or workspace.blood names",
     ..DEFAULT
 },
 Provider {
@@ -812,7 +832,7 @@ pub fn primary(q: usize) -> usize {
 /// or the project has its own TypeScript 7 `tsc` that is not trusted (its status then says how to trust it).
 fn typescript_go_serves(tls: &Provider, root: &Path, settings: &Settings, browse: Option<&Path>, trusted: Option<&Path>) -> bool {
     let Some(go) = PROVIDERS.iter().find(|q| q.id == "typescript-go") else { return false };
-    let launch = settings.launch_in(go, trusted);
+    let launch = settings.launch_in(go, root, trusted);
     // Never above the browsing root holding the workspace (without one, the workspace root).
     let within = browse.filter(|b| root.starts_with(b)).unwrap_or(root);
     if go_executable(root, &launch).is_err() && (launch.executable != Path::new("tsc") || project_tsc(root, within).is_none()) {
@@ -1006,6 +1026,12 @@ fn go_root(file: &Path, browse: Option<&Path>) -> Option<PathBuf> {
     dirs.iter().find(|d| d.join("go.work").is_file()).or_else(|| dirs.iter().find(|d| d.join("go.mod").is_file())).map(|d| d.to_path_buf())
 }
 
+/// The workspace that holds `file`, else its package.
+fn blood_root(file: &Path, browse: Option<&Path>) -> Option<PathBuf> {
+    let dirs: Vec<&Path> = folders(file, browse).collect();
+    ["workspace.blood", "package.blood"].iter().find_map(|manifest| dirs.iter().find(|d| d.join(manifest).is_file())).map(|d| d.to_path_buf())
+}
+
 /// rust-analyzer's discovery as Cargo defines it: the nearest `rust-project.json` above any manifest; else the
 /// nearest `Cargo.toml`'s package and the workspace that owns it (its `package.workspace`, else the first
 /// enclosing `[workspace]` whose `members` include it and `exclude` does not); a package no workspace claims is
@@ -1048,7 +1074,7 @@ fn glob(pattern: &str, path: &Path) -> bool {
     pats.len() == parts.len() && pats.iter().zip(&parts).all(|(p, s)| segment(p, s))
 }
 
-fn segment(pattern: &str, s: &str) -> bool {
+pub(crate) fn segment(pattern: &str, s: &str) -> bool {
     match pattern.split_once('*') {
         None => pattern == s,
         Some((head, tail)) => s.strip_prefix(head).is_some_and(|rest| (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| segment(tail, &rest[i..]))),
@@ -1083,11 +1109,20 @@ pub fn runs_command(id: &str, command: &str) -> bool {
     COMMANDS.iter().any(|(p, commands)| *p == id && commands.contains(&command))
 }
 
-/// The environment `providers.ruby-lsp` sets: the Ruby that every Ruby program Lenz starts for a project runs on
-/// (Ruby LSP, erb_lint, haml-lint and test runs), so that one setting selects it for all of them. Laid over Lenz's
-/// own environment; empty when the provider sets none.
-pub fn ruby_provider_env(settings: &Settings) -> Vec<(String, String)> {
-    PROVIDERS.iter().find(|p| p.id == "ruby-lsp").map(|p| settings.launch(p).env).unwrap_or_default()
+/// The environment of the Ruby programs that Lenz starts for a file in `dir` (erb_lint, haml-lint): Ruby LSP's, so that one
+/// setting selects the Ruby of all of them, with the Ruby chosen for that folder. Laid over Lenz's own environment; empty
+/// when neither sets anything.
+pub fn ruby_provider_env(settings: &Settings, dir: &Path) -> Vec<(String, String)> {
+    PROVIDERS.iter().find(|p| p.id == "ruby-lsp").map(|p| settings.launch_in(p, dir, None).env).unwrap_or_default()
+}
+
+/// The environment the settings of language server `id` give; empty when they set none.
+pub fn provider_env(settings: &Settings, id: &str) -> Vec<(String, String)> {
+    match PROVIDERS.iter().find(|p| p.id == id) {
+        Some(p) => settings.launch(p).env,
+        // A language whose server Lenz does not run has an entry for its tools alone (`cpp`).
+        None => settings.providers.get(id).map(|s| s.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default(),
+    }
 }
 
 /// The `PATH` in `env`, as [`find_executable`] takes it.
@@ -1115,12 +1150,22 @@ pub struct Launch {
     /// (typescript-go's `node_modules/.bin/tsc`, a configured Python environment's interpreter) may run, found no
     /// higher than it. `None`: only PATH and these settings.
     pub trusted: Option<PathBuf>,
+    /// Why the version that the user chose for this workspace cannot run it, with what helps.
+    pub lacks: Option<String>,
 }
 
 impl Launch {
     /// The `PATH` the server is looked up on and runs with.
     pub fn path(&self) -> Option<&std::ffi::OsStr> {
         self.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| std::ffi::OsStr::new(v.as_str()))
+    }
+
+    /// Gives the server the version `home` of `environment`, as far as it `takes` it.
+    fn run_on(&mut self, environment: &environment::Environment, takes: &Takes, home: &Home, look: &Look) {
+        environment.lay(home, look, &mut self.env);
+        if let Takes::Program(program) = takes {
+            match program(home, look, self) { Ok(program) => self.executable = program, Err(why) => self.lacks = Some(why) }
+        }
     }
 }
 
@@ -1138,7 +1183,34 @@ pub struct Settings {
     /// This Folder): never asked about again.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub declined: std::collections::BTreeSet<PathBuf>,
+    /// What the user chose to run projects with, as saved: by folder (its links resolved), then by language (`ruby`, `go`,
+    /// …), `environment` with an installed version's folder or its program, or [`AUTOMATIC`], `runner` with the id of the
+    /// framework that runs its tests, or the same word, and `starts_with` with what the command of such a one begins with, by
+    /// its id. What another version of Lenz keeps here stays as it is.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub tools: Value,
 }
+
+/// The environment chosen for a language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    /// What Lenz finds by itself, although a folder above has a choice.
+    Automatic,
+    At(PathBuf),
+}
+
+/// What a folder has chosen itself for a language; what is around it has no part in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tools {
+    pub environment: Option<Chosen>,
+    /// The id of a test framework, or [`AUTOMATIC`].
+    pub runner: Option<String>,
+    /// What the command of a test framework begins with, by its id.
+    pub starts_with: std::collections::BTreeMap<String, String>,
+}
+
+/// [`Chosen::Automatic`] in the settings.
+pub(crate) const AUTOMATIC: &str = "automatic";
 
 /// What the user decided about a folder's project tools: the nearest of it and the folders holding it that the user
 /// trusted or kept restricted decides; neither, it was never asked.
@@ -1159,6 +1231,13 @@ pub struct ProviderSettings {
     /// Node.js used only for Pyright; leaves the original executable and environment intact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<PathBuf>,
+    /// Java: Microsoft's java-debug, a jar that Eclipse JDT LS runs. JavaScript and TypeScript: js-debug's `dapDebugServer.js`.
+    /// Rust, C and C++: LLDB's `lldb-dap`, or GDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debugger: Option<PathBuf>,
+    /// `gdb`: Rust's, or C's and C++'s, programs are debugged by GDB in place of LLDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debugger_name: Option<String>,
     /// Arguments instead of the provider's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
@@ -1213,7 +1292,7 @@ impl Settings {
             executable: s.and_then(|s| s.executable.clone()).unwrap_or_else(|| provider.executable.into()),
             args: s.and_then(|s| s.args.clone()).unwrap_or_else(|| provider.args.iter().map(|a| a.to_string()).collect()),
             env: s.map(|s| s.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default(),
-            trusted: None,
+            trusted: None, lacks: None,
         };
         if super::installer::node_package(provider.id).is_some()
             && let Some(bin) = s.and_then(|s| s.node.as_deref()).and_then(Path::parent)
@@ -1231,10 +1310,93 @@ impl Settings {
         launch
     }
 
-    /// How `provider` is launched for a workspace: [`Self::launch`], trusting the project's own tools found no higher
-    /// than `trusted` (the workspace's [`trusted_bound`]; `None`: the user does not trust it).
-    pub fn launch_in(&self, provider: &Provider, trusted: Option<&Path>) -> Launch {
-        Launch { trusted: trusted.map(Path::to_owned), ..self.launch(provider) }
+    /// How `provider` is launched for the workspace `root`: [`Self::launch`] with the version that the user chose for it,
+    /// trusting the project's own tools found no higher than `trusted` (the workspace's [`trusted_bound`]; `None`: the user
+    /// does not trust it).
+    pub fn launch_in(&self, provider: &Provider, root: &Path, trusted: Option<&Path>) -> Launch {
+        let home = lenz_content::dirs::home().map(PathBuf::from).unwrap_or_default();
+        self.launched(provider, trusted, &Look::here(root, root, &home))
+    }
+
+    fn launched(&self, provider: &Provider, trusted: Option<&Path>, look: &Look) -> Launch {
+        let mut launch = Launch { trusted: trusted.map(Path::to_owned), ..self.launch(provider) };
+        let Some((environment, takes)) = of_server(provider.id) else { return launch };
+        match (self.chosen(environment, look.dir), takes) {
+            (Err(why), _) => launch.lacks = Some(why),
+            (Ok(None), _) | (_, Takes::Setting(_)) => {}
+            (Ok(Some(home)), takes) => launch.run_on(environment, takes, &home, look),
+        }
+        launch
+    }
+
+    /// Why the server of `provider` cannot run on the version `home`, if so.
+    pub(crate) fn lacks(&self, provider: &Provider, home: &Home, look: &Look) -> Option<String> {
+        let (environment, takes) = of_server(provider.id)?;
+        let mut launch = self.launch(provider);
+        launch.run_on(environment, takes, home, look);
+        launch.lacks
+    }
+
+    /// The version of `environment` that the user chose for the folder `dir`, for a program that Lenz starts by itself. One of
+    /// the project's own (its `.venv`) is a program of the project: it counts only in a folder that the user trusts. `Err`: it
+    /// is gone.
+    pub(crate) fn chosen(&self, environment: &environment::Environment, dir: &Path) -> Result<Option<Home>, String> {
+        self.chosen_from(environment, dir, &lenz_content::dirs::home().map(PathBuf::from).unwrap_or_default())
+    }
+
+    fn chosen_from(&self, environment: &environment::Environment, dir: &Path, user: &Path) -> Result<Option<Home>, String> {
+        let Some((folder, Chosen::At(path))) = self.environment(environment.key, dir) else { return Ok(None) };
+        let home = environment.at(&path).map_err(|why| environment.gone(&path, dir, why))?;
+        Ok((!self.withholds(environment, folder, &path, &home, dir, user)).then_some(home))
+    }
+
+    /// Whether the version `home`, chosen as `path` for `folder`, is kept from the programs that Lenz starts by itself in
+    /// `dir`: it is in the project, or an environment beside it in a folder around it, and the user does not trust `dir`.
+    /// What stands in the home folder `user` itself is the user's own.
+    pub(crate) fn withholds(&self, environment: &environment::Environment, folder: &Path, path: &Path, home: &Home, dir: &Path, user: &Path) -> bool {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        let (dir, place, user) = (real(dir), real(&home.folder), real(user));
+        let around = environment.of_project.is_some() && place.parent().is_some_and(|d| d.parent().is_some() && dir.starts_with(d) && !user.starts_with(d));
+        (around || path.starts_with(folder) || place.starts_with(folder)) && self.trust(&dir) != Trust::Trusted
+    }
+
+    /// The environment chosen for `language` in the nearest folder at or above `dir` that has a choice, and that folder.
+    pub fn environment(&self, language: &str, dir: &Path) -> Option<(&Path, Chosen)> {
+        let (folder, chosen) = self.nearest(language, dir, |tools| tools.get("environment"))?;
+        Some((folder, if chosen == AUTOMATIC { Chosen::Automatic } else { Chosen::At(folder.join(chosen)) }))
+    }
+
+    /// The same for the framework that runs its tests: its id, or [`AUTOMATIC`].
+    pub fn runner(&self, language: &str, dir: &Path) -> Option<(&Path, &str)> {
+        self.nearest(language, dir, |tools| tools.get("runner"))
+    }
+
+    /// The same for what the command of the framework `runner` begins with.
+    pub fn starts_with(&self, language: &str, runner: &str, dir: &Path) -> Option<(&Path, &str)> {
+        self.nearest(language, dir, |tools| tools.get("starts_with")?.get(runner))
+    }
+
+    /// The text that `of` finds among the choices for `language` in the nearest folder at or above `dir` that has it, and that
+    /// folder.
+    fn nearest<'a>(&'a self, language: &str, dir: &Path, of: impl Fn(&'a Value) -> Option<&'a Value>) -> Option<(&'a Path, &'a str)> {
+        let folders = self.tools.as_object()?;
+        let real = std::fs::canonicalize(dir);
+        let dir = real.as_deref().unwrap_or(dir);
+        let around = folders.iter().map(|(folder, languages)| (Path::new(folder), languages)).filter(|(folder, _)| folder.is_absolute() && dir.starts_with(folder));
+        around.filter_map(|(folder, languages)| Some((folder, of(languages.get(language)?)?.as_str().filter(|e| !e.is_empty())?)))
+            .max_by_key(|(folder, _)| folder.components().count())
+    }
+
+    /// What `folder` has chosen itself for `language`.
+    pub fn own_tools(&self, language: &str, folder: &Path) -> Tools {
+        let real = std::fs::canonicalize(folder);
+        let folder = real.as_deref().unwrap_or(folder);
+        let ids = folder.to_str().and_then(|key| self.tools.get(key)?.get(language)?.get("starts_with")?.as_object());
+        Tools {
+            environment: self.environment(language, folder).filter(|(of, _)| *of == folder).map(|(_, chosen)| chosen),
+            runner: self.runner(language, folder).filter(|(of, _)| *of == folder).map(|(_, id)| id.to_owned()),
+            starts_with: ids.into_iter().flatten().filter_map(|(id, text)| Some((id.clone(), text.as_str().filter(|t| !t.is_empty())?.to_owned()))).collect(),
+        }
     }
 
     /// What the user decided about folder `real` (a canonical path): see [`Trust`].
@@ -1266,9 +1428,18 @@ impl Settings {
         self.declined.insert(folder);
     }
 
-    /// `provider`'s `initializationOptions`: its defaults with the user's settings merged over them, object by
-    /// object (a user's `settings.java.format` keeps the default `settings.java.autobuild`).
+    /// `provider`'s `initializationOptions`: [`Self::given`], with the version that the user chose for `root`.
     pub fn initialization(&self, provider: &Provider, root: Option<&Path>) -> serde_json::Value {
+        let mut options = self.given(provider, root);
+        if let (Some(root), Some((environment, Takes::Setting(name)))) = (root, of_server(provider.id)) && let Ok(Some(home)) = self.chosen(environment, root) {
+            options[*name] = json!(home.program);
+        }
+        options
+    }
+
+    /// `provider`'s defaults with the user's settings merged over them, object by object (a user's `settings.java.format`
+    /// keeps the default `settings.java.autobuild`), whatever version is chosen for `root`.
+    pub(crate) fn given(&self, provider: &Provider, root: Option<&Path>) -> serde_json::Value {
         fn merge(into: &mut serde_json::Value, from: serde_json::Value) {
             match (into, from) {
                 (serde_json::Value::Object(o), serde_json::Value::Object(f)) => {
@@ -1457,6 +1628,68 @@ pub(super) fn update_settings(
     label: &str,
     update: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<(), String>,
 ) -> Result<(), String> {
+    change_settings(file, label, |settings| update(object_in(object_in(settings, "providers", "providers")?, provider_id, &format!("{provider_id} settings"))?))
+}
+
+/// Write what each of `edits` changes of the choices for a language in a folder: from the first to the second.
+pub fn save_tools(file: &Path, edits: &[(PathBuf, &str, Tools, Tools)]) -> Result<(), String> {
+    change_settings(file, "tool", |settings| {
+        for (folder, language, was, now) in edits {
+            let real = std::fs::canonicalize(folder);
+            let folder = real.as_deref().unwrap_or(folder).to_str().ok_or("The project's folder must be valid UTF-8")?;
+            let folders = object_in(settings, "tools", "tools")?;
+            let languages = object_in(folders, folder, &format!("The tools of {folder}"))?;
+            let tools = object_in(languages, language, &format!("The {language} tools of {folder}"))?;
+            if now.environment != was.environment {
+                let chosen = match &now.environment {
+                    Some(Chosen::At(path)) => Some(path.to_str().ok_or("The chosen path must be valid UTF-8")?),
+                    Some(Chosen::Automatic) => Some(AUTOMATIC),
+                    None => None,
+                };
+                set(tools, "environment", chosen);
+            }
+            if now.runner != was.runner { set(tools, "runner", now.runner.as_deref()) }
+            if now.starts_with != was.starts_with {
+                let all = object_in(tools, "starts_with", "starts_with")?;
+                let ids = was.starts_with.keys().chain(now.starts_with.keys());
+                for id in ids.filter(|id| was.starts_with.get(*id) != now.starts_with.get(*id)) { set(all, id, now.starts_with.get(id).map(String::as_str)) }
+                if all.is_empty() { tools.remove("starts_with"); }
+            }
+            // Nothing is left behind where nothing is chosen.
+            if tools.is_empty() { languages.remove(*language); }
+            if languages.is_empty() { folders.remove(folder); }
+            if folders.is_empty() { settings.remove("tools"); }
+        }
+        Ok(())
+    })
+}
+
+/// Write which debugger is the one of `entry`, in place of `was`. The path of another one does not stay.
+pub fn save_debugger(file: &Path, entry: &str, name: Option<&str>, another: bool) -> Result<(), String> {
+    change_settings(file, "debugger", |settings| {
+        let providers = object_in(settings, "providers", "providers")?;
+        let own = object_in(providers, entry, &format!("{entry} settings"))?;
+        set(own, "debugger_name", name);
+        if another { own.remove("debugger"); }
+        if own.is_empty() { providers.remove(entry); }
+        if providers.is_empty() { settings.remove("providers"); }
+        Ok(())
+    })
+}
+
+/// Set `key` of `object` to `text`, or take it away.
+fn set(object: &mut serde_json::Map<String, Value>, key: &str, text: Option<&str>) {
+    match text { Some(text) => { object.insert(key.into(), json!(text)); } None => { object.remove(key); } }
+}
+
+/// The object `key` of `parent`, made when it is missing; `what` it is, for the error.
+fn object_in<'a>(parent: &'a mut serde_json::Map<String, Value>, key: &str, what: &str) -> Result<&'a mut serde_json::Map<String, Value>, String> {
+    parent.entry(key).or_insert_with(|| json!({})).as_object_mut().ok_or_else(|| format!("{what} must be a JSON object"))
+}
+
+/// Change the settings in `file`, all else in it left as it is; what `update` refuses, or another program changed
+/// meanwhile, is not written.
+fn change_settings(file: &Path, label: &str, update: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<(), String>) -> Result<(), String> {
     let original = match std::fs::symlink_metadata(file) {
         Ok(_) => Some(
             lenz_content::theme::read_bounded(file)
@@ -1474,17 +1707,7 @@ pub(super) fn update_settings(
     let object = value
         .as_object_mut()
         .ok_or("Provider settings must be a JSON object")?;
-    let providers = object
-        .entry("providers")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("providers must be a JSON object")?;
-    let provider = providers
-        .entry(provider_id)
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| format!("{provider_id} settings must be a JSON object"))?;
-    update(provider)?;
+    update(object)?;
     let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
     if bytes.len() > 65536 {
         return Err("Provider settings exceed 64 KiB".into());
@@ -1776,7 +1999,7 @@ mod tests {
         let serving = |root: &str, s: &Settings| PROVIDERS[serving(tls, &w.join(root), s, Some(w), None)].id;
         let s = settings(serde_json::json!({}));
         // `w` opened and trusted: its projects' own tsc may run.
-        let go_in = |root: &str, s: &Settings| go_executable(&w.join(root), &s.launch_in(&PROVIDERS[go], Some(w)));
+        let go_in = |root: &str, s: &Settings| go_executable(&w.join(root), &s.launch_in(&PROVIDERS[go], &w.join(root), Some(w)));
         assert_eq!(serving("ts5", &s), "typescript-language-server", "the project's TypeScript has tsserver");
         assert_eq!(serving("ts7/src", &s), "typescript-go", "a TypeScript 7 project (from a folder inside it)");
         assert_eq!(serving("plain", &s), "typescript-go", "no project TypeScript, and the installed one is TypeScript 7");
@@ -1787,7 +2010,7 @@ mod tests {
         assert_eq!(serving("plain", &gone), "typescript-go", "a named tsserver that is not there is ignored, as it does");
         assert_eq!(go_in("ts7", &s), Ok(w.join("ts7/node_modules/.bin/tsc")), "a trusted project's own tsc first");
         assert_eq!(go_executable(&w.join("ts7"), &s.launch(&PROVIDERS[go])), Ok(w.join("g/bin/tsc")), "an untrusted project's tsc never runs");
-        let elsewhere = s.launch_in(&PROVIDERS[go], None);
+        let elsewhere = s.launch_in(&PROVIDERS[go], w, None);
         assert_eq!(go_executable(&w.join("ts7"), &elsewhere), Ok(w.join("g/bin/tsc")), "a workspace in no trusted folder is not trusted");
         assert_eq!(go_executable(&w.join("plain"), &s.launch(&PROVIDERS[go])), Ok(w.join("g/bin/tsc")));
         assert_eq!(go_in("plain", &s), Ok(w.join("g/bin/tsc")));
@@ -1809,7 +2032,7 @@ mod tests {
         assert!(notice.contains("is not run, because this folder is not trusted"), "{notice}");
         assert_eq!(go_tools(&w.join("ts7"), &Value::Null, None, Some(w)), Ok(String::new()));
         // A tsc above the trusted folder (or above the workspace with none) is never searched for.
-        assert!(go_executable(&w.join("ts7/sub"), &s.launch_in(&PROVIDERS[go], Some(&w.join("ts7/sub")))).is_err());
+        assert!(go_executable(&w.join("ts7/sub"), &s.launch_in(&PROVIDERS[go], &w.join("ts7/sub"), Some(&w.join("ts7/sub")))).is_err());
         // The TypeScript decision does not look above the opened folder either.
         assert_eq!(PROVIDERS[super::serving(tls, &w.join("ts7/src"), &s, Some(&w.join("ts7/src")), None)].id, "typescript-language-server", "a TypeScript 7 above the opened folder is not the project's");
         package("g/lib/node_modules/typescript", "7.0.2");
@@ -1820,6 +2043,135 @@ mod tests {
         assert_eq!(serving("plain", &missing), "typescript-go");
         // Other languages have one provider.
         assert_eq!(super::serving(0, w, &Settings::default(), None, None), 0, "rust-analyzer");
+    }
+
+    #[test]
+    fn a_choice_counts_in_the_nearest_folder_at_or_above() {
+        let s: Settings = serde_json::from_value(json!({ "tools": {
+            "/p": { "javascript": { "environment": "/n/24" } },
+            "/p/web": { "javascript": { "environment": "automatic" } },
+            "/p/web/api": { "python": { "environment": ".venv" }, "javascript": { "runner": "vitest" } },
+        } })).unwrap();
+        let at = |language: &str, dir: &str| s.environment(language, Path::new(dir)).map(|(folder, chosen)| (folder.to_str().unwrap().to_owned(), chosen));
+        assert_eq!(at("javascript", "/p"), Some(("/p".into(), Chosen::At("/n/24".into()))));
+        assert_eq!(at("javascript", "/p/x"), Some(("/p".into(), Chosen::At("/n/24".into()))));
+        assert_eq!(at("javascript", "/p/web/api"), Some(("/p/web".into(), Chosen::Automatic)), "another choice of that folder is none of an environment");
+        assert_eq!(at("python", "/p/web/api/x"), Some(("/p/web/api".into(), Chosen::At("/p/web/api/.venv".into()))), "written by hand, from its folder");
+        assert_eq!(at("ruby", "/p/web"), None);
+        assert_eq!(at("javascript", "/pq"), None);
+    }
+
+    /// The choice of an environment alone.
+    fn on(path: &str) -> Tools { Tools { environment: Some(Chosen::At(path.into())), ..Tools::default() } }
+
+    #[test]
+    fn a_runner_and_its_beginning_count_in_the_nearest_folder_that_has_each() {
+        let s: Settings = serde_json::from_value(json!({ "tools": {
+            "/p": { "javascript": { "runner": "vitest", "starts_with": { "vitest": "pnpm vitest", "jest": "" } } },
+            "/p/web": { "javascript": { "runner": "automatic", "environment": "/n/24" } },
+            "/p/web/a": { "javascript": { "starts_with": { "jest": "npx jest" } } },
+        } })).unwrap();
+        let p = Path::new;
+        assert_eq!(s.runner("javascript", p("/p/x")), Some((p("/p"), "vitest")));
+        assert_eq!(s.runner("javascript", p("/p/web/a")), Some((p("/p/web"), "automatic")));
+        assert_eq!(s.runner("python", p("/p")), None);
+        assert_eq!(s.starts_with("javascript", "vitest", p("/p/web/a")), Some((p("/p"), "pnpm vitest")));
+        assert_eq!(s.starts_with("javascript", "jest", p("/p/web/a/x")), Some((p("/p/web/a"), "npx jest")));
+        assert_eq!(s.starts_with("javascript", "jest", p("/p")), None, "an empty one is none");
+        // What a folder has itself.
+        let own = |dir: &str| s.own_tools("javascript", p(dir));
+        assert_eq!(own("/p"), Tools { environment: None, runner: Some("vitest".into()), starts_with: [("vitest".into(), "pnpm vitest".into())].into() });
+        assert_eq!(own("/p/web"), Tools { runner: Some("automatic".into()), ..on("/n/24") });
+        assert_eq!(own("/p/web/b"), Tools::default());
+    }
+
+    #[test]
+    fn saving_one_choice_leaves_the_others_and_what_is_unknown() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("providers.json");
+        let now = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap()["tools"].clone();
+        std::fs::write(&file, json!({ "tools": { "/p": { "rust": { "runner": "nextest", "starts_with": { "nextest": "cargo nextest run", "cargo-test": "cross test" }, "later": 1 } } } }).to_string()).unwrap();
+        let was = Settings::read(&file).own_tools("rust", Path::new("/p"));
+        save_tools(&file, &[("/p".into(), "rust", was.clone(), Tools { environment: Some(Chosen::Automatic), ..was.clone() })]).unwrap();
+        assert_eq!(now(), json!({ "/p": { "rust": { "environment": "automatic", "runner": "nextest", "starts_with": { "nextest": "cargo nextest run", "cargo-test": "cross test" }, "later": 1 } } }));
+        // Only what differs is written: a runner of this Lenz, one beginning changed and one taken away.
+        let was = Settings::read(&file).own_tools("rust", Path::new("/p"));
+        save_tools(&file, &[("/p".into(), "rust", was, Tools { runner: Some("cargo-test".into()), starts_with: [("cargo-test".into(), "cargo +nightly test".into())].into(), ..Tools::default() })]).unwrap();
+        assert_eq!(now(), json!({ "/p": { "rust": { "runner": "cargo-test", "starts_with": { "cargo-test": "cargo +nightly test" }, "later": 1 } } }));
+        let was = Settings::read(&file).own_tools("rust", Path::new("/p"));
+        save_tools(&file, &[("/p".into(), "rust", was, Tools::default())]).unwrap();
+        assert_eq!(now(), json!({ "/p": { "rust": { "later": 1 } } }));
+    }
+
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
+    #[test]
+    fn a_choice_holds_behind_a_link_and_for_an_inner_folder_opened_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(d.path()).unwrap().join("shop");
+        std::fs::create_dir_all(real.join("web")).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file = d.path().join("providers.json");
+        save_tools(&file, &[(link.clone(), "go", Tools::default(), on("/g/1.26.0"))]).unwrap();
+        let s = Settings::read(&file);
+        assert_eq!(s.tools.as_object().unwrap().keys().collect::<Vec<_>>(), [real.to_str().unwrap()]);
+        for dir in [real.clone(), link.clone(), link.join("web"), real.join("web")] {
+            assert_eq!(s.environment("go", &dir), Some((real.as_path(), Chosen::At("/g/1.26.0".into()))), "{}", dir.display());
+        }
+    }
+
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
+    #[test]
+    fn saving_a_choice_keeps_everything_else_in_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("providers.json");
+        let mut all = json!({ "future": 1, "trusted": ["/w"], "providers": { "gopls": { "args": ["serve"], "later": true } },
+            "tools": { "/p": { "go": { "environment": "/g/1", "runner": "gotestsum" }, "ruby": { "environment": "/r/3" } }, "/q": { "go": { "environment": "/g/2" } } } });
+        std::fs::write(&file, all.to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let now = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        save_tools(&file, &[("/p".into(), "go", on("/g/1"), Tools { environment: Some(Chosen::Automatic), ..Tools::default() }), ("/n".into(), "python", Tools::default(), on("/v"))]).unwrap();
+        all["tools"]["/p"]["go"]["environment"] = json!("automatic");
+        all["tools"]["/n"] = json!({ "python": { "environment": "/v" } });
+        assert_eq!(now(), all);
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+        save_tools(&file, &[("/p".into(), "go", on("/g/1"), Tools::default()), ("/p".into(), "ruby", on("/r/3"), Tools::default()), ("/n".into(), "python", on("/v"), Tools::default())]).unwrap();
+        assert_eq!(now()["tools"], json!({ "/p": { "go": { "runner": "gotestsum" } }, "/q": { "go": { "environment": "/g/2" } } }));
+    }
+
+    #[test]
+    fn taking_the_last_choice_away_leaves_no_empty_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("lenz-code/providers.json");
+        save_tools(&file, &[("/p".into(), "go", Tools::default(), on("/g/1"))]).unwrap();
+        save_tools(&file, &[("/p".into(), "go", on("/g/1"), Tools::default()), ("/p".into(), "rust", on("/r"), Tools::default())]).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn choices_that_cannot_be_saved_change_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("providers.json");
+        for text in ["{", "[]", r#"{"tools":[]}"#, r#"{"tools":{"/p":[]}}"#, r#"{"tools":{"/p":{"go":1}}}"#] {
+            std::fs::write(&file, text).unwrap();
+            assert!(save_tools(&file, &[("/p".into(), "go", Tools::default(), on("/g/1"))]).is_err(), "{text}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn an_answer_about_trust_keeps_the_choices() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("providers.json");
+        let tools = json!({ "/p": { "go": { "environment": "/g/1", "starts_with": { "go-test": "gotestsum --" } } } });
+        std::fs::write(&file, json!({ "tools": tools }).to_string()).unwrap();
+        let mut s = Settings::read(&file);
+        s.set_trust("/p".into(), true);
+        assert!(s.save(&file));
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap()["tools"], tools);
+        assert!(Settings::default().save(&file));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("tools"), "nothing is written where nothing was chosen");
     }
 
     #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
@@ -1905,7 +2257,7 @@ mod tests {
         std::fs::rename(w.join("shared/pom.xml"), w.join("keep/pom.xml")).unwrap();
         std::os::unix::fs::symlink(w.join("keep/pom.xml"), w.join("shared/pom.xml")).unwrap();
         assert_eq!(java_root(&w.join("shared/proj/src/M.java"), None, Some(w)).as_deref(), Some(&*w.join("shared")), "the user's own link");
-        let l = Launch { executable: "jdtls".into(), args: vec![], env: vec![], trusted: None };
+        let l = Launch { executable: "jdtls".into(), args: vec![], env: vec![], trusted: None, lacks: None };
         let other = Launch { env: vec![("JAVA_HOME".into(), "/jdk".into())], ..l.clone() };
         assert_eq!(data_folder(Path::new("/x/app"), &l), data_folder(Path::new("/x/app"), &l), "stable");
         assert_ne!(data_folder(Path::new("/x/app"), &l), data_folder(Path::new("/y/app"), &l), "same name, another project");
@@ -2125,7 +2477,7 @@ mod tests {
         let ra = &PROVIDERS[0];
         assert_eq!(s.root_override(ra, Some(Path::new("/b")), Path::new("/b/x.rs")).as_deref(), Some(Path::new("/b/ws")));
         assert_eq!(s.root_override(ra, Some(Path::new("/b")), Path::new("/c/x.rs")), None);
-        assert_eq!(s.launch(ra), Launch { executable: "rust-analyzer".into(), args: vec![], env: vec![], trusted: None });
+        assert_eq!(s.launch(ra), Launch { executable: "rust-analyzer".into(), args: vec![], env: vec![], trusted: None, lacks: None });
         assert!(!s.disabled(ra, Some(Path::new("/b"))));
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(Settings::read(&file), Settings::default());
@@ -2301,5 +2653,173 @@ mod tests {
         assert_eq!(trusted_bound(&m.join("other/link/src"), &m, &s).as_deref(), Some(&*m.join("other/link")));
         let declined = Settings { trusted: [m.clone()].into(), declined: [svc.clone()].into(), ..Default::default() };
         assert_eq!(trusted_bound(&svc.join("src"), &m, &declined), None, "declined inside the trusted folder");
+    }
+
+    use crate::run_config::environment::tests::Scratch;
+
+    /// The settings `own` with these choices: a folder, a language and a version's place in the scratch folder.
+    fn choosing(s: &Scratch, own: Value, choices: &[(&str, &str, &str)]) -> Settings {
+        let mut settings: Settings = serde_json::from_value(own).unwrap();
+        for (folder, language, path) in choices {
+            settings.tools[s.path(folder).to_str().unwrap()][*language]["environment"] = json!(s.path(path));
+        }
+        settings
+    }
+
+    fn by_id(id: &str) -> &'static Provider { PROVIDERS.iter().find(|p| p.id == id).unwrap() }
+
+    /// How the server `id` is launched for the workspace `root`.
+    fn launched(s: &Scratch, settings: &Settings, id: &str, root: &str) -> Launch {
+        s.look(root, |look| settings.launched(by_id(id), None, look))
+    }
+
+    fn var(launch: &Launch, name: &str) -> Option<String> { launch.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()) }
+
+    #[test]
+    fn a_server_starts_with_the_choice_of_its_own_top_folder() {
+        let s = Scratch::new();
+        s.programs(&["home/sdk/go1.26.0/bin/go", "home/sdk/go1.26.0/src/runtime/a.go", "home/sdk/go1.25.1/bin/go", "home/sdk/go1.25.1/src/runtime/a.go", "shop/api/go.mod"]);
+        let settings = choosing(&s, json!({ "providers": { "gopls": { "args": ["-v"], "env": { "PATH": "/own/bin", "GOFLAGS": "-mod=mod" } } } }), &[("shop", "go", "home/sdk/go1.26.0"), ("shop/api", "go", "home/sdk/go1.25.1")]);
+        let launch = launched(&s, &settings, "gopls", "shop");
+        assert_eq!((launch.executable.as_path(), launch.args.as_slice(), &launch.lacks), (Path::new("gopls"), ["-v".to_owned()].as_slice(), &None), "gopls itself is found as before");
+        assert_eq!(var(&launch, "GOROOT"), Some(s.path("home/sdk/go1.26.0").display().to_string()));
+        assert_eq!(var(&launch, "PATH"), Some(format!("{}:/own/bin", s.path("home/sdk/go1.26.0/bin").display())));
+        assert_eq!(var(&launch, "GOFLAGS").as_deref(), Some("-mod=mod"));
+        assert_ne!(launch, settings.launch(by_id("gopls")), "another server than the one without a choice");
+        assert_eq!(var(&launched(&s, &settings, "gopls", "shop/api"), "GOROOT"), Some(s.path("home/sdk/go1.25.1").display().to_string()));
+        assert_eq!(launched(&s, &settings, "gopls", "home"), settings.launch(by_id("gopls")), "no choice there");
+    }
+
+    #[test]
+    fn servers_of_java_and_javascript_ignore_the_choice() {
+        let s = Scratch::new();
+        s.programs(&["v/go/bin/go", "v/go/src/runtime/a.go", "v/jdk/bin/java", "v/jdk/bin/javac", "v/node/bin/node", "v/ruby/bin/ruby", "v/ruby/bin/ruby-lsp", "v/py/bin/python3", "v/rust/bin/cargo", "v/rust/bin/rust-analyzer"]);
+        let settings = choosing(&s, json!({}), &[("shop", "go", "v/go"), ("shop", "java", "v/jdk"), ("shop", "javascript", "v/node"), ("shop", "ruby", "v/ruby"), ("shop", "python", "v/py"), ("shop", "rust", "v/rust")]);
+        let (mut same, mut other) = (Vec::new(), Vec::new());
+        for p in PROVIDERS.iter() {
+            let changed = launched(&s, &settings, p.id, "shop") != settings.launch(p) || settings.initialization(p, Some(&s.path("shop"))) != Settings::default().initialization(p, Some(&s.path("shop")));
+            if changed { other.push(p.id) } else { same.push(p.id) }
+        }
+        other.sort_unstable();
+        assert_eq!(other, ["gopls", "pyright", "ruby-lsp", "rust-analyzer"]);
+        assert!(["jdtls", "typescript-language-server", "typescript-go"].iter().all(|id| same.contains(id)), "{same:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_ruby_brings_its_own_ruby_lsp() {
+        let mut s = Scratch::new();
+        s.programs(&["home/.local/share/mise/installs/ruby/3.4.13/bin/ruby", "home/.local/share/mise/installs/ruby/3.4.13/bin/ruby-lsp", "home/.local/share/mise/installs/ruby/3.4.13/lib/ruby/gems/3.4.0/a",
+            "home/.rubies/ruby-3.3.1/bin/ruby", "home/.rubies/ruby-3.3.1/lib/ruby/gems/3.3.0/a", "home/.gem/ruby/3.3.1/bin/ruby-lsp",
+            "sys/usr/bin/ruby", "sys/usr/lib/ruby/gems/3.2.0/a", "home/.gem/ruby/3.2.0/bin/ruby-lsp"]);
+        // As Lenz installed it with another Ruby.
+        let own = json!({ "providers": { "ruby-lsp": { "executable": "/lenz/servers/ruby-lsp/bin/ruby-lsp", "env": { "PATH": "/other/bin", "GEM_HOME": "/lenz/gems", "GEM_PATH": "/lenz/gems", "RUBYOPT": "-w" } } } });
+        let settings = choosing(&s, own, &[("shop", "ruby", "home/.local/share/mise/installs/ruby/3.4.13"), ("shop/old", "ruby", "home/.rubies/ruby-3.3.1"), ("shop/sys", "ruby", "sys/usr/bin/ruby")]);
+        s.programs(&["shop/old/Gemfile", "shop/sys/Gemfile"]);
+        let launch = launched(&s, &settings, "ruby-lsp", "shop");
+        assert_eq!((launch.executable.clone(), &launch.lacks), (s.path("home/.local/share/mise/installs/ruby/3.4.13/bin/ruby-lsp"), &None));
+        assert_eq!((var(&launch, "GEM_HOME"), var(&launch, "GEM_PATH"), var(&launch, "RUBYOPT").as_deref()), (None, None, Some("-w")), "the other Ruby's gems are not seen");
+        assert!(var(&launch, "PATH").unwrap().starts_with(s.path("home/.local/share/mise/installs/ruby/3.4.13/bin").to_str().unwrap()));
+        assert_eq!(launched(&s, &settings, "ruby-lsp", "shop/old").executable, s.path("home/.gem/ruby/3.3.1/bin/ruby-lsp"), "chruby keeps gems at home");
+        assert_eq!(launched(&s, &settings, "ruby-lsp", "shop/sys").executable, s.path("home/.gem/ruby/3.2.0/bin/ruby-lsp"), "installed for the user alone");
+        s.set("GEM_HOME", "lenz/gems");
+        assert_eq!(launched(&s, &settings, "ruby-lsp", "shop").executable, s.path("home/.local/share/mise/installs/ruby/3.4.13/bin/ruby-lsp"), "whatever Lenz was started with");
+        // What erb_lint and haml-lint run with is the same.
+        assert_eq!(ruby_provider_env(&settings, &s.path("shop")).iter().find(|(k, _)| k == "RUBYOPT").map(|(_, v)| v.as_str()), Some("-w"));
+        assert!(path_in(&ruby_provider_env(&settings, &s.path("shop"))).unwrap().to_str().unwrap().contains("ruby/3.4.13/bin"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_server_says_which_command_installs_it() {
+        let mut s = Scratch::new();
+        s.programs(&["home/.rubies/ruby-3.3.1/bin/ruby", "home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo", "home/.rustup/toolchains/1.90.0/bin/cargo", "home/.rustup/toolchains/1.90.0/bin/rust-analyzer",
+            "home/.cargo/bin/rustup", "elsewhere/bin/rust-analyzer", "mine/bin/cargo", "other/bin/ruby-lsp"]);
+        s.link("home/.cargo/bin/rust-analyzer", "rustup");
+        s.set("PATH", "home/.cargo/bin");
+        let choices = [("shop", "ruby", "home/.rubies/ruby-3.3.1"), ("shop", "rust", "home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu")];
+        let settings = choosing(&s, json!({ "providers": { "ruby-lsp": { "env": { "PATH": s.path("other/bin") } } } }), &choices);
+        assert_eq!(launched(&s, &settings, "ruby-lsp", "shop").lacks, Some(format!("Ruby 3.3.1 has no ruby-lsp: run {} install ruby-lsp", s.path("home/.rubies/ruby-3.3.1/bin/gem").display())), "never another Ruby's");
+        assert_eq!(launched(&s, &settings, "rust-analyzer", "shop").lacks.as_deref(), Some("This toolchain has no rust-analyzer: run rustup component add rust-analyzer --toolchain stable-x86_64-unknown-linux-gnu"));
+        // One of the PATH that is not rustup's stand-in will do, and so does the user's own.
+        let settings = choosing(&s, json!({ "providers": { "rust-analyzer": { "env": { "PATH": s.path("elsewhere/bin") } } } }), &choices);
+        let launch = launched(&s, &settings, "rust-analyzer", "shop");
+        assert_eq!((launch.lacks, launch.executable), (None, s.path("elsewhere/bin/rust-analyzer")));
+        let settings = choosing(&s, json!({ "providers": { "rust-analyzer": { "executable": "/own/ra" } } }), &choices);
+        let launch = launched(&s, &settings, "rust-analyzer", "shop");
+        assert_eq!((launch.lacks, launch.executable), (None, "/own/ra".into()));
+        let settings = choosing(&s, json!({}), &[("shop", "rust", "home/.rustup/toolchains/1.90.0")]);
+        assert_eq!(launched(&s, &settings, "rust-analyzer", "shop").executable, s.path("home/.rustup/toolchains/1.90.0/bin/rust-analyzer"));
+        let settings = choosing(&s, json!({}), &[("shop", "rust", "mine")]);
+        assert_eq!(launched(&s, &settings, "rust-analyzer", "shop").lacks.as_deref(), Some("This toolchain has no rust-analyzer, and there is none on the PATH"));
+        // A version that is gone starts no server on another one.
+        let settings = choosing(&s, json!({}), &[("shop", "go", "home/sdk/go1.26.0"), ("shop", "python", "shop/.venv")]);
+        assert!(launched(&s, &settings, "gopls", "shop").lacks.unwrap().ends_with("is gone. Choose another with Run › Choose Tools for This Project…"));
+        assert!(launched(&s, &settings, "pyright", "shop").lacks.is_some());
+    }
+
+    #[test]
+    fn pyright_gets_the_chosen_python_unless_its_own_file_names_one() {
+        let s = Scratch::new();
+        s.programs(&["home/envs/data/bin/python3", "shop/env/bin/python", "shop/env/lib/python3.12/site-packages/a.py"]);
+        let settings = choosing(&s, json!({ "providers": { "pyright": { "settings": { "pythonPath": "/usr/bin/python3" } } } }), &[("shop", "python", "home/envs/data")]);
+        let (pyright, root) = (by_id("pyright"), s.path("shop"));
+        let program = s.path("home/envs/data/bin/python3");
+        assert_eq!(settings.initialization(pyright, Some(&root))["pythonPath"], json!(program));
+        assert_eq!(settings.configuration(pyright, Some(&root), Some("python"))["pythonPath"], json!(program), "and when Pyright asks");
+        assert_eq!(settings.initialization(pyright, None)["pythonPath"], "/usr/bin/python3");
+        // Its own program and Node stay where they were: a conda environment may hold a Node of its own.
+        assert_eq!(launched(&s, &settings, "pyright", "shop"), settings.launch(pyright));
+        s.write("shop/pyrightconfig.json", r#"{ "venvPath": ".", "venv": "env" }"#);
+        let configured = super::super::python::configured(&root, &settings.initialization(pyright, Some(&root)), &root).unwrap().unwrap();
+        assert_eq!(configured.interpreter, Some(s.path("shop/env/bin/python")));
+    }
+
+    #[test]
+    fn a_choice_inside_an_untrusted_folder_is_not_given_to_a_server() {
+        let s = Scratch::new();
+        s.programs(&["shop/.venv/bin/python3", "shop/.venv/pyvenv.cfg", "shop/api/a.py", "shop/sdk/bin/go", "shop/sdk/src/runtime/a.go", "home/envs/data/bin/python3"]);
+        let mut settings = choosing(&s, json!({}), &[("shop", "python", "shop/.venv"), ("shop/api", "python", "shop/.venv/bin/python3"), ("shop", "go", "shop/sdk"), ("shop/web", "python", "home/envs/data")]);
+        std::fs::create_dir(s.path("shop/web")).unwrap();
+        let python = |settings: &Settings, root: &str| settings.initialization(by_id("pyright"), Some(&s.path(root))).get("pythonPath").cloned();
+        assert_eq!((python(&settings, "shop"), python(&settings, "shop/api")), (None, None), "the project's own program");
+        assert_eq!(python(&settings, "shop/web"), Some(json!(s.path("home/envs/data/bin/python3"))), "the user's own");
+        assert_eq!(launched(&s, &settings, "gopls", "shop"), settings.launch(by_id("gopls")));
+        let said = |settings: &Settings, id: &str, root: &str| environment::of_server_said(settings, id, &s.path(root));
+        assert_eq!(said(&settings, "pyright", "shop").unwrap(), "Python: .venv, chosen for shop. It is in the project or beside it, so the server gets it only in a folder you trust");
+        assert_eq!((said(&settings, "pyright", "shop/web").as_deref(), said(&settings, "jdtls", "shop")), (Some("Python: data (conda), chosen for web"), None));
+        settings.set_trust(s.path("shop"), true);
+        assert_eq!(said(&settings, "pyright", "shop").unwrap(), "Python: .venv, chosen for shop");
+        let program = Some(json!(s.path("shop/.venv/bin/python3")));
+        assert_eq!((python(&settings, "shop"), python(&settings, "shop/api")), (program.clone(), program));
+        assert!(var(&launched(&s, &settings, "gopls", "shop"), "GOROOT").is_some());
+    }
+
+    #[test]
+    fn an_environment_beside_projects_in_the_home_folder_is_the_users_own() {
+        let s = Scratch::new();
+        s.programs(&["home/miniconda3/bin/python3", "home/dev/shop/.venv/bin/python3", "home/dev/shop/api/a.py"]);
+        let gives = |project: &str, python: &str| {
+            let settings = choosing(&s, json!({}), &[(project, "python", python)]);
+            settings.chosen_from(&crate::run_config::python::ENVIRONMENT, &s.path(project), &s.path("home")).unwrap().is_some()
+        };
+        assert!(gives("home/dev/shop", "home/miniconda3"), "conda's own folder holds no project");
+        assert!(!gives("home/dev/shop/api", "home/dev/shop/.venv"), "the project around it is not trusted either");
+    }
+
+    #[test]
+    fn an_entry_of_tools_that_lenz_does_not_know_takes_nothing_else_away() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("providers.json");
+        for tools in [json!({ "/p": { "go": "/g/1" }, "/q": { "go": { "environment": "/g/2" } } }), json!({ "/p": { "go": { "environment": 26 } }, "/q": { "go": { "environment": "/g/2" } } }), json!({ "/p": [], "/q": { "go": { "environment": "/g/2" } } }), json!([])] {
+            std::fs::write(&file, json!({ "trusted": ["/p"], "providers": { "gopls": { "args": ["-v"] } }, "tools": tools }).to_string()).unwrap();
+            let mut s = Settings::read(&file);
+            assert_eq!((s.trust(Path::new("/p")), s.launch(by_id("gopls")).args), (Trust::Trusted, vec!["-v".to_owned()]), "{tools}");
+            assert_eq!(s.environment("go", Path::new("/p")), None, "{tools}");
+            assert_eq!(s.environment("go", Path::new("/q/a")).is_some(), tools.is_object(), "{tools}");
+            s.set_trust("/r".into(), true);
+            assert!(s.save(&file));
+            assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap()["tools"], tools);
+        }
     }
 }

@@ -1,0 +1,35 @@
+{"framework": "unittest", "event": "start"}
+{"file": "tests/test_bad.py", "name": "tests/test_bad.py: cannot be imported", "line": 3, "extent": "package", "message": "ModuleNotFoundError: No module named 'nothing_here'", "backtrace": [{"file": "tests/broken.py", "line": 2, "label": "<module>"}, {"file": "tests/test_bad.py", "line": 3, "label": "<module>"}], "status": "error", "event": "example"}
+{"file": "tests/test_kinds.py", "name": "AsyncTest::test_later", "line": 8, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "AsyncTest::test_later", "line": 8, "status": "failed", "message": "AssertionError: 'a' != 'b'\n- a\n+ b", "backtrace": [{"file": "tests/test_kinds.py", "line": 9, "label": "test_later"}], "kind": "text", "expected": "b", "actual": "a", "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "AwayTest", "line": 12, "status": "skipped", "message": "no server", "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_different", "line": 22, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_different", "line": 22, "status": "failed", "message": "AssertionError: 1 == 1", "backtrace": [{"file": "tests/test_kinds.py", "line": 23, "label": "test_different"}], "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_fixed", "line": 25, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_fixed", "line": 25, "duration": 0.001, "status": "failed", "message": "Unexpected success", "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_known", "line": 29, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_known", "line": 29, "duration": 0.001, "status": "pending", "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_other", "line": 33, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_other", "line": 33, "status": "failed", "message": "AssertionError", "backtrace": [{"file": "tests/test_kinds.py", "line": 34, "label": "test_other"}], "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_raises", "line": 36, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_raises", "line": 36, "status": "error", "message": "ValueError: no\ndatabase", "backtrace": [{"file": "tests/test_kinds.py", "line": 37, "label": "test_raises"}], "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_skipped", "line": 39, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_skipped", "line": 39, "status": "skipped", "message": "later", "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_some_skipped", "line": 43, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_some_skipped", "line": 43, "status": "skipped", "message": "[away]: no server", "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_subs", "line": 47, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_subs", "line": 47, "status": "failed", "message": "(i=1): AssertionError: 1 != 0\n(i=3): AssertionError: 1 != 0", "backtrace": [{"file": "tests/test_kinds.py", "line": 50, "label": "test_subs"}], "kind": "text", "expected": "0", "actual": "1", "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_total", "line": 52, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_total", "line": 52, "duration": 0.001, "status": "passed", "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_wrong", "line": 55, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CartTest::test_wrong", "line": 55, "status": "failed", "message": "AssertionError: {'a': 1, 'b': [1, 2]} != {'a': 1, 'b': [1, 3]}\n- {'a': 1, 'b': [1, 2]}\n?                   ^\n\n+ {'a': 1, 'b': [1, 3]}\n?                   ^", "backtrace": [{"file": "tests/test_kinds.py", "line": 56, "label": "test_wrong"}], "kind": "text", "expected": "{'a': 1, 'b': [1, 3]}", "actual": "{'a': 1, 'b': [1, 2]}", "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "CloseTest::test_both", "line": 66, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "CloseTest::test_both", "line": 66, "status": "error", "message": "AssertionError: 'é' != 'e'\n- é\n+ e\nRuntimeError: cannot close", "backtrace": [{"file": "tests/test_kinds.py", "line": 67, "label": "test_both"}], "kind": "text", "expected": "e", "actual": "é", "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "MineTest::test_shared", "line": 70, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "MineTest::test_shared", "line": 70, "status": "failed", "message": "AssertionError", "backtrace": [{"file": "tests/base.py", "line": 3, "label": "test_shared"}], "duration": 0.001, "event": "example"}
+{"file": "tests/test_kinds.py", "name": "OpenTest", "line": 74, "status": "error", "message": "RuntimeError: no database", "backtrace": [{"file": "tests/test_kinds.py", "line": 77, "label": "setUpClass"}], "event": "example"}
+{"file": "tests/test_kinds.py", "name": "PlannedTest::test_planned", "line": 85, "event": "begin"}
+{"file": "tests/test_kinds.py", "name": "PlannedTest::test_planned", "line": 85, "status": "skipped", "message": "not yet", "duration": 0.001, "event": "example"}
+{"file": "tests/test_module.py", "name": "tests/test_module.py: setUpModule", "line": 5, "extent": "package", "status": "error", "message": "RuntimeError: no server", "backtrace": [{"file": "tests/test_module.py", "line": 5, "label": "setUpModule"}], "event": "example"}
+{"file": "tests/test_syntax.py", "name": "tests/test_syntax.py: cannot be imported", "line": 2, "extent": "package", "message": "SyntaxError: invalid syntax", "backtrace": [], "status": "error", "event": "example"}
+{"examples": 19, "failures": 13, "event": "finish"}

@@ -143,6 +143,14 @@ pub fn run_in_terminal(terminal: &mut ratatui::DefaultTerminal, launch: &lenz_co
     })
 }
 
+/// The bell (which a terminal turns into a flashing tab or a bouncing dock icon), then OSC 9 and OSC 777 desktop
+/// notifications (iTerm2, kitty, WezTerm, foot, Ghostty and others; the rest ignore them). `text` has no controls.
+pub(crate) fn attention(out: &mut impl Write, text: &str) -> io::Result<()> {
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    write!(out, "\x07\x1b]9;{text}\x07\x1b]777;notify;Lenz Code;{text}\x07")?;
+    out.flush()
+}
+
 pub(crate) fn clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
     write!(
         out,
@@ -355,6 +363,11 @@ fn run(path: Option<PathBuf>) -> io::Result<()> {
             layout = set.layout();
             crate::projects::sync(&mut views, &set);
             terminal.draw(|frame| { crate::projects::draw(frame, &mut views, &set, &mut geometry); lenz_terminal_ui::frame::finish(frame); })?;
+            // A breakpoint stopped the program: a terminal cannot raise its window, so it rings and notifies.
+            for view in views.iter_mut() {
+                let now = view.session.state().debug_attention();
+                if now > view.attention_seen { view.attention_seen = now; attention(&mut io::stdout(), "Lenz: stopped at a breakpoint")?; }
+            }
             for (i, view) in views.iter_mut().enumerate() {
                 if shown(i, active, &geometry) { view.session.start_themes(); }
             }
@@ -386,6 +399,8 @@ fn run(path: Option<PathBuf>) -> io::Result<()> {
                 if let Event::Key(k) = event
                     && k.kind == KeyEventKind::Press
                     && k.code == KeyCode::F(8) && views[active].modal.is_none()
+                    // F8 and Shift+F8 only: Ctrl+F8 (Toggle Breakpoint) and Alt+F8 (Evaluate) are the keymap's.
+                    && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                 {
                     let to = code_core::projects::Projects::with(views.len(), active, layout).step(!k.modifiers.contains(KeyModifiers::SHIFT));
                     switch_project(&mut views, &mut active, to);
@@ -715,6 +730,12 @@ mod tests {
         crate::app::tests::draw(&mut views[0],1,1);super::dispatch_input(&mut views,&mut active,&mut c,key(KeyCode::End,KeyModifiers::NONE));super::dispatch_input(&mut views,&mut active,&mut c,key(KeyCode::Up,KeyModifiers::NONE));
         super::dispatch_input(&mut views,&mut active,&mut c,key(KeyCode::Esc,KeyModifiers::NONE));assert!(views[0].modal.is_none());
         super::dispatch_input(&mut views,&mut active,&mut c,key(KeyCode::Char('q'),KeyModifiers::CONTROL));assert!(views.is_empty());
+    }
+    #[test]
+    fn a_stop_rings_and_notifies_without_letting_text_carry_controls() {
+        let mut out = Vec::new();
+        super::attention(&mut out, "stopped\x07\x1b]0;x").unwrap();
+        assert_eq!(out, b"\x07\x1b]9;stopped]0;x\x07\x1b]777;notify;Lenz Code;stopped]0;x\x07");
     }
     #[test]
     fn clipboard_cannot_inject_source_controls_into_the_terminal() {

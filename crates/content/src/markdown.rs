@@ -317,6 +317,7 @@ pub fn code_syntax(doc: &MarkdownDocument, current: impl Fn() -> bool + Send + C
             "javascript" => "js",
             "typescript" => "ts",
             "bash" => "sh",
+            "rattle" => "rt",
             other => other,
         };
         let Some(language) = highlight::detect(Path::new(&format!("code.{extension}")), "") else { continue };

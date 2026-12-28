@@ -108,12 +108,12 @@ fn counted(a: &App) -> String { a.session.state().walk_head(a.session.state().fo
 fn caret_line(a: &App) -> usize { let s = a.session.state(); s.view(s.active().unwrap().id()).unwrap().snapshot().line_of(s.selection().unwrap().head) + 1 }
 fn head(a: &App) -> usize { a.session.state().selection().unwrap().head }
 
-/// The numbers are those of the version before the Walkthrough.
+/// The numbers are those of the version before the Walkthrough, after a Python file's breakpoint column.
 #[test]
 fn nothing_moves_without_a_walkthrough() {
     let mut shop = Shop::drawn(checkout(NOTE));
     let a = &mut shop.a;
-    for ((w, h), is) in [((140, 40), [39, 3, 100, 36]), ((80, 24), [27, 3, 52, 20]), ((30, 24), [7, 3, 22, 20]), ((12, 6), [7, 3, 5, 2])] {
+    for ((w, h), is) in [((140, 40), [40, 3, 99, 36]), ((80, 24), [28, 3, 51, 20]), ((30, 24), [8, 3, 21, 20]), ((12, 6), [7, 3, 5, 2])] {
         rows(a, w, h);
         let (g, text) = (&a.layout.panes[0], a.layout.panes[0].text);
         assert_eq!(([text.x, text.y, text.width, text.height], g.strip.width), (is, u16::from(w > 21)), "{w}x{h}");
@@ -127,22 +127,22 @@ fn walk_140_columns() {
     let a = &mut shop.a;
     next(a);
     // With the explorer there is no room for them.
-    assert!(pane(a, 140, 24).contains("long.py") && a.layout.panes[0].text.width == 95);
+    assert!(pane(a, 140, 24).contains("long.py") && a.layout.panes[0].text.width == 94);
     a.run(CommandId::ToggleExplorer);
     assert_eq!(pane(a, 140, 24), "
  How checkout works  Step 2 of 5                                                                  Previous   Next   Show as Canvas   Close
-     1     ▾def checkout(cart):
-     2  1  ▾    if not cart.items:                                                                       1 An empty cart leaves here
-     3  ┃╰▸         return None
-     4  2       total = price(cart.items)   3 in pricing.py                                              2 The cart is priced
-     5  4       paid = charge(cart.card, total)                                                          The card is charged with the
-     6  ┆       save(cart, paid)                                                                         whole total, after the price is
-     7  ┆       return paid                                                                              known and before the order is
-     8  ┆                                                                                                kept.
-     9  ┆  ▾def save(cart, paid):                                                                         Ask Claude About This
-    10  5  ▾    cart.paid = paid                                                                         4 The card is charged
-    11          ORDERS.append(cart)                                                                      5 The order is saved
-    12");
+      1     ▾def checkout(cart):
+      2  1  ▾    if not cart.items:                                                                      1 An empty cart leaves here
+      3  ┃╰▸         return None
+      4  2       total = price(cart.items)   3 in pricing.py                                             2 The cart is priced
+      5  4       paid = charge(cart.card, total)                                                         The card is charged with the
+      6  ┆       save(cart, paid)                                                                        whole total, after the price is
+      7  ┆       return paid                                                                             known and before the order is
+      8  ┆                                                                                               kept.
+      9  ┆  ▾def save(cart, paid):                                                                        Ask Claude About This
+     10  5  ▾    cart.paid = paid                                                                        4 The card is charged
+     11          ORDERS.append(cart)                                                                     5 The order is saved
+     12");
     shop.unchanged();
 }
 
@@ -154,18 +154,18 @@ fn walk_80_columns() {
     next(a);
     assert_eq!(pane(a, 80, 24), "
    long.py         │ How checkout works  Step 2 of 5   Previous   Next   Close
-   pricing.py    1 │     1     ▾def checkout(cart):
-                   │     2  1  ▾    if not cart.items:
-                   │     3  ┃╰▸         return None
-                   │     4  2       total = price(cart.items)  3 in pricing.py
-                   │     5  4       paid = charge(cart.card, total)
-                   │     6  ┆       save(cart, paid)
-                   │     7  ┆       return paid
-                   │     8  ┆
-                   │     9  ┆  ▾def save(cart, paid):
-                   │    10  5  ▾    cart.paid = paid
-                   │    11          ORDERS.append(cart)
-                   │    12
+   pricing.py    1 │      1     ▾def checkout(cart):
+                   │      2  1  ▾    if not cart.items:
+                   │      3  ┃╰▸         return None
+                   │      4  2       total = price(cart.items) 3 in pricing.py
+                   │      5  4       paid = charge(cart.card, total)
+                   │      6  ┆       save(cart, paid)
+                   │      7  ┆       return paid
+                   │      8  ┆
+                   │      9  ┆  ▾def save(cart, paid):
+                   │     10  5  ▾    cart.paid = paid
+                   │     11          ORDERS.append(cart)
+                   │     12
                    │
                    │
                    │
@@ -183,18 +183,18 @@ fn walk_30_columns() {
     next(a);
     assert_eq!(pane(a, 30, 24), "
  How checkout wo…  ‹   ›   ×
-     1     ▾def checkout(cart
-     2  1  ▾    if not cart.i
-     3  ┃╰▸         return No
-     4  2       total = price
-     5  4       paid = charge
-     6  ┆       save(cart, pa
-     7  ┆       return paid
-     8  ┆
-     9  ┆  ▾def save(cart, pa
-    10  5  ▾    cart.paid = p
-    11          ORDERS.append
-    12
+      1     ▾def checkout(car
+      2  1  ▾    if not cart.
+      3  ┃╰▸         return N
+      4  2       total = pric
+      5  4       paid = charg
+      6  ┆       save(cart, p
+      7  ┆       return paid
+      8  ┆
+      9  ┆  ▾def save(cart, p
+     10  5  ▾    cart.paid =
+     11          ORDERS.appen
+     12
 
  2 The cart is priced
  The card is charged with the

@@ -16,6 +16,7 @@ test-support = ["lenz-agent?/test-support"]
 lenz-content.workspace = true
 lenz-archive.workspace = true
 lenz-engine = { path = "../engine" }
+debug-core = { path = "../debug-core" }
 lenz-agent = { path = "../agent", optional = true }
 # Completion channels the adapter awaits; the version lenz-content already uses.
 async-channel = "2.5.0"
@@ -26,6 +27,8 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 # Cargo manifests, for rust-analyzer's workspace discovery (already in the tree through lenz-content).
 toml = "1.1.8"
+# RubyMine's run configurations (XML) for Import; the version the desktop's SVG renderer already uses.
+roxmltree = "0.21"
 # Following external file changes; the version lenz-content already uses.
 notify = "9.0.1"
 # Literal text search (ripgrep's libraries).

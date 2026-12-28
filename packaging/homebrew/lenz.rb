@@ -38,6 +38,7 @@ class Lenz < Formula
     doc.install "README.md"
     doc.install "LICENSE-THEMES" if File.exist?("LICENSE-THEMES")
     doc.install "LICENSE-FONTS" if File.exist?("LICENSE-FONTS")
+    doc.install "LICENSE-BUN" if File.exist?("LICENSE-BUN")
     if OS.linux?
       (share/"applications").install "lenz.desktop", "lenz-diff.desktop", "lenz-sql.desktop"
       # one 512 px PNG each: pixmaps is the size-independent location the icon lookup always searches

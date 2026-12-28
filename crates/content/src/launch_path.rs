@@ -11,8 +11,8 @@ use std::{
 const LAUNCHD: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 /// Where installers put programs, first the ones that win.
 const USUAL: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
-/// The same under the home folder: Claude Code's installer, rustup, Go, Bun, Volta and mise.
-const USUAL_HOME: [&str; 6] = [".local/bin", ".cargo/bin", "go/bin", ".bun/bin", ".volta/bin", ".local/share/mise/shims"];
+/// The same under the home folder: Claude Code's installer, rustup, Go, Bun, Volta, Blood and mise.
+const USUAL_HOME: [&str; 7] = [".local/bin", ".cargo/bin", "go/bin", ".bun/bin", ".volta/bin", ".blood/bin", ".local/share/mise/shims"];
 
 /// Puts the `user`'s folders first on this process's `PATH`, then on macOS, opened from the desktop, the usual ones.
 /// Call in `main`, before anything starts a thread.

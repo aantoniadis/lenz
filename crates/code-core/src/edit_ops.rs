@@ -95,11 +95,11 @@ pub(crate) enum Comments {
 /// comments, and markup uses a block pair because a line prefix would be visible text.
 pub(crate) fn comments(language: Option<Language>) -> Comments {
     match language {
-        Some(Language::Rust | Language::C | Language::Cpp | Language::Go | Language::Zig | Language::Java | Language::Kotlin
+        Some(Language::Rust | Language::C | Language::Cpp | Language::Go | Language::Zig | Language::Blood | Language::Rattle | Language::Java | Language::Kotlin
             | Language::CSharp | Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Php) => Comments::Line("//"),
         Some(Language::Python | Language::Ruby | Language::Bash | Language::Yaml | Language::Toml | Language::Dockerfile | Language::Makefile
             | Language::Env) => Comments::Line("#"),
-        Some(Language::Lua | Language::Sql) => Comments::Line("--"),
+        Some(Language::Lua | Language::Sql | Language::Antt) => Comments::Line("--"),
         Some(Language::Css) => Comments::Block("/*", "*/"),
         Some(Language::Xml) => Comments::Xml,
         Some(Language::Html | Language::Markdown) => Comments::Block("<!--", "-->"),
@@ -265,7 +265,7 @@ pub(crate) fn yaml_line_indent(before: &str, step: impl FnOnce() -> usize) -> St
 /// Languages whose Enter follows the code's structure ([`enter_plan`]); every other file keeps the line's own
 /// indentation (Markdown, YAML, XML and HAML have Enter rules of their own).
 pub(crate) fn structured_enter(language: Option<Language>) -> bool {
-    matches!(language, Some(Language::Rust | Language::C | Language::Cpp | Language::Go | Language::Zig | Language::Java | Language::Kotlin
+    matches!(language, Some(Language::Rust | Language::C | Language::Cpp | Language::Go | Language::Zig | Language::Blood | Language::Rattle | Language::Java | Language::Kotlin
         | Language::CSharp | Language::Python | Language::Ruby | Language::Php | Language::Lua | Language::Bash | Language::JavaScript
         | Language::TypeScript | Language::Tsx | Language::Css | Language::Json | Language::Sql))
 }

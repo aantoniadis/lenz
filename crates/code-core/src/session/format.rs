@@ -469,9 +469,9 @@ pub(super) fn erb(file: &Path) -> bool { crate::template::Kind::of(file) == Some
 pub(crate) fn erb_formatter(file: &Path, project: Option<&Path>, settings: &semantics::provider::Settings) -> (Option<semantics::erb::ErbLint>, PathBuf, Option<std::ffi::OsString>) {
     // Never above the opened folder (else the trusted folder holding it, else its own folder).
     let root = semantics::provider::lookup_bound(file, project, settings).unwrap_or_else(|| file.parent().unwrap_or(Path::new("/")).to_owned());
-    let path = semantics::provider::path_in(&semantics::provider::ruby_provider_env(settings)).map(std::ffi::OsStr::to_owned).or_else(|| std::env::var_os("PATH"));
-    let lint = semantics::erb::configured(file, &root, path.as_deref());
     let dir = file.parent().unwrap_or(Path::new("/"));
+    let path = semantics::provider::path_in(&semantics::provider::ruby_provider_env(settings, dir)).map(std::ffi::OsStr::to_owned).or_else(|| std::env::var_os("PATH"));
+    let lint = semantics::erb::configured(file, &root, path.as_deref());
     match lint.as_ref().filter(|l| l.run.is_some()).and_then(|_| semantics::provider::trusted_bound(dir, &root, settings)) {
         Some(within) if within != root => (semantics::erb::configured(file, &within, path.as_deref()), within, path),
         _ => (lint, root, path),
@@ -493,7 +493,7 @@ fn run_erb_formatter(doc: &Document, organize: bool, project: Option<&Path>, set
         },
         false => root,
     };
-    match semantics::erb::format(doc.source(), doc.text(), &root, path.as_deref(), &semantics::provider::ruby_provider_env(settings)) {
+    match semantics::erb::format(doc.source(), doc.text(), &root, path.as_deref(), &semantics::provider::ruby_provider_env(settings, dir)) {
         semantics::erb::Formatted::Text(out) => ToolResult::Formatted { tool: "erb_lint", edit: difference(doc.text(), out) },
         semantics::erb::Formatted::Unavailable(why) => ToolResult::Unavailable(why),
         semantics::erb::Formatted::Failed(why) => ToolResult::Failed(why),
@@ -521,7 +521,8 @@ fn run_shell_formatter(doc: &Document, organize: bool, project: Option<&Path>, s
     }
 }
 
-/// The formatter a Python file's project configures, found in the project's configured Python environment (else, with
+/// The formatter a Python file's project configures, found in the Python environment that the user chose, else in the one
+/// that the project configures (else, with
 /// none configured, the project's `.venv`/`venv`) when the user trusts the opened folder holding it, else on `path`,
 /// with the root it was looked up under.
 pub(crate) fn python_formatter(file: &Path, project: Option<&Path>, settings: &semantics::provider::Settings, path: Option<&std::ffi::OsStr>) -> Option<crate::preferences::Formatter> {
@@ -534,18 +535,21 @@ pub(crate) fn python_formatter(file: &Path, project: Option<&Path>, settings: &s
     let root = within.as_deref().unwrap_or(root);
     let pyright = semantics::provider::PROVIDERS.iter().find(|p| p.id == "pyright")?;
     use crate::preferences::Tools;
-    let configured = semantics::python::configured(&workspace, &settings.initialization(pyright, Some(&workspace)), root);
+    let configured = semantics::python::configured(&workspace, &settings.given(pyright, Some(&workspace)), root);
+    // As for a run: what the user chose nearest to the file comes before what the project names.
+    let chosen = settings.chosen(&crate::run_config::python::ENVIRONMENT, file.parent().unwrap_or(&workspace));
     let folder = configured.as_ref().ok().and_then(|c| c.as_ref()?.tools());
     let real = |p: &Path| std::fs::canonicalize(p).ok();
     // An environment's tools run only from inside the folder holding the project, their links resolved (a venvPath
     // of `../..`, an absolute one or a link out of it is not inside).
     let inside = |dir: &Path| real(dir).zip(real(root)).is_some_and(|(d, r)| d.starts_with(r));
-    let tools = match (&configured, &folder) {
+    let tools = match (&chosen, &configured, &folder) {
         // The project's own tools are its programs.
         _ if !trusted => Tools::PathOnly,
-        (Ok(Some(_)), Some(folder)) if inside(folder) => Tools::Environment(folder),
-        (Ok(None), _) => Tools::Project,
-        // A configured environment that is missing: never another project environment's tool, only PATH.
+        (Ok(Some(home)), ..) => Tools::Environment(&home.bin),
+        (Ok(None), Ok(Some(_)), Some(folder)) if inside(folder) => Tools::Environment(folder),
+        (Ok(None), Ok(None), _) => Tools::Project,
+        // A chosen or configured environment that is missing: never another environment's tool, only PATH.
         _ => Tools::PathOnly,
     };
     crate::preferences::formatter(file, root, Some(Language::Python), path, tools)
@@ -631,6 +635,64 @@ mod tests {
         // trusting the opened folder instead names the binstub it holds, which then runs
         settings.trusted = [open.clone()].into();
         assert_eq!(super::erb_formatter(&file, Some(&open), &settings).0.and_then(|l| l.run), Some(Run::Binstub(outer)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formatters_run_from_the_chosen_environment() {
+        use crate::{run_config::environment::tests::Scratch, semantics::provider::Settings};
+        let s = Scratch::new();
+        let program = |rel: &str, text: &str| std::fs::set_permissions(s.write(rel, text), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        for rel in ["home/envs/shop-py3.12/bin/python3", "home/envs/shop-py3.12/bin/ruff", "path/ruff", "path/ruby", "home/.rubies/ruby-3.3.1/bin/erb_lint"] { program(rel, "#!/bin/sh\n"); }
+        program("home/.rubies/ruby-3.3.1/bin/ruby", "#!/bin/sh\ncat > /dev/null\necho '%p chosen'\n");
+        let python = s.write("shop/a.py", "x = 1\n");
+        s.write("shop/ruff.toml", "");
+        let erb = s.write("shop/page.html.erb", "<p></p>\n");
+        s.write("shop/.erb_lint.yml", "---\n");
+        let haml = s.write("shop/page.haml", "%p\n");
+        s.write("shop/.haml-lint.yml", "");
+        let (root, path) = (s.path("shop"), s.path("path"));
+        let mut settings = Settings::default();
+        let mut choose = |language: &str, rel: &str| settings.tools[root.to_str().unwrap()][language]["environment"] = s.path(rel).to_str().into();
+        choose("python", "home/envs/shop-py3.12");
+        choose("ruby", "home/.rubies/ruby-3.3.1");
+        let ruff = |settings: &Settings| super::python_formatter(&python, Some(&root), settings, Some(path.as_os_str())).unwrap().executable;
+        assert_eq!(ruff(&settings), Some(s.path("path/ruff")), "a folder that is not trusted: from the PATH only");
+        settings.set_trust(root.clone(), true);
+        assert_eq!(ruff(&settings), Some(s.path("home/envs/shop-py3.12/bin/ruff")));
+        let (_, _, path) = super::erb_formatter(&erb, Some(&root), &settings);
+        assert!(path.unwrap().to_str().unwrap().starts_with(s.path("home/.rubies/ruby-3.3.1/bin").to_str().unwrap()));
+        let doc = crate::document::Document::decode(haml, 1, b"%p\n");
+        match super::super::haml_work::format(&doc, false, Some(&root), &settings) {
+            super::ToolResult::Formatted { edit: Some(edit), .. } => assert_eq!(edit.text.as_ref(), "%p chosen\n"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_formatter_goes_by_the_choice_nearest_to_its_file() {
+        use crate::{run_config::environment::tests::Scratch, semantics::provider::Settings};
+        let s = Scratch::new();
+        for place in ["home/outer/bin", "home/inner/bin", "shop/.venv/bin", "shop/api/.venv/bin", "path"] {
+            for name in ["python3", "ruff"] { std::fs::set_permissions(s.write(&format!("{place}/{name}"), "#!/bin/sh\n"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap(); }
+        }
+        // Pyright runs once for both: only a pyproject.toml would make `api` a project of its own.
+        for rel in ["shop/ruff.toml", "shop/a.py", "shop/api/requirements.txt", "shop/api/a.py"] { s.write(rel, ""); }
+        let ruff = |file: &str, choices: &[(&str, &str)]| {
+            let mut settings = Settings::default();
+            for (folder, python) in choices {
+                let python = if *python == "automatic" { "automatic".to_owned() } else { s.path(python).to_str().unwrap().to_owned() };
+                settings.tools[s.path(folder).to_str().unwrap()]["python"]["environment"] = python.into();
+            }
+            settings.set_trust(s.path("shop"), true);
+            super::python_formatter(&s.path(file), Some(&s.path("shop")), &settings, Some(s.path("path").as_os_str())).unwrap().executable.unwrap()
+        };
+        let both = [("shop", "home/outer"), ("shop/api", "home/inner")];
+        assert_eq!(ruff("shop/a.py", &both), s.path("home/outer/bin/ruff"));
+        assert_eq!(ruff("shop/api/a.py", &both), s.path("home/inner/bin/ruff"));
+        assert_eq!(ruff("shop/api/a.py", &[("shop", "home/outer"), ("shop/api", "automatic")]), s.path("shop/api/.venv/bin/ruff"));
+        assert_eq!(ruff("shop/a.py", &[("shop", "home/gone")]), s.path("path/ruff"), "never another environment's");
     }
 
     fn apply(old: &str, new: &str) -> Option<(std::ops::Range<usize>, String)> {

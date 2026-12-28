@@ -42,6 +42,7 @@ Shared behaviour, for every provider:
   | Kotlin LSP | unverified (not installed on the test machine) | | | | |
   | yaml-language-server 2.0.0 (2026-10-26) | no | no | no | yes | no |
   | bash-language-server 5.8.1 (2026-10-26) | no | no | no | yes | yes |
+  | Blood 0.0.25 (2026-12-27) | no | no | no | yes | no |
 
 - Real-provider tests live in `crates/code-core/tests/providers.rs` and `crates/code-gui/src/tests.rs` (`real_*`, ignored);
   they run only against servers named by `READER_<NAME>` / `READER_<NAME>_PATH` or found on `PATH`.
@@ -54,7 +55,7 @@ read and no shell is asked.
 
 - Started from a terminal, Lenz Code has the terminal's `PATH`.
 - Opened from Finder, the Dock or Spotlight, macOS gives it only `/usr/bin:/bin:/usr/sbin:/sbin`. Lenz Code then puts the
-  usual folders first: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.bun/bin`, `~/.volta/bin`,
+  usual folders first: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.bun/bin`, `~/.volta/bin`, `~/.blood/bin`,
   `~/.local/share/mise/shims`, `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`. Lenz Diff and Lenz SQL do the
   same.
 - Folders of your own, such as nvm's, go in `path` in `$XDG_CONFIG_HOME/lenz-code/settings.json` (normally
@@ -113,6 +114,7 @@ setup, its TypeScript plugins. Restricted mode keeps these off:
   `bundle lock --local` that composes its bundle;
 - **Eclipse JDT LS** and **Kotlin LSP** (Maven and Gradle builds, wrappers and plugins);
 - **gopls** (the go command follows `go.mod` and `go.work`, which may name a toolchain, and builds cgo code);
+- **Blood's** (it starts the version of Blood that `package.blood` or `workspace.blood` names);
 - the project's own programs: typescript-go's `node_modules/.bin/tsc`, the interpreter of a Python environment that
   the project's `pyrightconfig.json` or `[tool.pyright]` names (or a relative `python.pythonPath`), ruff and black in
   that environment or in the project's `.venv`/`venv`;
@@ -222,6 +224,10 @@ Node and npm must already be installed; the dialog explains missing prerequisite
 | HTML, CSS | `vscode-langservers-extracted@4.10.0` / Node and npm |
 | Ruby | `ruby-lsp` 0.26.11 / Ruby and RubyGems |
 | Go | `golang.org/x/tools/gopls@v0.24.0` / a compatible Go toolchain |
+| Java | Microsoft's java-debug 0.53.1 for an installed JDT LS / `curl` |
+
+**Install Debugger…**, in the same menus, downloads Microsoft's js-debug 1.151.0 for [JavaScript and
+TypeScript](#debugging-javascript-and-typescript) with `curl` and unpacks it, and java-debug for Java.
 
 Each provider installs below `servers/<provider-id>/` beside `providers.json`, outside
 projects. npm runs with the selected Node explicitly, with lifecycle scripts disabled
@@ -230,7 +236,8 @@ installs into a private gem home with the selected Ruby on PATH. Go uses private
 module and build-cache directories, with implicit toolchain downloads disabled. Ruby
 and Go dependencies may compile native code. Neither action uses sudo, installs system
 packages or edits a project manifest. Use your project's intended runtime/toolchain.
-ShellCheck, shfmt and the Ruby Rails add-on remain separate optional tools. Rust, Java,
+For Java, Lenz installs only the [debugger](#debugging-java): one file from Maven Central, kept when its SHA-256 is the known one.
+ShellCheck, shfmt and the Ruby Rails add-on remain separate optional tools. Rust, Blood, Java's server,
 Kotlin and TypeScript 7 retain manual installation guidance; Lenz does not install
 system runtimes. Top-level server versions are pinned; package managers resolve their
 dependencies normally. Network and runtime failures remain visible.
@@ -298,6 +305,42 @@ choose **Restart Language Server**. Executable, arguments and environment remain
 To disable the default tooling exclusions globally, set `providers.ruby-lsp.settings.indexing.excludedGems`
 to `[]`. A project can override this with its own array, as above. The F2 toggle saves only that workspace.
 
+### The tools chosen for a project
+
+**Run → Choose Tools for This Project…** ([guide](debugging.md#choosing-the-tools)) saves its choices in the same file,
+under `tools`: by the project's folder (its real path, links resolved), then by language.
+
+```json
+{
+  "tools": {
+    "/absolute/path/to/shop": {
+      "ruby": { "environment": "/home/you/.local/share/mise/installs/ruby/3.4.13" },
+      "javascript": {
+        "environment": "/home/you/.nvm/versions/node/v24.2.0",
+        "runner": "vitest",
+        "starts_with": { "vitest": "pnpm vitest" }
+      }
+    },
+    "/absolute/path/to/shop/admin": { "javascript": { "environment": "automatic" } }
+  }
+}
+```
+
+The languages are `ruby`, `go`, `python`, `java`, `javascript`, `rust` and `blood`. `environment` is a version's folder, a program
+(`/opt/node/bin/node`), or `automatic`, which undoes the choice of a folder above. The nearest folder that has the
+language decides, for each of these settings by itself. In that project the choice comes before `providers.*.env`, for runs and for the language server.
+A `pythonPath` in Pyright's settings gives way to it, but Pyright keeps an environment that `pyrightconfig.json` or
+`[tool.pyright]` names; runs and the Python formatters take the choice there too. A chosen Ruby starts its own
+`ruby-lsp`, whatever `executable` says.
+
+`runner` and `starts_with` are for [the project's tests](testing.md#choosing-the-runner). `runner` is the `kind` of a test
+framework (`pytest`, `unittest`, `django-test`, `vitest`, `jest`, `node-test`, `bun-test`), or `automatic`. `starts_with` has the
+beginning of the command for each of them, and also for `rspec`, `minitest` (Rails' tests), `go-test`, `cargo-test` and `blood-test`.
+
+A change restarts the servers it concerns, also when another window or your own editor saves the file. Lenz reads `tools`
+from this file only, never from a project. An entry that it does not understand counts as no choice and stays in the
+file. A Lenz older than this feature drops the entry when it saves the file.
+
 ## Saved declarations and rebuilding
 
 F2 and the Language Servers command group expose the same two controls in GUI and TUI:
@@ -359,6 +402,27 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 | Known limits | Definitions inside macro expansions or generated code may point at sources rust-analyzer cannot show. |
 | Editing (ticket 46) | Verified on rust-analyzer 1.97.0 (rustup component, with rust-src and rustfmt), Linux, 2026-10-25, with `real_rust_editing` and `real_rust_completion` in `crates/code-core/tests/providers.rs` and `real_rust_analyzer_fix_and_format_match_in_both_adapters` in `crates/code-tui/src/parity_tests.rs`: the "Import `std::collections::HashMap`" assist as one Undo step (Alt+Enter in both adapters), type-aware members of a `HashMap<u32, u32>`, completing `HashSet` with its merged `use std::collections::{HashMap, HashSet};` as one Undo step, parameter information for `insert` with the active parameter, rustfmt through Format Document (Ctrl+Alt+L in both adapters), and a format answered after an edit refused. Problems are rust-analyzer's own: it answers `textDocument/diagnostic` (empty while loading, then `workspace/diagnostic/refresh`, which Lenz answers by asking again). Lenz starts it with `checkOnSave: false`, so compiler errors from `cargo check` (an undeclared `HashMap`, for one) are not shown. |
 
+### Debugging Rust
+
+Rust is debugged with [LLDB](debugging.md#lldb), which needs no language server. Lenz finds `lldb-dap` on the `PATH`. `debugger`
+under `providers.rust-analyzer` names another one:
+
+```json
+{ "providers": { "rust-analyzer": { "debugger": "/opt/llvm/bin/lldb-dap" } } }
+```
+
+The `env` there is what programs and tests run with too: its `PATH` chooses `cargo` and `lldb-dap`. With `"debugger_name": "gdb"` beside
+it, which [the Debugger row](debugging.md#lldb-or-gdb) writes, Rust is debugged with GDB, and `debugger` is the path of `gdb`.
+
+### C and C++
+
+Lenz has no language server for C and C++. The entry `providers.cpp` is only for running, testing and debugging: `env` for
+programs and tests (its `PATH` chooses `cmake`, the compiler and the debugger), `debugger` and `debugger_name` as for Rust.
+
+```json
+{ "providers": { "cpp": { "env": { "CC": "clang", "CXX": "clang++" }, "debugger_name": "gdb" } } }
+```
+
 ## gopls (Go)
 
 | | |
@@ -396,7 +460,7 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 | Problems | Built-in Bash-compatible parsing reports structural syntax errors without a server or ShellCheck; zsh and non-shell shebangs are excluded. ShellCheck adds lint diagnostics, run by Lenz (never by the server) on the text shown, on standard input in the script's folder (so the project's `.shellcheckrc` applies its other options), 300 ms after edits pause, within 10 s, in its own process group, off the UI thread, one worker for the window: `--format=json1 --shell=<shell> --external-sources --source-path=<the script's folder>`, then the settings' `shellcheckArguments` without `--shell`/`--format` (`shellcheckExternalSources: false` drops the two source options; an empty `shellcheckPath` turns it off; `shellcheckPath` names another executable). Its columns are characters (a tab is one), placed exactly after characters outside the BMP. Problems describe exactly the version checked, as servers' do. The server's own ShellCheck is turned off: 5.8.1 checks a script without a shebang as Bash whatever its `.shellcheckrc` says, and places ShellCheck's character columns as UTF-16 units, a column short after each character outside the BMP (both seen over its plain protocol). A zsh script is not checked (ShellCheck has no zsh), and the problems list says so. Problems bash-language-server publishes itself (unresolved `source` files, when its `enableSourceErrorDiagnostics` is on) are not shown for shell scripts. |
 | Completion | bash-language-server's: the script's variables and functions (and those of files it sources), reserved words, builtins, installed commands and its snippets. An sh or dash script is not offered Bash's own reserved words (`[[`, `function`, `select`, `time`), builtins (`declare`, `typeset`, `shopt`, `source`…; `local` too for sh) or snippets written with Bash syntax (`[[ ]]`, `(( ))`, `declare`, `+=`, array elements), by the shell as Lenz last identified it. |
 | Quick fixes | ShellCheck's own fix for a problem at the caret ("Apply fix for SC2086: Double quote to prevent globbing and word splitting."), then "Disable ShellCheck rule SC2086 for the entire file" (a `# shellcheck disable=` line after the shebang), each one Undo step, for the version checked only (Alt+Enter in both adapters). bash-language-server's own quick fixes and formatting are not asked (its capabilities for them are ignored). |
-| Format Document | shfmt, run by Lenz on the draft through standard input as the identified shell (`-ln=posix` for sh and dash, `bash`, `mksh` for ksh), with this file's indentation as Lenz resolves it (`-i=N`, or `-i=0` for tabs: EditorConfig, else the project's choice, else four spaces) and each of shfmt's EditorConfig keys (`binary_next_line`, `switch_case_indent`, `function_next_line`, `keep_padding`, `space_redirects`), else the provider's `shfmt` settings (`binaryNextLine`, `caseIndent`, `funcNextLine`, `keepPadding`, `simplifyCode`, `spaceRedirects`; `ignoreEditorconfig` and `additionalArguments` as bash-language-server reads them; `shfmt.path`). Lenz passes them because shfmt ignores EditorConfig once a dialect is given. One Undo step; a format answered for changed text, a failure (Bash arrays formatted as sh: "arrays are a bash/mksh feature") or a missing shfmt changes nothing; format on save uses the same path. Organize Imports is disabled for shell scripts. zsh is not formatted (shfmt 3.8 has no zsh). |
+| Format Document | shfmt, run by Lenz on the draft through standard input as the identified shell (`-ln=posix` for sh and dash, `bash`, `mksh` for ksh, `bats` for Bats' tests), with this file's indentation as Lenz resolves it (`-i=N`, or `-i=0` for tabs: EditorConfig, else the project's choice, else four spaces) and each of shfmt's EditorConfig keys (`binary_next_line`, `switch_case_indent`, `function_next_line`, `keep_padding`, `space_redirects`), else the provider's `shfmt` settings (`binaryNextLine`, `caseIndent`, `funcNextLine`, `keepPadding`, `simplifyCode`, `spaceRedirects`; `ignoreEditorconfig` and `additionalArguments` as bash-language-server reads them; `shfmt.path`). Lenz passes them because shfmt ignores EditorConfig once a dialect is given. One Undo step; a format answered for changed text, a failure (Bash arrays formatted as sh: "arrays are a bash/mksh feature") or a missing shfmt changes nothing; format on save uses the same path. Organize Imports is disabled for shell scripts. zsh is not formatted (shfmt 3.8 has no zsh). |
 | Editing (ticket 54) | Verified, the files on disk unchanged and no script run (each would leave a file behind): a Bash script and an sh script with the same body get their own shell's problems (Bash: SC2086 on `$name` only; sh also SC3043 `local`, SC2086 `$1`, SC3010 `[[ ]]`) at exact ranges after `😀`; a script without a shebang the sh of its project's `.shellcheckrc` (and, with a stand-in ShellCheck, the per-project `shell` setting over it, and a zsh script left unchecked); completion of the script's variable after `$gree` and of its function after `gre`, each one Undo step, and Bash's `typeset` offered after `ty` in the Bash script but not in the sh one; ShellCheck's fix as one Undo step; Format Document with `.editorconfig`'s three spaces and `switch_case_indent`, one Undo step, as Bash and as sh, and refused for an sh script with a Bash array. In both adapters, with the real tools: the same problem, Ctrl+Space after `$gree` with the same suggestions drawn in both and Enter accepting one, Alt+Enter listing the fixes (drawn by each) and Enter applying one, Ctrl+Alt+L, each Ctrl+Z, and Server Details (Find Action) with the same Server version, Shell, Problems and Format Document rows; with a stand-in ShellCheck and shfmt missing: the problem marked by each, F8 to it, Alt+Enter and Enter, Ctrl+Z, Ctrl+Alt+L saying shfmt is missing, Server Details alike, and typing and Ctrl+S writing the same bytes. |
 | Server Details | Rows for the active script: "Shell: sh, from the shebang `#!/bin/sh`." (with the order above); "Problems: ShellCheck 0.9.0 (/usr/bin/shellcheck), checking as sh; …" or "ShellCheck is missing (`shellcheck` is not on PATH)" with how to install it; "Format Document: shfmt 3.8.0 (/usr/bin/shfmt), as `-ln=posix` …" or missing; and that additional lint diagnostics, quick fixes and formatting come from those tools. Versions come from each tool's `--version`, run once per executable. |
 | Without the tools | Without bash-language-server, problems, quick fixes and formatting still work when ShellCheck and shfmt are installed; without ShellCheck, built-in structural syntax checks remain available for eligible scripts, while lint diagnostics and quick fixes say the tool is missing; without shfmt Format Document says so; typing, Undo and Save are unaffected. Disable Language Server for This Folder also stops ShellCheck there (Format Document still runs shfmt). |
@@ -437,6 +501,19 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 | Platforms | Linux verified through the session and GPUI's test platform (no Xvfb); macOS unverified. |
 | Editing (ticket 48) | Verified on typescript-language-server 6.0.1 (npm) with TypeScript 6.0.2's tsserver, Node.js 22.22.0, Linux, 2026-10-26, with `real_typescript_editing` in `crates/code-core/tests/providers.rs` and `real_typescript_fix_and_format_match_in_both_adapters` in `crates/code-tui/src/parity_tests.rs`: completing another module's export with its import after a non-BMP character on the line (UTF-16 ranges) as one Undo step, problems for the shown version, the "Update import from …" fix, parameter information, Format Document, Organize Imports (it sorts and combines; it never removes unused imports), JSDoc-typed members in a JavaScript file and a component's props in TSX. Its fixes arrive as `_typescript.applyCodeActionCommand` carrying tsserver's own action: Lenz never runs it, and applies the text changes it carries only when they change this file alone and ask for no further command (an `@types` install, say); "Move to a new file" and other refactorings that need the command stay refused. Answers are empty until tsserver has loaded the project. |
 
+### Debugging JavaScript and TypeScript
+
+Programs in Node are debugged with [js-debug](debugging.md#js-debug), which needs no language server. `debugger` under
+`providers.typescript-language-server` names its `dapDebugServer.js`: Install Debugger… writes it there, and a copy you
+have can be named by hand (version 1.151.0 is tested):
+
+```json
+{ "providers": { "typescript-language-server": { "debugger": "/opt/js-debug/src/dapDebugServer.js" } } }
+```
+
+The `env` there is what programs and tests run with too, whichever TypeScript server you use: its `PATH` chooses `node`,
+`bun` and the package managers.
+
 ## typescript-go (TypeScript 7: TypeScript, TSX, JavaScript)
 
 | | |
@@ -471,6 +548,20 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 | Limits | Kotlin files are not part of its index (its usages say they leave out Kotlin callers when the project has Kotlin files); definitions from inside retrieved source are not available; quick fixes and refactorings that create or edit other files are not applied; Organize Imports with ambiguous types (JDT LS then asks the client to choose) is untested. |
 | Measured (release, fixture, 100 samples after 5) | Warm definition to target shown: median 58.9 ms, p95 61.2 ms (the server's own time; other providers answer in 2–3 ms). Usages listed: median 5.3 ms, p95 7.4 ms. Memory: 2.1–2.2 GiB (`-Xms1G` and its heap). |
 | Platforms | Linux verified through the session and GPUI's test platform (Ctrl-click into retrieved JDK source; no Xvfb); macOS unverified. |
+
+### Debugging Java
+
+JDT LS also runs the [debugger](debugging.md#java-debug), Microsoft's java-debug. `debugger` under `providers.jdtls` names its jar:
+Install Language Server… writes it there, and a copy you have can be named by hand (version 0.53.1 is tested):
+
+```json
+{ "providers": { "jdtls": { "debugger": "/opt/java-debug/com.microsoft.java.debug.plugin-0.53.1.jar" } } }
+```
+
+With it, Lenz starts JDT LS with java-debug and a small plugin of its own in `bundles`, after those in your
+`settings`, and with a folder of its own for Eclipse's configuration (`-configuration`, 12 MB, beside the workspace
+data) unless your `args` name one: Eclipse adds the plugin only to a java-debug it does not know yet. The command
+`vscode.java.startDebugSession`, which opens a port to the network, is never sent.
 
 ## VS Code HTML and CSS servers (HTML, CSS)
 
@@ -606,6 +697,19 @@ Ticket 57: the routing seam templates are served through. The table records tick
 | Side effects | It imports by running Maven (`mvn` from PATH) or Gradle: build plugins run, and missing artifacts are downloaded into `~/.m2` (seen: the standard library's sources and javadoc, and its import plugin's dependencies, kotlinx-serialization 1.9.0 and kotlin-stdlib 2.2.0, during the first imports). Nothing written into the project (verified, also alongside JDT LS). |
 | Measured (release, fixture, 100 samples after 5) | Warm definition to target shown: median 38–39 ms, p95 53–65 ms. Memory: 1.5–1.6 GiB (JDT LS alone: 2.1–2.2 GiB). |
 | Platforms | Linux verified through the session and GPUI's test platform (Ctrl-click to Kotlin and to Java, Back, Shift+F12; no Xvfb); macOS unverified. Gradle projects untested (no offline Gradle Kotlin setup here); generated sources, root overrides and cancellation during an import untested with the real server (shared behaviour, covered by fake-server tests). Warm latency from 100 samples, as for the other providers (the spec's 1,000-sample methodology is not met for any provider). |
+
+## Blood
+
+| | |
+| --- | --- |
+| Tested version | **Blood 0.0.25** (the released archive for Linux x64), Linux, 2026-12-27. Fixture: `the_installed_blood_answers_the_editor` in `crates/code-core/src/session/tests/blood_tests.rs` (a workspace with one package), run only with `LENZ_BLOOD_TESTS` naming a `blood`. |
+| Launch | `blood lsp`, the compiler's own server, with `blood` from `PATH`, or `executable` under `providers.blood`. |
+| Installation | By hand, as [Blood's own guide](https://github.com/anomalyco/blood) says. Lenz does not install it. |
+| Workspace root | The nearest `workspace.blood`, else the nearest `package.blood`, never above the opened folder; else the opened folder. It starts only in a folder you trust ([folder trust](#project-tools-and-folder-trust)). |
+| Operations | Verified: definition in another file of the package. Offered by the server and not exercised: hover, file and workspace symbols, problems. |
+| Not provided | Usages, completion, rename, formatting, call hierarchy: Blood's server has none yet, and the commands say so. |
+| Debugger | [LLDB](debugging.md#debugging-blood), found on the `PATH` of this `env`, or named by `debugger` here. |
+| Platforms | Linux; macOS and Windows unverified. |
 
 ## Repairing a Java server runtime in the reader
 

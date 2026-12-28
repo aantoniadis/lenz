@@ -1,5 +1,6 @@
-//! Create Test: where a Ruby file's missing test goes and what it starts with, as Rails' and RSpec's generators
-//! would write it. The caller opens the result as an unsaved draft; nothing here touches the disk.
+//! Create Test for Ruby: where a file's missing test goes and what it starts with, as Rails' and RSpec's generators
+//! would write it. The caller opens the result as an unsaved draft; nothing here touches the disk. Go's, Python's
+//! and Java's are with their frameworks, in [`crate::run_config`].
 
 /// What the Ruby project (the folder holding its `Gemfile`) already has, which decides the framework and boilerplate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,11 +30,17 @@ impl Layout {
     }
 }
 
-/// A proposed test: its path relative to the Ruby root, and its text.
+/// A proposed test: its path from its project's folder, its text, and where in the text its first test is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NewTest {
+pub struct NewTest {
     pub path: String,
     pub text: String,
+    pub caret: usize,
+}
+
+/// `before` with its closing `end`, the caret at the end of `before`.
+fn block(path: String, before: String) -> NewTest {
+    NewTest { path, caret: before.len(), text: format!("{before}\nend\n") }
 }
 
 /// Whether `rel` is a test or test support (named `_spec`, `_test` or `test_`, or in a `spec` or `test` folder), not
@@ -80,17 +87,14 @@ pub(crate) fn new_test(rel: &str, layout: Layout) -> Option<NewTest> {
             // Request specs, as rspec-rails generates for controllers since Rails 5.
             let resource = name.trim_end_matches("_controller");
             let described = constant.trim_end_matches("Controller");
-            return Some(NewTest {
-                path: nested("spec", Some("requests"), format!("{resource}_spec.rb")),
-                text: format!("{helper}RSpec.describe \"{described}\", type: :request do\nend\n"),
-            });
+            return Some(block(nested("spec", Some("requests"), format!("{resource}_spec.rb")), format!("{helper}RSpec.describe \"{described}\", type: :request do")));
         }
         let path = if kind.is_none() && !parts.is_empty() {
             format!("spec/{dirs}/{name}_spec.rb")
         } else {
             nested("spec", folder, format!("{name}_spec.rb"))
         };
-        return Some(NewTest { path, text: format!("{helper}RSpec.describe {constant} do\nend\n") });
+        return Some(block(path, format!("{helper}RSpec.describe {constant} do")));
     }
     let helper = if layout.test_helper { "require \"test_helper\"\n\n" } else { "require \"minitest/autorun\"\n\n" };
     let base = match (layout.rails, controller) {
@@ -99,7 +103,7 @@ pub(crate) fn new_test(rel: &str, layout: Layout) -> Option<NewTest> {
         (false, _) => "Minitest::Test",
     };
     let path = if kind.is_none() && !parts.is_empty() { format!("test/{dirs}/{name}_test.rb") } else { nested("test", folder, format!("{name}_test.rb")) };
-    Some(NewTest { path, text: format!("{helper}class {constant}Test < {base}\nend\n") })
+    Some(block(path, format!("{helper}class {constant}Test < {base}")))
 }
 
 /// `user_profile` → `UserProfile`, as Rails' autoloader names constants (acronyms are not known: `api` → `Api`).
@@ -120,6 +124,7 @@ mod tests {
 
     fn made(rel: &str, layout: Layout) -> (String, String) {
         let t = new_test(rel, layout).unwrap();
+        assert_eq!(t.text.get(t.caret..), Some("\nend\n"));
         (t.path, t.text)
     }
 

@@ -5,6 +5,9 @@
 mod app;
 mod projects;
 mod fields;
+mod run_dialog;
+mod debug_panel;
+mod evaluate_window;
 mod terminal;
 mod render;
 mod runtime;

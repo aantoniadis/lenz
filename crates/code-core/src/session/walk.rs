@@ -87,7 +87,7 @@ impl State {
 impl Session {
     /// Whether a command's keys are Lenz's while the terminal has them; every other key goes to its program.
     pub fn passes_terminal(&self, id: CommandId) -> bool {
-        id.passes_terminal_focus() || self.state.walk.is_some() && matches!(id, CommandId::CanvasBack | CommandId::CanvasNext | CommandId::AskClaudeAboutThis)
+        id.passes_terminal_focus() || self.reruns_from_terminal(id) || self.state.walk.is_some() && matches!(id, CommandId::CanvasBack | CommandId::CanvasNext | CommandId::AskClaudeAboutThis)
     }
 
     /// Whether Escape in the text may close a note that takes room from the code: a popup, a running request and Vim come first.

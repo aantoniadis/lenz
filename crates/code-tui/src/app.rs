@@ -16,7 +16,7 @@ use code_core::{
     navigation::{Chosen, DoubleShift, Scope},
     search::{Group, Row},
     session::{
-        Command, CommandId, Completion, Config, MenuEntry, Motion, Place, PlaceList, Rendering,
+        Command, CommandId, Completion, Config, MenuEntry, Motion, On, Place, PlaceList, Rendering,
         SearchIn, Selection, Session, StartItem,
     },
     tabs::TabId,
@@ -37,6 +37,12 @@ pub(crate) enum Focus {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
+    /// The Run/Debug Configurations dialog (the core's): which part has the keys, and +'s kind menu while open.
+    /// `member` is the highlighted row of a compound's list; `top` its first shown one once the wheel or a click placed
+    /// it (`None`: the highlighted one is in view).
+    RunDialog { focus: crate::run_dialog::RunFocus, adding: Option<usize>, member: usize, top: Option<usize> },
+    /// The Evaluate window (the core's): whether its answer has the keys (else its code).
+    Evaluate { result_focus: bool },
     /// The application menu under the toolbar's button: its groups (`None`) or one group's commands.
     Menu(Option<CommandGroup>),
     LanguageServer,
@@ -205,6 +211,8 @@ pub(crate) struct App {
     pub icons_override: Option<bool>,
     /// The find prompt's mark under the pointer: the footer shows its tooltip.
     pub find_hover: Option<CommandId>,
+    /// The debug toolbar's control under the pointer: the heading names it, its key, or why it cannot run now.
+    pub(crate) tool_hover: Option<CommandId>,
     /// macOS's keys: with macOS Word Motion on, Alt (Option)+Left/Right move by word in the text.
     pub mac_keys: bool,
     /// The last Always Select Opened File ticket acted on.
@@ -293,10 +301,26 @@ pub(crate) struct App {
     clicks: Option<(Instant, (u8, TabId, usize), u8)>,
     tree_click: Option<(Instant, PathBuf)>,
     hover: Option<Hover>,
+    /// The line whose breakpoint a click would add or remove, under the pointer (a faint one shows there).
+    pub(crate) breakpoint_hover: Option<(u8, usize)>,
     double_shift: DoubleShift,
     pub(crate) preview_selection: Option<(TabId, PreviewSource, Selection)>,
     /// A dialog's or the activity log's Copy just copied: its button says "Copied" until the next key or click.
     pub(crate) copied: bool,
+    /// The Run/Debug Configurations dialog is being opened (its prompt dispatches; the sync must not run again).
+    pub(crate) opening_run_dialog: bool,
+    /// The Evaluate window's caret while a row's right-click menu stands over it.
+    pub(crate) evaluate_under: Option<Option<lenz_content::field_edit::Cursor>>,
+    /// The debug view: which part has the keys, the evaluate line's caret, the second column's first row shown.
+    pub(crate) debug_focus: crate::debug_panel::DebugFocus,
+    pub(crate) debug_eval: Option<lenz_content::field_edit::Cursor>,
+    pub(crate) debug_pane_top: usize,
+    /// The selected variable row last brought into view (a new one is brought in; the wheel keeps its place).
+    pub(crate) debug_pane_revealed: Option<usize>,
+    /// The Evaluate window's answer: its first row shown and the selection last brought into view.
+    pub(crate) evaluate_top: (usize, Option<usize>),
+    /// The core's stops-that-ask-for-attention already rung for (Bring Lenz Forward on Breakpoint).
+    pub(crate) attention_seen: u64,
     pub(crate) preview_scroll: HashMap<TabId, (PreviewSource, usize)>,
 }
 impl App {
@@ -312,6 +336,7 @@ impl App {
             // Unit tests read plain labels unless they choose glyphs (the default has its own test).
             icons_override: if cfg!(test) { Some(false) } else { std::env::var("LENZ_ICONS").ok().map(|v| v == "nerd") },
             find_hover: None,
+            tool_hover: None,
             mac_keys: cfg!(target_os = "macos"),
             follow_seen: 0,
             session,
@@ -371,9 +396,18 @@ impl App {
             clicks: None,
             tree_click: None,
             hover: None,
+            breakpoint_hover: None,
             double_shift: DoubleShift::default(),
             preview_selection: None,
             copied: false,
+            opening_run_dialog: false,
+            evaluate_under: None,
+            debug_focus: Default::default(),
+            debug_eval: None,
+            debug_pane_top: 0,
+            debug_pane_revealed: None,
+            evaluate_top: (0, None),
+            attention_seen: 0,
             preview_scroll: HashMap::new(),
         };
         if let Some(path) = path {
@@ -591,13 +625,15 @@ impl App {
         }
         self.clamp();
         self.sync_change_inspector();
+        self.sync_run_dialog();
+        self.sync_evaluate_window();
     }
     pub fn next_deadline(&self) -> Option<Instant> {
         if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due) }
     }
     fn hover_current(&self, hover: Hover) -> bool {
         self.modal.is_none()
-            && self.session.state().documentation_on_hover()
+            && self.session.state().hover_asks()
             && self.layout.panes.iter()
                 .filter_map(|pane| pane.source_view(self))
                 .any(|view| {
@@ -718,6 +754,9 @@ impl App {
                 _ => {}
             }
         }
+        // The core's Run/Debug Configurations dialog opens and closes this one.
+        self.sync_run_dialog();
+        self.sync_evaluate_window();
         // The core's Git Branches popup opens and closes its list.
         match (self.session.state().branches().is_some(), self.modal.as_ref().map(|m| &m.kind)) {
             (true, None) => self.prompt(Prompt::Branches),
@@ -745,15 +784,26 @@ impl App {
     pub fn run(&mut self, id: CommandId) {
         // A command the host hides runs from no button, key or menu either.
         if self.session.state().hidden(id) { return; }
+        // Copy copies the selected variable's value while a variables list has the keys.
+        let id = if id == CommandId::Copy && self.debug_value_has_keys() { CommandId::CopyDebugValue } else { id };
         if matches!(id, CommandId::CopyRevision | CommandId::CopyActivityLog | CommandId::CopyServerDetails) && self.session.disabled(id).is_none() {
             self.run_command(id);
             self.copied = true;
             return;
         }
         self.run_command(id);
+        // Show Debugger hands the keys to its evaluate line, ready to type.
+        if id == CommandId::ShowDebugger && self.debug_shown() { self.focus_debug_evaluate(); }
+    }
+
+    /// Says whether the Debug window has the keys: Stop and Rerun then mean the program it shows.
+    pub(crate) fn say_debug_keys(&mut self) {
+        let on = self.focus == Focus::Results && self.debug_shown();
+        self.session.set_debug_keys(on);
     }
 
     pub(crate) fn run_command(&mut self, id: CommandId) {
+        self.say_debug_keys();
         if id == CommandId::PasteTerminalPath && let Some(command) = self.terminal_path_target.take() {
             if let Some(why) = self.session.disabled(id) { return self.dispatch(Command::Notice(why.into())); }
             match command {
@@ -1093,6 +1143,7 @@ impl App {
             InterfaceAction::SetBookmarkMnemonic => Prompt::Mnemonic,
             InterfaceAction::ShowBookmarks => Prompt::Places(PlaceList::Bookmarks),
             InterfaceAction::RecentFiles => return self.open_navigation(Scope::Recent),
+            InterfaceAction::Choose(scope) => return self.open_navigation(scope),
             InterfaceAction::RecentLocations => Prompt::Places(PlaceList::RecentLocations),
             InterfaceAction::ChooseTheme => {
                 self.dispatch(Command::Theme(ThemeCommand::OpenChooser));
@@ -1334,6 +1385,12 @@ impl App {
             Chosen::Action(id) => self.run(id),
         }
     }
+    /// Stops the program of the configuration in the list's row `at`, if one runs.
+    fn navigation_stop(&mut self, at: usize) {
+        let Some(&index) = self.navigation_order().get(at) else { return };
+        let stop = self.session.state().navigation().and_then(|n| self.session.navigation_stop(n.revision, index));
+        if let Some(stop) = stop { self.dispatch(stop); }
+    }
     fn choose_open_project(&mut self,choice:code_core::projects::OpenChoice) {
         if let Some(prompt)=self.session.open_project_prompt() { let ticket=prompt.ticket; self.dispatch(Command::ChooseOpenProject {ticket,choice}); }
     }
@@ -1357,6 +1414,8 @@ impl App {
         if let Some(modal) = self.modal.take() {
             match modal.kind {
                 Prompt::Themes => self.dispatch(Command::PreviewTheme(None)),
+                Prompt::RunDialog { .. } => self.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel))),
+                Prompt::Evaluate { .. } => self.dispatch(Command::Debug(code_core::session::DebugCommand::CloseEvaluate)),
                 Prompt::Navigation => self.dispatch(Command::CloseSearchEverywhere),
                 Prompt::ServerRuntime => self.dispatch(Command::CloseServerRuntime),
                 Prompt::Details { kind: Details::Terminal(ticket), .. } => self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: false }),
@@ -1599,6 +1658,8 @@ impl App {
     pub fn modal_title(&self) -> String {
         self.modal.as_ref().map_or_else(String::new, |m| {
             match &m.kind {
+                Prompt::RunDialog { .. } => "Run/Debug Configurations",
+                Prompt::Evaluate { .. } => "Evaluate",
                 Prompt::LanguageServer => "Language server status · ↑↓ scroll · Enter runs action",
                 Prompt::Context { .. } | Prompt::Menu(_) => "",
                 Prompt::Open => "Open file · enter path",
@@ -1741,6 +1802,7 @@ impl App {
                         self.dispatch(Command::TrustFocus(code_core::session::FocusMove::Reset));
                     }
                     self.edit_prompt(&text, false);
+                } else if self.debug_evaluate_edit(lenz_content::field_edit::Command::Insert(text.clone())) {
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
                 } else if self.session.state().active().and_then(|tab| self.session.state().csv(tab.id())).is_some() {
@@ -1755,10 +1817,10 @@ impl App {
             // The pointer ends a first tap; with Shift held (a Shift-click or drag) that Shift is not a tap.
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
-                let before = (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                let before = (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover, self.tool_hover);
                 self.mouse(mouse);
-                // A find mark's tooltip shows or goes as the pointer moves.
-                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                // A find mark's tooltip shows or goes as the pointer moves, and the faint breakpoint, and a debug tool's.
+                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover, self.tool_hover);
             }
             Event::Mouse(mouse) => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
@@ -1788,6 +1850,8 @@ impl App {
     fn edit_prompt(&mut self, text: &str, backspace: bool) { self.type_field(text, backspace); }
     // Callers require an open modal; branches that dismiss or replace it return before accessing it again.
     fn modal_key(&mut self, key: KeyEvent) {
+        if self.run_dialog_key(key) { return; }
+        if self.evaluate_key(key) { return; }
         // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
         // (Ctrl+H deletes a word there).
         if let Some(Modal { kind: Prompt::Find, secondary_focus, capture: None, .. }) = &self.modal && let Some(press) = key_press(key) {
@@ -2083,6 +2147,11 @@ impl App {
                 return;
             }
         }
+        // Stop's key stops the highlighted configuration's program; the list stays.
+        if kind == Prompt::Navigation && key_press(key).and_then(|press| self.session.key_command(&press)) == Some(CommandId::StopLaunch) {
+            if let Some(at) = self.modal.as_ref().map(|m| m.at) { self.navigation_stop(at); }
+            return;
+        }
         if kind == Prompt::Navigation && control {
             let shift = key.modifiers.contains(KeyModifiers::SHIFT);
             let scope = match (key.code, shift, alt) {
@@ -2155,7 +2224,7 @@ impl App {
             KeyCode::Enter => self.accept(),
             KeyCode::Tab | KeyCode::BackTab if kind == Prompt::Navigation => {
                 if let Some(search) = self.session.state().navigation() {
-                    if search.scope == Scope::Recent {
+                    if search.scope.standalone() {
                         return;
                     }
                     let at = Scope::ALL
@@ -2881,6 +2950,11 @@ impl App {
         if key.code == KeyCode::Esc && key.modifiers.is_empty() && self.session.workspace_busy() {
             self.dispatch(Command::CancelWorkspaceEdit); return;
         }
+        // The debug view's evaluate line and variables take their keys before the keymap's (Alt+Enter watches).
+        if self.modal.is_none() && !self.log_focus && self.focus == Focus::Results && self.debug_focus != crate::debug_panel::DebugFocus::List
+            && self.debug_panel_key(key) {
+            return;
+        }
         // The welcome screen: Up/Down choose a row, Enter runs it.
         if self.modal.is_none() && !self.log_focus && self.focus == Focus::Text && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter) && !self.session.state().start_items().is_empty()
@@ -3094,6 +3168,9 @@ impl App {
         }
         // In the results panel Tab turns an outline into the server's symbols and back, and a hierarchy around, as
         // in the desktop; elsewhere it moves the keys between panels.
+        if self.focus == Focus::Results && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && self.debug_panel_key(key) {
+            return;
+        }
         if key.code == KeyCode::Tab && !shift && self.focus == Focus::Results && let Some(id) = self.results_tab_command() {
             self.run(id);
             return;
@@ -3119,6 +3196,9 @@ impl App {
         // Ctrl reaches the text only with the caret keys (word and document motions, a row's scroll).
         let caret_key = matches!(key.code, KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End);
         if ctrl && !(self.focus == Focus::Text && !alt && caret_key) {
+            return;
+        }
+        if self.focus == Focus::Results && self.debug_panel_key(key) {
             return;
         }
         match self.focus {
@@ -3357,6 +3437,7 @@ impl App {
         match row {
             Row::Dir { dir, .. } => self.dispatch(Command::ToggleResultGroup(Group::Dir(dir))),
             Row::File { path, .. } => self.dispatch(Command::ToggleResultGroup(Group::File(path))),
+            Row::Hit(index) if self.session.state().debug_hit_acts(index) => self.dispatch(Command::OpenResult(index)),
             Row::Hit(index) if open => {
                 self.dispatch(Command::OpenResult(index));
                 self.focus = Focus::Text;
@@ -3373,8 +3454,16 @@ impl App {
             }
         }
     }
+    /// The line whose breakpoint a click at (`x`, `y`) adds or removes: on its number or the breakpoints' column.
+    fn breakpoint_target(&self, x: u16, y: u16) -> Option<(u8, usize)> {
+        self.layout.panes.iter().filter(|p| !p.preview).find_map(|pane| {
+            let over = pane.debug_x == Some(x) || pane.debug_numbers.as_ref().is_some_and(|r| r.contains(&x));
+            over.then(|| pane.debug_rows.iter().find(|(row, _)| *row == y).map(|&(_, line)| (pane.pane, line))).flatten()
+        })
+    }
+
     fn hover_at(&mut self, x: u16, y: u16) {
-        let target = if self.session.state().documentation_on_hover() && self.modal.is_none() {
+        let target = if self.session.state().hover_asks() && self.modal.is_none() {
             self.layout
                 .panes
                 .iter()
@@ -3595,7 +3684,8 @@ impl App {
             self.drag = None;
             return;
         }
-        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && y + 1 == self.layout.results.y && self.layout.results.height > 0
+        // The results panel's heading (above the Debug window's tabs too) drags its height.
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && y == self.layout.results_panel.y && self.layout.results_panel.height > 0
             && x >= self.layout.reading.x && x < self.layout.reading.right() && !self.layout.controls.iter().any(|(_, c)| c.contains(point))
         {
             let main = self.layout.reading.union(self.layout.results);
@@ -3662,6 +3752,11 @@ impl App {
             let find_hover = self.modal.as_ref().filter(|m| m.kind == Prompt::Find)
                 .and_then(|_| self.layout.find_marks.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id));
             self.find_hover = find_hover;
+            self.breakpoint_hover = if self.modal.is_none() { self.breakpoint_target(x, y) } else { None };
+            self.tool_hover = if self.modal.is_none() {
+                self.layout.controls.iter().find(|(id, r)| r.contains(point) && (*id == CommandId::ChooseDebugSession || code_core::session::DebugTool::of(*id).is_some())).map(|(id, _)| *id)
+                    .or_else(|| self.layout.stripe.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id))
+            } else { None };
             self.hover_at(x, y);
             return;
         }
@@ -3673,6 +3768,15 @@ impl App {
                 let ticket = *ticket;
                 self.modal = None;
                 self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: index == 0 });
+                return;
+            }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.run_dialog_click(point.x, point.y) { return; }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.evaluate_click(point.x, point.y, false) { return; }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && self.evaluate_right_click(point.x, point.y) { return; }
+            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && self.run_dialog_wheel(event.kind == MouseEventKind::ScrollDown) { return; }
+            // The wheel in the Evaluate window scrolls its answer; drawing keeps it in range.
+            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
+                self.evaluate_top.0 = if event.kind == MouseEventKind::ScrollDown { self.evaluate_top.0.saturating_add(3) } else { self.evaluate_top.0.saturating_sub(3) };
                 return;
             }
             if self.form_text().is_some() && matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
@@ -3747,6 +3851,11 @@ impl App {
                     .find(|(_, r)| r.contains(point))
                 {
                     self.navigation_scope(*scope);
+                    return;
+                }
+                if let Some((at, _)) = self.layout.navigation_stops.iter().find(|(_, r)| r.contains(point)).copied() {
+                    if let Some(modal) = &mut self.modal { modal.at = at; }
+                    self.navigation_stop(at);
                     return;
                 }
                 if self.layout.modal_rows.contains(point) {
@@ -3906,6 +4015,11 @@ impl App {
         }
         #[cfg(feature = "ai")]
         if self.canvas_mouse(event) { return; }
+        // The wheel over the variables (the console, the breakpoints) scrolls them; drawing keeps it in range.
+        if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && self.debug_shown() && self.layout.debug_pane.area.contains(point) {
+            self.debug_pane_top = if event.kind == MouseEventKind::ScrollDown { self.debug_pane_top.saturating_add(3) } else { self.debug_pane_top.saturating_sub(3) };
+            return;
+        }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {
@@ -3977,7 +4091,13 @@ impl App {
                 self.focus = Focus::Text;
                 self.dispatch(Command::FocusPane(pane));
             }
-            self.run(id);
+            // The run widget's Rerun and Stop are its own program's.
+            // The debug toolbar's are the shown program's.
+            let on = if self.layout.run_widget.contains(point) { Some(On::Chosen) } else { (self.debug_shown() && code_core::session::DebugTool::of(id).is_some()).then_some(On::Session) };
+            match on.and_then(|on| id.on(on)) {
+                Some(command) => self.dispatch(command),
+                None => self.run(id),
+            }
             return;
         }
         // A code block's Copy in a preview: the press chooses that block, then the shared command copies it.
@@ -4048,6 +4168,7 @@ impl App {
                 }
                 return;
             }
+            if !drag && self.debug_pane_click(x, y, false) { return; }
             if !drag && self.layout.results.contains(point) {
                 let row = self.results_top + y.saturating_sub(self.layout.results.y) as usize;
                 if self
@@ -4085,6 +4206,17 @@ impl App {
                 }
                 if pane.source_view(self).is_none() {
                     continue;
+                }
+                // A click in the breakpoints' column, or on the line number, adds or removes the line's breakpoint.
+                if !drag
+                    && (pane.debug_x == Some(x) || pane.debug_numbers.as_ref().is_some_and(|r| r.contains(&x)))
+                    && let Some(&(_, line)) = pane.debug_rows.iter().find(|(row, _)| *row == y)
+                {
+                    let pane = pane.pane;
+                    self.dispatch(Command::FocusPane(pane));
+                    self.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+                    self.focus = Focus::Text;
+                    return;
                 }
                 // A click on a test's run control runs that test (the core refuses while a run is in progress or the
                 // draft has unsaved edits), checked against the shown tab's controls now, not only the last frame.
@@ -4383,6 +4515,16 @@ impl App {
     }
 
     fn context_menu(&mut self, x: u16, y: u16) {
+        // A variable's row in the debug view: selected, with its menu.
+        if self.debug_shown() && let Some(i) = self.layout.debug_pane.rows.iter().find(|(r, ..)| r.contains((x, y).into())).map(|(_, i, _)| *i)
+            && matches!(self.session.state().debug_pane().get(i), Some(code_core::session::PaneRow::Variable { .. })) {
+            self.focus = Focus::Results;
+            self.debug_focus = crate::debug_panel::DebugFocus::Pane;
+            self.dispatch(Command::Debug(code_core::session::DebugCommand::PaneSelect(i)));
+            let entries = self.session.state().debug_value_menu();
+            self.prompt(Prompt::Context { x, y, entries });
+            return;
+        }
         if let Some((pane, tab)) = self.layout.panes.iter().find_map(|p| p.tabs.iter().find(|(_, r)| r.contains((x, y).into())).map(|(id, _)| (p.pane, *id))) {
             self.dispatch(Command::FocusPane(pane));
             self.dispatch(Command::ActivateTab(tab));
@@ -4472,10 +4614,10 @@ impl App {
         }
     }
     fn sync_install_prompt(&mut self) {
-        let install = self.session.state().server_install().map(|m| m.text());
+        let install = self.session.state().server_install().map(|m| (m.title(),m.text()));
         match (install, &mut self.modal) {
-            (Some(text),Some(Modal {kind:Prompt::Details {kind:Details::Install,body,..},..})) => *body=text,
-            (Some(body),None) => self.prompt(Prompt::Details {title:"Install language server",body,logo:false,kind:Details::Install}),
+            (Some((_,text)),Some(Modal {kind:Prompt::Details {kind:Details::Install,body,..},..})) => *body=text,
+            (Some((title,body)),None) => self.prompt(Prompt::Details {title,body,logo:false,kind:Details::Install}),
             (None,Some(Modal {kind:Prompt::Details {kind:Details::Install,..},..})) => self.modal=None,
             _=>{}
         }

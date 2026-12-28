@@ -1,0 +1,18 @@
+[package]
+name = "tree-sitter-antt"
+description = "AnTT grammar for tree-sitter, from its authors' sources"
+version = "0.1.0"
+license = "Apache-2.0"
+repository = "https://github.com/anthropics/rattle"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

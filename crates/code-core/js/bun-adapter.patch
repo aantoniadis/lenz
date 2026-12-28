@@ -1,0 +1,152 @@
+What Lenz changes in Bun's debug adapter: a breakpoint on the first statement of a file stops, also when that is in a function;
+the files a program imports have their breakpoints before its first statement; breakpoints may change before their file comes.
+Bun's own puts a placeholder on the first statement of each file, lets the program run on from there, and has the breakpoint in
+that same place refused.
+
+--- a/bun-debug-adapter-protocol/src/debugger/adapter.ts
++++ b/bun-debug-adapter-protocol/src/debugger/adapter.ts
+@@ -165,6 +165,7 @@
+   breakpointId: string;
+   request?: DAP.SourceBreakpoint;
+   source?: Source;
++  at?: JSC.Debugger.Location;
+ };
+
+ type FutureBreakpoint = {
+@@ -297,6 +298,10 @@
+   #untitledDocPath?: string;
+   #bunEvalPath?: string;
+   #initialized?: InitializeRequest;
++  // Lenz: until the program's first statement; the placeholders being removed; the breakpoints being set.
++  #entering = false;
++  #placeholders = new Set<string>();
++  #setting: Promise<unknown> = Promise.resolve();
+
+   protected constructor(inspector: T, untitledDocPath?: string, bunEvalPath?: string) {
+     super();
+@@ -536,12 +541,27 @@
+     return capabilities;
+   }
+
+-  configurationDone(): void {
++  // Lenz: what is being set, for who has to wait for it.
++  #set<T>(setting: Promise<T>): Promise<T> {
++    this.#setting = Promise.allSettled([this.#setting, setting]);
++    return setting;
++  }
++
++  async configurationDone(): Promise<void> {
++    // Lenz: the program's files may come before the answers to what was set.
++    await this.#setting;
++
+     // If the client requested that `noDebug` mode be enabled,
+     // then we need to disable all breakpoints and pause on statements.
+     const active = !this.options?.noDebug;
+     this.send("Debugger.setBreakpointsActive", { active });
+
++    // Lenz: pause before the first statement. The files it imports are known by then, and get their breakpoints before they run.
++    if (active) {
++      this.#entering = true;
++      this.send("Debugger.pause");
++    }
++
+     // Tell the debugger that its ready to start execution.
+     this.send("Inspector.initialized");
+   }
+@@ -705,7 +725,7 @@
+
+     let breakpoints: Breakpoint[] | undefined;
+     if (path) {
+-      breakpoints = await this.#setBreakpointsByUrl(path, requests, true);
++      breakpoints = await this.#set(this.#setBreakpointsByUrl(path, requests, true));
+     } else if (sourceReference) {
+       const source = this.#getSourceIfPresent(sourceReference);
+       if (source) {
+@@ -729,6 +749,12 @@
+     // If the breakpoint is resolved in the future, a `Debugger.breakpointResolved` event
+     // will be emitted and each of these breakpoint requests can be retried.
+     if (!source) {
++      // Lenz: a file has one placeholder, for the breakpoints it was given last.
++      for (const [id, futures] of [...this.#futureBreakpoints]) {
++        if (futures[0]?.url === url) this.#unsetBreakpoint(id);
++      }
++      if (!requests.length) return [];
++
+       let result;
+       try {
+         result = await this.send("Debugger.setBreakpointByUrl", {
+@@ -896,6 +922,7 @@
+       request,
+       ...originalLocation,
+       verified: !!source,
++      at: location,
+     };
+
+     breakpoints.push(breakpoint);
+@@ -1336,7 +1363,11 @@
+       const requests = futureBreakpoints.map(({ breakpoint }) => breakpoint);
+
+       const oldBreakpoints = this.#getBreakpointsById(breakpointId);
+-      const breakpoints = await this.#setBreakpointsByUrl(url, requests);
++
++      // Lenz: remove the placeholder first. A breakpoint in its place would be refused.
++      this.#placeholders.add(breakpointId);
++      this.#unsetBreakpoint(breakpointId).then(() => this.#placeholders.delete(breakpointId));
++      const breakpoints = await this.#set(this.#setBreakpointsByUrl(url, requests));
+
+       for (let i = 0; i < breakpoints.length; i++) {
+         const breakpoint = breakpoints[i];
+@@ -1351,8 +1382,6 @@
+         });
+       }
+
+-      // Finally, remove the placeholder breakpoint.
+-      await this.#unsetBreakpoint(breakpointId);
+       return;
+     }
+
+@@ -1377,9 +1406,43 @@
+     // TODO: update breakpoints?
+   }
+
+-  ["Debugger.paused"](event: JSC.Debugger.PausedEvent): void {
++  // Lenz: whether a breakpoint of the client's is where the program paused for the adapter, and stops there. The program
++  // is past the check for those by then.
++  // shortcut: a hit there is not counted for a hit condition, count it when files loaded late need that.
++  async #stopsAt({ callFrameId, location }: JSC.Debugger.CallFrame): Promise<boolean> {
++    const evaluate = (expression: string) => this.send("Debugger.evaluateOnCallFrame", { callFrameId, expression });
++    for (const { request, at } of [...this.#breakpoints.values()].flat()) {
++      if (!request || !at || at.scriptId !== location.scriptId) continue;
++      if (at.lineNumber !== location.lineNumber || at.columnNumber !== location.columnNumber) continue;
++
++      const { condition, hitCondition, logMessage } = request;
++      if (condition) {
++        const { result, wasThrown } = await evaluate(`!!(${condition})`);
++        if (wasThrown || !result.value) continue;
++      }
++      if (hitConditionToIgnoreCount(hitCondition)) continue;
++      if (!logMessage) return true;
++      await evaluate(logMessageToExpression(logMessage)!);
++    }
++    return false;
++  }
++
++  async ["Debugger.paused"](event: JSC.Debugger.PausedEvent): Promise<void> {
+     const { reason, callFrames, asyncStackTrace, data } = event;
+
++    // Lenz: a pause of the adapter's own, not one the client asked for.
++    const placeholder = reason === "Breakpoint" && this.#placeholders.has((data as JSC.Debugger.BreakpointPauseReason).breakpointId);
++    const own = placeholder || (this.#entering && reason === "PauseOnNextStatement" && !this.#stopped);
++    this.#entering = false;
++    if (own) {
++      await this.#setting;
++      if (!(await this.#stopsAt(callFrames[0]))) {
++        this.send("Debugger.resume");
++        return;
++      }
++      this.#stopped = "breakpoint";
++    }
++
+     this.#stackFrames.length = 0;
+     this.#stopped ||= stoppedReason(reason);
+     for (const callFrame of callFrames) {

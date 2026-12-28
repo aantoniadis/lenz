@@ -102,6 +102,8 @@ pub(crate) fn build(tab: &Tab, view: Option<&crate::session::View<'_>>, project:
             }
         }
         None if tab.untitled() => crumbs.push(Crumb::File { name: tab.title().into() }),
+        // Its address names no folders of this computer.
+        None if let Some(source) = tab.retrieved() => crumbs.push(Crumb::File { name: source.name().into() }),
         None => {
             let mut path = std::path::PathBuf::new();
             let parts: Vec<_> = tab.source.components().collect();

@@ -181,6 +181,8 @@ fn create_test_writes_the_generators_test_and_opens_it() {
     assert_eq!(std::fs::read_to_string(&made).unwrap(), "require \"rails_helper\"\n\nRSpec.describe Admin::UserProfile do\nend\n");
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == made));
     assert!(!s.state().active().unwrap().untitled());
+    settle(&mut s, |s| s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("RSpec.describe Admin::UserProfile do"), "where its first test goes: {:?}", before_caret(&s));
     assert_eq!(s.state().tree_reveal().map(|(path, _)| path), Some("spec/models/admin/user_profile_spec.rb".into()));
     assert!(s.state().notices().iter().any(|m| m == "Created test spec/models/admin/user_profile_spec.rb"));
 
@@ -191,6 +193,74 @@ fn create_test_writes_the_generators_test_and_opens_it() {
     // Running it again creates nothing: the test now exists.
     s.dispatch(Command::CreateTest);
     assert!(s.state().notices().iter().any(|m| m.contains("already has a test, spec/models/admin/user_profile_spec.rb")), "{:?}", s.state().notices());
+}
+
+/// The text before the caret, once the new file has the keys.
+fn before_caret(s: &Session) -> String {
+    let doc = s.state().current_source().unwrap();
+    let at = s.state().selection().map_or(0, |s| s.head);
+    doc.range(0..at).unwrap().into_owned()
+}
+
+#[test]
+fn create_test_makes_a_go_test_beside_its_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    // Neither language has declarations to wait for.
+    let open = |s: &mut Session, path: &Path| {
+        s.dispatch(Command::Open(path.to_owned()));
+        settle(s, |s| s.state().current_source().is_some_and(|d| d.source() == path));
+    };
+    let source = "// Package store sells.\npackage store\n\nfunc Get() {}\n";
+    let mut s = project_with(&root, &[("x.py", "def x(): pass\n"), ("api/go.mod", "module m\n"), ("api/store/http_client.go", source), ("api/store/cart.zig", "\n"), ("api/store/empty.go", "\n")], "x.py");
+    open(&mut s, &root.join("api/store/http_client.go"));
+    assert_eq!(s.disabled(CommandId::CreateTest), None);
+    let text = |package: &str| format!("package {package}\n\nimport \"testing\"\n\nfunc TestHttpClient(t *testing.T) {{\n\t\n}}\n");
+    assert_eq!(s.create_test_proposal(), Ok(("api/store/http_client_test.go".to_owned(), text("store"))));
+    // What the editor holds counts, saved or not.
+    let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
+    let at = source.find("store\n").unwrap();
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: at..at + 5, text: "shop".into() }], kind: crate::text::EditKind::Paste });
+    assert_eq!(s.create_test_proposal().unwrap().1, text("shop"));
+    for (bad, why) in [("api/store/client.go", "A Go test's name ends with _test.go"), ("api/store/client_test.rb", "A Go test's name ends with _test.go")] { assert_eq!(s.create_test_refusal(bad).as_deref(), Some(why)) }
+    s.dispatch(Command::CreateTest);
+    let made = root.join("api/store/http_client_test.go");
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), text("shop"));
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == made));
+    settle(&mut s, |s| s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("{\n\t"), "in the function: {:?}", before_caret(&s));
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("This file is a test"));
+    open(&mut s, &root.join("api/store/empty.go"));
+    assert_eq!(s.create_test_proposal(), Err("no test can be proposed for this file".to_owned()));
+    open(&mut s, &root.join("api/store/cart.zig"));
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
+}
+
+#[test]
+fn create_test_makes_a_java_test_named_for_the_path_it_gets() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    let mut s = project_with(&root, &[("x.py", "def x(): pass\n"), ("pom.xml", "<project/>"), ("src/main/java/shop/Cart.java", "package shop;\n\nclass Cart {}\n"), ("src/main/java/shop/Tax.java", "package shop;\n\nclass Tax {}\n")], "x.py");
+    let open = |s: &mut Session, rel: &str| {
+        let path = root.join(rel);
+        s.dispatch(Command::Open(path.clone()));
+        settle(s, |s| s.state().current_source().is_some_and(|d| d.source() == path));
+    };
+    open(&mut s, "src/main/java/shop/Cart.java");
+    let (path, text) = s.create_test_proposal().unwrap();
+    assert_eq!(path, "src/test/java/shop/CartTest.java");
+    assert_eq!(s.create_test_refusal("src/test/java/shop/CartIT.java").as_deref(), Some("A Java or Kotlin test's name is …Test, …Tests, …TestCase or Test…, before .java or .kt"));
+    s.dispatch(Command::CreateTest);
+    assert_eq!(std::fs::read_to_string(root.join(&path)).unwrap(), text);
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join(&path)) && s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("void test() {\n        "), "{:?}", before_caret(&s));
+    // Java wants a file's class to have its name and its package that of its folder.
+    open(&mut s, "src/main/java/shop/Tax.java");
+    s.dispatch(Command::CreateTestAt { path: "src/test/java/shop/tax/TaxTests.java".into() });
+    let made = std::fs::read_to_string(root.join("src/test/java/shop/tax/TaxTests.java")).unwrap();
+    assert!(made.starts_with("package shop.tax;\n") && made.contains("\nclass TaxTests {\n"), "{made}");
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source().ends_with("TaxTests.java")) && s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("void test() {\n        "), "{:?}", before_caret(&s));
 }
 
 #[test]
@@ -235,9 +305,9 @@ fn create_test_uses_the_nearest_gemfiles_project_and_never_replaces_a_file() {
     assert!(s.state().notices().iter().any(|m| m.starts_with("Create Test: ") && m.contains("lexer_test.rb") && m.ends_with("Nothing was created.")), "{:?}", s.state().notices());
 
     open_and_settle(&mut s, &root.join("README.md"));
-    assert_eq!(s.disabled(CommandId::CreateTest), Some("Not a Ruby file"));
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
     s.dispatch(Command::CreateTest);
-    assert!(s.state().notices().iter().any(|m| m == "Create Test: Not a Ruby file"));
+    assert!(s.state().notices().iter().any(|m| m == "Create Test: Lenz cannot create tests for this kind of file yet"));
 }
 
 #[test]
@@ -258,4 +328,68 @@ fn create_test_proposes_a_path_that_can_be_edited_but_stays_inside_the_project()
     s.dispatch(Command::CreateTestAt { path: "spec/unit/parser_spec.rb".into() });
     assert_eq!(std::fs::read_to_string(root.join("spec/unit/parser_spec.rb")).unwrap(), text);
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("spec/unit/parser_spec.rb")));
+}
+
+/// Where Rust's tests go: into the file they are about, as an edit that is not saved.
+#[test]
+fn a_rust_test_module_goes_into_the_open_file() {
+    const MODULE: &str = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn () {\n    }\n}\n";
+    let crlf = MODULE.replace('\n', "\r\n");
+    for (name, source, added) in [
+        ("whole", "pub fn total() {}\n", format!("\n{MODULE}")), ("no_end", "pub fn total() {}", format!("\n\n{MODULE}")), ("empty", "", MODULE.to_owned()),
+        ("blank", "pub fn total() {}\n\n", MODULE.to_owned()), ("crlf", "pub fn total() {}\r\n", format!("\r\n{crlf}")),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let file = root.join("src/cart.rs");
+        let mut s = project_with(&root, &[("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/lib.rs", "mod cart;\n"), ("src/cart.rs", source)], "src/lib.rs");
+        s.enable_text_input_for_test();
+        super::js_tests::open(&mut s, &file);
+        settle(&mut s, |s| s.state().active().unwrap().tests.is_some());
+        assert_eq!(s.disabled(CommandId::CreateTest), None);
+        assert!(s.create_test_proposal().is_err(), "there is no path to ask for");
+        s.dispatch(Command::CreateTest);
+        assert!(s.state().messages.iter().any(|m| m == "Added mod tests to src/cart.rs. Undo takes it back"), "{:?}", s.state().messages);
+        let text = |s: &Session| { let doc = s.state().current_source().unwrap(); doc.range(0..doc.len_bytes()).unwrap().into_owned() };
+        assert_eq!(text(&s), format!("{source}{added}"), "{name}");
+        assert!(before_caret(&s).ends_with("    fn "), "{name}: {:?}", before_caret(&s));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source, "nothing is saved");
+        let tab = s.state().active().unwrap().id();
+        s.dispatch(Command::Undo { tab });
+        assert_eq!(text(&s), source, "{name}: one Undo");
+        s.dispatch(Command::Redo { tab });
+        assert_eq!(text(&s), format!("{source}{added}"), "{name}: one Redo");
+    }
+}
+
+#[test]
+fn a_file_with_tests_shows_them() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let has = "pub fn total() {}\n\n#[cfg(test)]\nmod checks {}\n";
+    let mut s = project_with(&root, &[
+        ("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/lib.rs", "mod has;\n"), ("src/has.rs", has), ("src/broken.rs", "pub fn total( {\n"), ("tests/api.rs", "\n"),
+        ("tests/common/mod.rs", "\n"), ("examples/demo.rs", "fn main() {}\n"), ("benches/fast.rs", "\n"), ("build.rs", "fn main() {}\n"),
+    ], "src/lib.rs");
+    s.enable_text_input_for_test();
+    let create = |s: &mut Session, file: &str| {
+        super::js_tests::open(s, &root.join(file));
+        settle(s, |s| s.state().active().unwrap().tests.is_some());
+        let before = s.state().current_source().unwrap().key();
+        s.dispatch(Command::CreateTest);
+        assert_eq!(s.state().current_source().unwrap().key(), before, "{file}: no edit");
+        super::run_debug::said(s).to_owned()
+    };
+    assert_eq!(create(&mut s, "src/has.rs"), "src/has.rs has a test module already");
+    assert_eq!(s.caret_line(s.state().active().unwrap()), Some(3));
+    for (file, why) in [
+        ("src/broken.rs", "Lenz cannot see yet whether this file has tests"), ("tests/api.rs", "This file is a test"), ("tests/common/mod.rs", "This file is a test"),
+        ("examples/demo.rs", "cargo test does not run tests in this file"), ("benches/fast.rs", "cargo test does not run tests in this file"), ("build.rs", "cargo test does not run tests in this file"),
+    ] { assert_eq!(create(&mut s, file), format!("Create Test: {why}"), "{file}") }
+    // As every other edit it is refused where the text is only read; what is there is shown.
+    for (file, expected) in [("src/lib.rs", "Create Test: Read-only mode is on"), ("src/has.rs", "src/has.rs has a test module already")] {
+        super::js_tests::open(&mut s, &root.join(file));
+        s.dispatch(Command::SetReadOnly(true));
+        assert_eq!(create(&mut s, file), expected);
+    }
 }

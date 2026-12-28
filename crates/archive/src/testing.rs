@@ -19,8 +19,10 @@ pub fn tar(compression: Compression, files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut header = ::tar::Header::new_gnu();
         header.set_size(content.len() as u64);
         header.set_mode(0o644);
+        // `append_data` refuses a path that leaves the archive, which another tool may still write.
+        if path.contains("..") { header.as_gnu_mut().unwrap().name[..path.len()].copy_from_slice(path.as_bytes()); }
         header.set_cksum();
-        builder.append_data(&mut header, path, *content).unwrap();
+        if path.contains("..") { builder.append(&header, *content).unwrap() } else { builder.append_data(&mut header, path, *content).unwrap() }
     }
     let raw = builder.into_inner().unwrap();
     crate::codecs::encode(compression, &raw, None, crate::Limits::default(), &|| false).unwrap()

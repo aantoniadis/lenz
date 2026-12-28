@@ -47,7 +47,7 @@ pub(crate) struct TrustPrompt {
 
 /// What Restricted mode keeps off, for the dialog the user opens rather than a held-back tool.
 const KEPT_OFF: [&str; 2] = [
-    "language servers that run the project's code: rust-analyzer (build scripts and proc macros), typescript-language-server (the project's TypeScript and its plugins), Ruby LSP (Bundler and add-ons), Eclipse JDT LS and Kotlin LSP (Maven and Gradle builds) and gopls (the go command)",
+    "language servers that run the project's code: rust-analyzer (build scripts and proc macros), typescript-language-server (the project's TypeScript and its plugins), Ruby LSP (Bundler and add-ons), Eclipse JDT LS and Kotlin LSP (Maven and Gradle builds), gopls (the go command) and Blood's (the version of Blood that the project names)",
     "the project's own programs: typescript-go's node_modules/.bin/tsc, a configured Python environment's interpreter, ruff and black, and the erb_lint and haml-lint formatters",
 ];
 

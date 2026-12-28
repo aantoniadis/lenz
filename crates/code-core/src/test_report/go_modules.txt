@@ -1,0 +1,169 @@
+-- spike/cmd/api/main.go --
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"example.com/spike/store"
+)
+
+type visitor struct {
+	name string
+	tags map[string]int
+	next *visitor
+}
+
+func greet(v *visitor) string {
+	line := "hello " + v.name // a comment naming err
+	total := store.Total([]float64{1.5, 2.25})
+	err := errors.New("no error, only a value")
+	fmt.Println(line, total, err)
+	return line
+}
+
+func main() {
+	fmt.Println("pid", os.Getpid(), "args", os.Args[1:], "env", os.Getenv("LOG"))
+	go func() {
+		for i := 0; ; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	v := &visitor{name: "Ada", tags: map[string]int{"a": 1, "b": 2}}
+	greet(v)
+	if len(os.Args) > 1 && os.Args[1] == "stdin" {
+		s := bufio.NewScanner(os.Stdin)
+		s.Scan()
+		fmt.Println("read", s.Text())
+	}
+	if len(os.Args) > 1 && os.Args[1] == "panic" {
+		var w *visitor
+		fmt.Println(w.name)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		for i := 0; ; i++ {
+			greet(v)
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	os.Exit(3)
+}
+-- spike/go.mod --
+module example.com/spike
+
+go 1.27
+-- spike/internal/tax/tax_test.go --
+package tax
+
+import "testing"
+
+func TestPanics(t *testing.T) {
+	var m map[string]int
+	m["a"] = 1
+}
+
+func TestNever(t *testing.T) {}
+-- spike/store/store.go --
+package store
+
+func Total(prices []float64) float64 {
+	sum := 0.0
+	for _, p := range prices {
+		sum += p
+	}
+	return sum
+}
+-- spike/store/store_test.go --
+package store
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestTotal(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   []float64
+		want float64
+	}{{"empty", nil, 0}, {"two prices", []float64{1, 2}, 3}, {"wrong", []float64{1}, 9}} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Total(c.in); got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+	t.Run("literal/name", func(t *testing.T) {
+		t.Log("a log line")
+		fmt.Println("printed")
+	})
+}
+
+func TestSkipped(t *testing.T) { t.Skip("not today") }
+
+func TestParallel(t *testing.T) {
+	t.Run("a", func(t *testing.T) { t.Parallel(); fmt.Print("no newline") })
+	t.Run("b", func(t *testing.T) { t.Parallel(); t.Error("b failed\nsecond line") })
+}
+
+func ExampleTotal() {
+	fmt.Println(Total([]float64{1}))
+	// Output: 1
+}
+
+func FuzzTotal(f *testing.F) {
+	f.Add(1.0)
+	f.Fuzz(func(t *testing.T, x float64) { Total([]float64{x}) })
+}
+
+func BenchmarkTotal(b *testing.B) {
+	for b.Loop() {
+		Total([]float64{1})
+	}
+}
+-- probe/a/a_test.go --
+package a
+
+import "testing"
+
+func TestOk(t *testing.T) {}
+func TestTable(t *testing.T) {
+	for _, n := range []string{"one", "two words"} {
+		t.Run(n, func(t *testing.T) {
+			if n == "one" {
+				t.Fatalf("bad %s\nmore", n)
+			}
+		})
+	}
+}
+-- probe/b/b_test.go --
+package b
+
+import "testing"
+
+func TestB(t *testing.T) { x }
+-- probe/c/c_test.go --
+package c
+
+import (
+	"os"
+	"testing"
+)
+
+func TestExit(t *testing.T) { os.Exit(4) }
+-- probe/d/d_test.go --
+package d
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSlow(t *testing.T) { time.Sleep(3 * time.Second) }
+-- probe/go.mod --
+module example.com/probe
+
+go 1.26

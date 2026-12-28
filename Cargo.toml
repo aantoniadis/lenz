@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/content", "crates/archive", "crates/gpui", "crates/app", "crates/tui", "crates/code-core", "crates/code-gui", "crates/code-tui", "crates/launcher", "crates/terminal-ui", "crates/sql-core", "crates/sql-tui", "crates/sql-gui", "crates/agent"]
-exclude = ["vendor/gpui_platform_linux"]
+members = ["crates/engine", "crates/content", "crates/archive", "crates/gpui", "crates/app", "crates/tui", "crates/code-core", "crates/code-gui", "crates/code-tui", "crates/launcher", "crates/terminal-ui", "crates/sql-core", "crates/sql-tui", "crates/sql-gui", "crates/agent", "crates/debug-core"]
+exclude = ["vendor/gpui_platform_linux", "vendor/tree-sitter-blood", "vendor/tree-sitter-antt"]
 
 [workspace.package]
 edition = "2024"

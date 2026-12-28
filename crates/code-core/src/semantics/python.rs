@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::run_config::Own;
+
 /// An environment the configuration names, found on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configured {
@@ -32,30 +34,53 @@ impl Configured {
 }
 
 const BIN: &str = if cfg!(windows) { "Scripts" } else { "bin" };
+const PYTHON: &str = if cfg!(windows) { "python.exe" } else { "python" };
 const AFTER: &str = "then choose Restart Language Server";
+const OTHER: &str = ". Lenz does not start Pyright with another environment: ";
+
+/// An environment that is configured but cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken {
+    /// What is wrong, why Pyright does not start with another, and what to do.
+    pub text: String,
+    /// The same for a program that would run with it.
+    pub run: String,
+}
+
+impl Broken {
+    fn new(what: String, pyright: &str, fix: &str) -> Self {
+        let mut letters = fix.chars();
+        let begun = letters.next().map(|c| c.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
+        Self { text: format!("{what}{pyright}{fix}, {AFTER}"), run: format!("{what}. {begun}") }
+    }
+}
+
+impl From<Broken> for String {
+    fn from(b: Broken) -> Self { b.text }
+}
 
 /// The environment configured for Pyright's workspace `root`: from `pyrightconfig.json`, else `[tool.pyright]` in
 /// `pyproject.toml` (`venvPath` and `venv`), else `pythonPath` in the provider's `settings` (its `python` section).
 /// `Ok(None)`: none is configured. `Err`: one is configured but missing or unreadable, with what to do. No
 /// configuration above `within` (the opened folder holding the root, else the root) is read.
-pub fn configured(root: &Path, settings: &Value, within: &Path) -> Result<Option<Configured>, String> {
+pub fn configured(root: &Path, settings: &Value, within: &Path) -> Result<Option<Configured>, Broken> {
     let setting = |key: &str| settings.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
     if let Some((file, venv_path, venv)) = config(root, within)? && let Some(venv) = venv {
         let base = file.parent().unwrap_or(root);
         let (folder, named) = match (&venv_path, setting("venvPath")) {
             (Some(p), _) => (base.join(p), p.clone()),
             (None, Some(p)) => (root.join(p), p.to_owned()),
-            (None, None) => return Err(format!("venv \"{venv}\" is set without venvPath in {}, so Pyright ignores it and would use the first python3 on its PATH instead. Set venvPath (usually \".\") beside it, {AFTER}", file.display())),
+            (None, None) => return Err(Broken::new(format!("venv \"{venv}\" is set without venvPath in {}", file.display()), ", so Pyright ignores it and would use the first python3 on its PATH instead. ", "Set venvPath (usually \".\") beside it")),
         };
         let prefix = super::provider::normalize(&folder.join(&venv));
         let source = format!("venv \"{venv}\" with venvPath \"{named}\" in {}", file.display());
         if !prefix.is_dir() {
-            return Err(format!("The configured Python environment {} does not exist ({source}). Lenz does not start Pyright with another environment: create it (for example `python3 -m venv {}`) or correct the setting, {AFTER}", prefix.display(), prefix.display()));
+            return Err(Broken::new(format!("The configured Python environment {} does not exist ({source})", prefix.display()), OTHER, &format!("create it (for example `python3 -m venv {}`) or correct the setting", prefix.display())));
         }
         let Some(packages) = site_packages(&prefix) else {
-            return Err(format!("{} is not a Python environment: it has no lib/python3.*/site-packages folder ({source}). Lenz does not start Pyright with another environment: recreate it or correct the setting, {AFTER}", prefix.display()));
+            return Err(Broken::new(format!("{} is not a Python environment: it has no lib/python3.*/site-packages folder ({source})", prefix.display()), OTHER, "recreate it or correct the setting"));
         };
-        let interpreter = prefix.join(BIN).join(if cfg!(windows) { "python.exe" } else { "python" });
+        let interpreter = prefix.join(BIN).join(PYTHON);
         return Ok(Some(Configured { prefix: Some(prefix), interpreter: Some(interpreter), packages: Some(packages), source, own: false }));
     }
     let Some(python) = setting("pythonPath") else { return Ok(None) };
@@ -63,12 +88,41 @@ pub fn configured(root: &Path, settings: &Value, within: &Path) -> Result<Option
     let python = root.join(python);
     let source = "python.pythonPath in Lenz's provider settings".to_owned();
     if !python.is_file() {
-        return Err(format!("The configured Python interpreter {} does not exist ({source}). Lenz does not start Pyright with another interpreter: correct the setting, {AFTER}", python.display()));
+        return Err(Broken::new(format!("The configured Python interpreter {} does not exist ({source})", python.display()), ". Lenz does not start Pyright with another interpreter: ", "correct the setting"));
     }
     // An interpreter inside a virtual environment (`<prefix>/bin/python`).
     let prefix = python.parent().and_then(Path::parent).filter(|p| p.join("pyvenv.cfg").is_file()).map(Path::to_owned);
     let packages = prefix.as_deref().and_then(site_packages);
     Ok(Some(Configured { prefix, interpreter: Some(python), packages, source, own }))
+}
+
+/// The Python that the project of the folder `dir`, inside the opened `root`, runs with: the environment configured for
+/// Pyright (`settings`: every provider's; what the user chose comes over it later), else the nearest `.venv` or `venv` from `dir` up to `root`. `vars`, the run's,
+/// get what activating that environment sets. `None`: the project names none. `Err`: it names one that cannot run.
+pub(crate) fn interpreter(dir: &Path, root: &Path, settings: &super::provider::Settings, vars: &mut Vec<(String, String)>) -> Result<Option<Own>, String> {
+    // Asked for as a file in the folder is.
+    let workspace = super::provider::python_root(&dir.join("run.py"), Some(root), None).unwrap_or_else(|| dir.to_owned());
+    let given = super::provider::PROVIDERS.iter().find(|p| p.id == "pyright").map(|p| settings.given(p, Some(&workspace))).unwrap_or_default();
+    let (prefix, program) = match configured(&workspace, &given, root).map_err(|b| b.run)? {
+        Some(Configured { interpreter: Some(program), prefix, .. }) => (prefix, program),
+        _ => {
+            let near = dir.ancestors().take_while(|d| d.starts_with(root)).flat_map(|d| [d.join(".venv"), d.join("venv")]);
+            let Some(prefix) = near.into_iter().find(|p| p.join("pyvenv.cfg").is_file()) else { return Ok(None) };
+            let program = prefix.join(BIN).join(PYTHON);
+            (Some(prefix), program)
+        }
+    };
+    let shown = program.strip_prefix(root).unwrap_or(&program).display().to_string();
+    // An environment whose Python was removed or updated away keeps a link to nothing.
+    if !program.is_file() { return Err(format!("{shown} does not exist. Create this Python environment again")) }
+    if let Some(bin) = program.parent().map(Path::to_owned) {
+        let own = super::provider::path_in(vars).map(ToOwned::to_owned).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&own))).map_err(|e| e.to_string())?;
+        vars.retain(|(k, _)| k != "PATH");
+        vars.push(("PATH".into(), path.to_string_lossy().into_owned()));
+    }
+    if let Some(prefix) = prefix { vars.push(("VIRTUAL_ENV".into(), prefix.to_string_lossy().into_owned())) }
+    Ok(Some(Own { program, shown }))
 }
 
 /// One line for Server Details: the environment Pyright uses for `root` (a configured one, else the first `python3`,
@@ -134,13 +188,18 @@ pub fn sent(mut settings: Value, root: &Path, trusted: Option<&Path>) -> Value {
     settings
 }
 
+/// The project's own file that names Pyright's environment for `root`, inside the opened folder `within`, if one does.
+pub(crate) fn names_environment(root: &Path, within: &Path) -> Option<PathBuf> {
+    config(root, within).ok()?.filter(|(_, _, venv)| venv.is_some()).map(|(file, ..)| file)
+}
+
 /// The configuration file Pyright reads for `root` and its `venvPath` and `venv`: `pyrightconfig.json` there, else
 /// `pyproject.toml` there with `[tool.pyright]`; a `pyproject.toml` without that section sends Pyright 1.1.414 to
 /// the nearest `pyrightconfig.json` above (seen in its log), so it does here.
 type Config = (PathBuf, Option<String>, Option<String>);
-fn config(root: &Path, within: &Path) -> Result<Option<Config>, String> {
-    let unreadable = |file: &Path, e: String| format!("Cannot read {} ({e}), so Lenz cannot tell which environment Pyright would use: correct it, {AFTER}", file.display());
-    let json = |file: PathBuf| -> Result<Option<Config>, String> {
+fn config(root: &Path, within: &Path) -> Result<Option<Config>, Broken> {
+    let unreadable = |file: &Path, e: String| Broken::new(format!("Cannot read {} ({e})", file.display()), ", so Lenz cannot tell which environment Pyright would use: ", "correct it");
+    let json = |file: PathBuf| -> Result<Option<Config>, Broken> {
         let text = read(&file).map_err(|e| unreadable(&file, e))?;
         let value: Value = serde_json::from_str(&strip_jsonc(&text)).map_err(|e| unreadable(&file, e.to_string()))?;
         let get = |k: &str| value.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -299,7 +358,7 @@ mod tests {
         write(root, "pyproject.toml", "[tool.pyright]\nvenv = \"dev\"\n");
         let found = configured(root, &json!({ "venvPath": "envs" }), root).unwrap().unwrap();
         assert_eq!(found.prefix.as_deref(), Some(dev.as_path()));
-        let none = configured(root, &Value::Null, root).unwrap_err();
+        let none = configured(root, &Value::Null, root).unwrap_err().text;
         assert!(none.contains("venv \"dev\" is set without venvPath") && none.contains("Pyright ignores it"), "{none}");
         // A pyproject without the section configures nothing; a pyrightconfig.json beside it wins.
         write(root, "pyproject.toml", "[project]\nname = \"x\"\n");
@@ -314,18 +373,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let config = write(root, "pyrightconfig.json", "{ \"venvPath\": \".\", \"venv\": \"gone\" }");
-        let why = configured(root, &Value::Null, root).unwrap_err();
+        let why = configured(root, &Value::Null, root).unwrap_err().text;
         assert_eq!(why, format!("The configured Python environment {} does not exist (venv \"gone\" with venvPath \".\" in {}). Lenz does not start Pyright with another environment: create it (for example `python3 -m venv {}`) or correct the setting, then choose Restart Language Server", root.join("gone").display(), config.display(), root.join("gone").display()));
         assert_eq!(describe(root, &Value::Null, None, None).unwrap_err(), why);
         std::fs::create_dir(root.join("gone")).unwrap();
-        let why = configured(root, &Value::Null, root).unwrap_err();
+        let why = configured(root, &Value::Null, root).unwrap_err().text;
         assert!(why.starts_with(&format!("{} is not a Python environment: it has no lib/python3.*/site-packages folder", root.join("gone").display())), "{why}");
         write(root, "pyrightconfig.json", "{ \"venv\": ");
-        let why = configured(root, &Value::Null, root).unwrap_err();
+        let why = configured(root, &Value::Null, root).unwrap_err().text;
         assert!(why.starts_with(&format!("Cannot read {}", config.display())) && why.contains("which environment Pyright would use"), "{why}");
         std::fs::remove_file(&config).unwrap();
         let missing = root.join("nowhere/bin/python");
-        let why = configured(root, &json!({ "pythonPath": missing }), root).unwrap_err();
+        let why = configured(root, &json!({ "pythonPath": missing }), root).unwrap_err().text;
         assert!(why.starts_with(&format!("The configured Python interpreter {} does not exist (python.pythonPath in Lenz's provider settings)", missing.display())), "{why}");
     }
 

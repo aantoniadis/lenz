@@ -4,3 +4,6 @@ docs/user-flow-audit-2026-10-06/**/*.txt -whitespace
 docs/user-flow-followup-2026-10-06/**/*.log -whitespace
 docs/user-flow-followup-2026-10-06/**/*.txt -whitespace
 docs/user-flow-followup-2026-10-06/**/*.diff -whitespace
+# Generated: too large to show.
+vendor/tree-sitter-blood/src/parser.c -diff linguist-generated
+vendor/tree-sitter-antt/src/parser.c -diff linguist-generated
