@@ -90,6 +90,16 @@ Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histog
 the first time (keys, references and columns named as ids are left out of Y when there is another number); a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
 Y columns are listed in their series' colours; its edge drags its width. Dates on the X axis may carry a UTC offset,
 as `timestamptz` prints them; over text categories a chart draws the first 1,000 and says how many it leaves out.
+
+A bar or line chart groups rows that share a place, as `GROUP BY` would: with several orders for each country it draws
+their sum, and names the axis `sum of total`. **Value** chooses Sum, Average, Count, Count Distinct, Min or Max, or on a
+line **Each Row**; **Auto** draws each row until two share a place, then sums them, or averages a column named as a rate
+(`avg`, `rate`, `percent`…). Sums of whole and exact numbers keep every digit up to 38. With dates on X, **By** groups them by hour,
+day, week (from Monday), month, quarter or year, in the time the rows show; a period without rows stays as a gap. A bar
+chart's categories **Sort** by value or name, and **Top** keeps the greatest 5, 10 or 20 and puts the rest in **Other**.
+A chart reads the fetched rows only: while the result has more, the line under it says how many it has read, and
+**Fetch All** gets the rest.
+
 **Export Result…**, or the heading's **Export** button, writes CSV,
 TSV, JSON, JSON Lines, Markdown, HTML, SQL INSERT statements or Excel (XLSX), either the fetched rows or the whole
 result read again; **Copy As…** copies the selected values in the same text formats. **Fetch All** (`A`) and **Count

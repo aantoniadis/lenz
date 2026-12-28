@@ -359,7 +359,7 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
-    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    gui.v.simulate_resize(size(px(900.0), px(1100.0)));
     let mut tui = App::new(config(tui_dir.path()));
     tui.editor.0.dispatch(Code::Open(tui_console.clone()));
     let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
@@ -387,6 +387,12 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("text refused as Y", Step::Click("chart-y-2", Command::ChartY(2))),
         ("a Y column off", Step::Click("chart-y-1", Command::ChartY(1))),
         ("the Y column on", Step::Click("chart-y-1", Command::ChartY(1))),
+        ("the greatest five", Step::Click("chart-top-next", Command::ChartTop(Some(5)))),
+        ("by value", Step::Click("chart-sort-next", Command::ChartSort(sql_core::chart::Sort::Value))),
+        ("as fetched", Step::Click("chart-sort-back", Command::ChartSort(sql_core::chart::Sort::Fetched))),
+        ("all categories", Step::Click("chart-top-back", Command::ChartTop(None))),
+        ("the days by the greatest", Step::Click("chart-value-back", Command::ChartValue(sql_core::chart::Measure::With(sql_core::group::Aggregate::Max)))),
+        ("the days as they are", Step::Click("chart-value-next", Command::ChartValue(sql_core::chart::Measure::Auto))),
         ("a series column", Step::Click("chart-series-next", Command::ChartSeries(Some(0)))),
         ("no series", Step::Click("chart-series-back", Command::ChartSeries(None))),
         ("a histogram by the keys", Step::Keys("enter home left escape",
@@ -409,7 +415,7 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
             Step::Click(selector, command) => {
                 let at = gui.v.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
                 gui.v.simulate_click(at, gpui::Modifiers::none());
-                crate::tests::screen(&mut tui, 100, 30);
+                crate::tests::screen(&mut tui, 100, 40);
                 crate::tests::click_control(&mut tui, &command);
             }
         }

@@ -127,14 +127,14 @@ pub fn float(text: &str) -> f64 { text.trim().parse().unwrap_or(f64::NAN) }
 /// An exact number in parts: `-Infinity`, a finite value (negative, whole digits, fraction digits, both without
 /// their insignificant zeros), `Infinity`, `NaN`; anything else is `None`.
 #[derive(PartialEq, Eq)]
-enum Exact<'a> {
+pub(crate) enum Exact<'a> {
     NegativeInfinity,
     Finite(bool, &'a str, &'a str),
     Infinity,
     NaN,
 }
 
-fn parts(text: &str) -> Option<Exact<'_>> {
+pub(crate) fn parts(text: &str) -> Option<Exact<'_>> {
     let text = text.trim();
     let (negative, digits) = match text.strip_prefix('-') { Some(rest) => (true, rest), None => (false, text.strip_prefix('+').unwrap_or(text)) };
     if digits.eq_ignore_ascii_case("nan") { return Some(Exact::NaN); }

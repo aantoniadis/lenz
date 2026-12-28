@@ -838,7 +838,7 @@ fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table
     assert_eq!(f.sql.ready(&Command::ShowChart, f.editor.session()), Err("The chart is shown"));
     let s = f.results().shown().unwrap();
     let plot = s.plot.clone().unwrap();
-    let day = |d: &str| chart::date(d).unwrap();
+    let day = |d: &str| crate::dates::date(d).unwrap();
     assert_eq!((plot.kind, plot.problem), (chart::Kind::Line, None));
     assert_eq!(plot.series.len(), 1);
     assert_eq!(plot.series[0].points, [(day("2026-01-01"), 2.0), (day("2026-01-03"), 5.0)]);

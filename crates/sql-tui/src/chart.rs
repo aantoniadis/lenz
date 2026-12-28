@@ -57,18 +57,20 @@ pub(crate) fn draw(sql: &Sql, session: &code_core::session::Session, s: &Stateme
     } else if !layout.bar_shown {
         (Rect::default(), area)
     } else if area.height >= 7 && area.width >= 20 {
-        (Rect { height: 2, ..area }, Rect { y: area.y + 2, height: area.height - 2, ..area })
+        // Three lines of pickers when the pane is tall enough, else one.
+        let h = if area.height >= 12 { 4 } else { 2 };
+        (Rect { height: h, ..area }, Rect { y: area.y + h, height: area.height - h, ..area })
     } else {
         (Rect::default(), area)
     };
-    if !bar.is_empty() { side_bar(sql, session, s, c, plot, buf, bar, bar.height > 2, p, at); }
-    let name = |i: usize| s.rows.columns().get(i).map_or(String::new(), |c| c.name.clone());
-    let ys = c.ys.iter().map(|y| name(*y)).collect::<Vec<_>>().join(", ");
-    let titles = if c.kind == Kind::Histogram { ("count".to_owned(), ys) } else { (ys, name(c.x)) };
-    draw_plot(buf, chart_area, plot, &titles, hover, p)
+    if !bar.is_empty() { side_bar(sql, session, s, c, plot, buf, bar, side.is_some(), p, at); }
+    draw_plot(buf, chart_area, plot, hover, p)
 }
 
-/// The settings as rows (`tall`) or two lines: kind, X and series pickers (‹ steps back; the name and › forward),
+/// The way to the settings the side bar has no room for.
+const MORE: &str = " More… ";
+
+/// The settings as rows (`tall`) or a few lines: the pickers this chart uses (‹ steps back; the name and › forward),
 /// then the Y columns with their series' colours, which are the legend too, then a series column's values.
 #[allow(clippy::too_many_arguments)]
 fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: &chart::Chart, plot: &Plot, buf: &mut Buffer, area: Rect,
@@ -76,23 +78,25 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
     let bg = p.sidebar_bg;
     fill(buf, area, style(p.fg, bg));
     let columns = s.rows.columns();
-    let width = columns.len().max(1);
     let off = mix(p.dim, bg, 0.45);
-    let name = |i: usize| columns.get(i).map_or(String::new(), |c| c.name.clone());
-    let kind_at = Kind::ALL.iter().position(|k| *k == c.kind).unwrap_or(0);
-    let series_of = |n: usize| if n == 0 { None } else { Some(n - 1) };
-    let series_at = c.series.map_or(0, |i| i + 1);
-    let x_ready = sql.ready(&Command::ChartX((c.x + 1) % width), session).is_ok();
-    let pickers = [
-        (" Kind", c.kind.label().to_owned(), Command::ChartKind(Kind::ALL[(kind_at + 3) % 4]), Command::ChartKind(Kind::ALL[(kind_at + 1) % 4]), true),
-        (" X", if c.kind == Kind::Histogram { "—".to_owned() } else { name(c.x) }, Command::ChartX((c.x + width - 1) % width), Command::ChartX((c.x + 1) % width), x_ready),
-        (" Series", c.series.map_or("none".to_owned(), name), Command::ChartSeries(series_of((series_at + width) % (width + 1))),
-            Command::ChartSeries(series_of((series_at + 1) % (width + 1))), true),
-    ];
-    // Wide: a row each, the names in a column. Narrow: one line, each picker as long as it needs.
+    let settings = c.settings(plot);
+    // Short of rows, the first three pickers, the Y columns and the series' colours go before the other pickers, and
+    // the last row leads to the rest in Edit Chart….
+    let below = 1 + columns.len() + if c.series.is_some() { 1 + plot.series.len() } else { 0 };
+    let bottom = area.bottom();
+    let mut cut = tall && settings.len() + below > usize::from(area.height);
+    let area = if cut { Rect { height: area.height - 1, ..area } } else { area };
+    let fit = if cut { usize::from(area.height).saturating_sub(below).clamp(3, settings.len().max(3)) } else { settings.len() };
+    let pickers = settings.into_iter().take(fit).map(|setting| {
+        let picker = c.picker(setting, columns, plot);
+        let ready = sql.ready(&picker.next, session).is_ok();
+        (picker, ready)
+    });
+    // Wide: a row each, the names in a column. Narrow: over the lines above the Y columns', each as long as it needs.
     let mut line = 0;
     let mut x = area.x;
-    for (label, shown, back, next, ready) in pickers {
+    for (chart::Picker { label, shown, back, next }, ready) in pickers {
+        let label = format!(" {label}");
         let fg = if ready { p.fg } else { off };
         let (cell, name_w) = if tall {
             if line >= area.height { break; }
@@ -101,13 +105,15 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
             (cell, area.width.saturating_sub(12))
         } else {
             let name_w = (shown.width() as u16).min(14);
-            let cell = Rect { x, width: (label.width() as u16 + 6 + name_w).min(area.right().saturating_sub(x)), ..row(area, 0) };
+            let w = label.width() as u16 + 6 + name_w;
+            if x > area.x && x + w > area.right() && line + 2 < area.height { (x, line) = (area.x, line + 1); }
+            let cell = Rect { x, width: w.min(area.right().saturating_sub(x)), ..row(area, line) };
             x = cell.right() + 1;
             (cell, name_w)
         };
-        if cell.width < 10 { continue; }
+        if cell.width < 10 { cut = true; continue; }
         let label_w = if tall { 8 } else { label.width() as u16 + 1 };
-        put(buf, cell, label, style(p.dim, bg));
+        put(buf, cell, &label, style(p.dim, bg));
         let back_at = Rect { x: cell.x + label_w, width: 2, ..cell };
         let name_at = Rect { x: back_at.right(), width: name_w.min(cell.right().saturating_sub(back_at.right() + 2)), ..cell };
         let next_at = Rect { x: name_at.right(), width: 2, ..cell };
@@ -123,7 +129,7 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
         line += 1;
     }
     let mut x = area.x + 1;
-    let mut chip_row = if tall { line } else { 1 };
+    let mut chip_row = if tall { line } else { area.height - 1 };
     for (i, column) in columns.iter().enumerate() {
         let ready = sql.ready(&Command::ChartY(i), session).is_ok();
         let plotted = c.ys.iter().position(|y| *y == i);
@@ -135,7 +141,8 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
             chip_row += 1;
             cell
         } else {
-            if x + 2 + text_w > area.right() || chip_row >= area.height { break; }
+            // The last cells of the line are More…'s.
+            if x + 2 + text_w + MORE.width() as u16 > area.right() || chip_row >= area.height { cut = true; break; }
             let cell = Rect { x, width: 2 + text_w, ..row(area, chip_row) };
             x = cell.right() + 2;
             cell
@@ -145,6 +152,12 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
             style(if ready { p.fg } else { off }, bg));
         at.push((cell, Command::ChartY(i)));
     }
+    if cut && sql.ready(&Command::ChartResult, session).is_ok() {
+        let w = (MORE.width() as u16).min(area.width);
+        let cell = Rect { x: if tall { area.x } else { area.right() - w }, y: bottom - 1, width: w, height: 1 };
+        put(buf, cell, MORE, style(p.accent, bg));
+        at.push((cell, Command::ChartResult));
+    }
     // A series column's values and their colours.
     if tall && c.series.is_some() && chip_row + 1 < area.height {
         put(buf, row(area, chip_row), " Series", style(p.dim, bg));
@@ -152,7 +165,7 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
             let line = chip_row + 1 + n as u16;
             if line >= area.height { break; }
             let cell = Rect { x: area.x + 1, width: area.width - 1, ..row(area, line) };
-            put(buf, cell, "■", style(chart::color(p, n), bg));
+            put(buf, cell, "■", style(plot.color(p, n), bg));
             put(buf, Rect { x: cell.x + 2, width: cell.width.saturating_sub(2), ..cell }, &clip(&series.name, usize::from(cell.width.saturating_sub(2))), style(p.fg, bg));
         }
     }
@@ -161,8 +174,9 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
 /// The plot in `area`: the Y title over round Y ticks with faint rules, the series (braille lines and points or
 /// half-block bars, in the theme's series colours), the X labels (every category when they fit) and the X title.
 /// Returns where the plot went, for the pointer; none when there is nothing to draw, which it says.
-pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (y_title, x_title): &(String, String), hover: Option<f64>, p: &Palette) -> PlotAt {
+pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<f64>, p: &Palette) -> PlotAt {
     use ratatui::{symbols::Marker, widgets::{Axis as RAxis, Chart, Dataset, GraphType, Widget}};
+    let (y_title, x_title) = &plot.titles;
     let dim = style(p.dim, p.bg);
     if let Some(problem) = plot.problem {
         if area.height > 0 {
@@ -202,7 +216,7 @@ pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (y_title, x_t
             let half_of = |v: f64| ((v - plot.y.0) / span(plot.y) * halves).round().clamp(0.0, halves) as i32;
             let base = half_of(0.0_f64.clamp(plot.y.0, plot.y.1));
             for (i, s) in plot.series.iter().enumerate() {
-                let fg = Color::from_u32(chart::color(p, i));
+                let fg = Color::from_u32(plot.color(p, i));
                 for &(x, y) in &s.points {
                     let start = (col_of(x) - each * count / 2.0 + each * i as f64).round();
                     let (lo, hi) = (base.min(half_of(y)), base.max(half_of(y)));
@@ -225,8 +239,8 @@ pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (y_title, x_t
         }
         Kind::Line | Kind::Scatter => {
             let graph = if plot.kind == Kind::Line { GraphType::Line } else { GraphType::Scatter };
-            let datasets = plot.series.iter().enumerate().map(|(i, s)| Dataset::default().marker(Marker::Braille).graph_type(graph)
-                .style(Style::default().fg(Color::from_u32(chart::color(p, i)))).data(&s.points)).collect();
+            let datasets = (0..plot.series.len()).flat_map(|i| plot.runs(i).map(move |points| Dataset::default().marker(Marker::Braille).graph_type(graph)
+                .style(Style::default().fg(Color::from_u32(plot.color(p, i)))).data(points))).collect();
             // The chart's canvas paints its background: the theme's, not the terminal's.
             Chart::new(datasets)
                 .style(style(p.fg, p.bg))
@@ -285,7 +299,7 @@ pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (y_title, x_t
 /// The values under the pointer, for the summary line: the X label, then each series' value.
 pub(crate) fn readout(plot: &Plot, hover: Option<f64>) -> Option<String> {
     let h = plot.hover(hover?)?;
-    let values: Vec<String> = h.values.iter().map(|(i, v)| format!("{} {}", plot.series[*i].name, chart::short(*v))).collect();
+    let values: Vec<String> = h.values.iter().map(|(i, v)| format!("{} {v}", plot.series[*i].name)).collect();
     Some(format!("{} · {}", h.label, values.join(" · ")))
 }
 

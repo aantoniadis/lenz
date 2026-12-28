@@ -178,7 +178,12 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   column and a column that is not numeric are dimmed and refused as Y with their reason. **Edit Chart…** (F7, or
   Enter on the chart) lists the same settings for the keys, changed with Left/Right or Enter (Space in the terminal
   toggles a Y) and drawn at once behind the list; Done or Escape closes it. Under the chart "plotted N rows", or
-  under the pointer its nearest X and values. The GUI paints round 1-2-5 ticks over faint rules, every category label
+  under the pointer its nearest X and values. Bars and lines group rows that share a place: the side bar and Edit
+  Chart… list **Value** (Auto, Each Row on a line, Sum, Average, Count, Count Distinct, Min, Max), **By** (hour to year,
+  when X holds dates), and for bars over categories **Sort** and **Top**, each only while it applies, with the axis
+  named after what was computed. In the terminal, a side bar short of rows keeps the kind, X, Series, the Y columns and
+  the series' colours, and **More…** opens Edit Chart… for the rest. Series past the sixteenth are one, **Other**, when rows are
+  grouped, else the summary counts them. The GUI paints round 1-2-5 ticks over faint rules, every category label
   that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
   the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
   with every category label that fits and a column marking the pointer. Over text categories a chart draws the

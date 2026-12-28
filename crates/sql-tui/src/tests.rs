@@ -727,6 +727,15 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Bar));
     let rows = screen(&mut app, 100, 30);
     assert!(rows.iter().any(|r| r.contains('█') || r.contains('▄')), "half-block bars: {rows:#?}");
+    // The bar is short of rows: the Y columns are there, and the settings left out are a click away.
+    assert!(shows(&rows, "■ total") && shows(&rows, "□ city") && !shows(&rows, " Top "), "{rows:#?}");
+    click_control(&mut app, &Command::ChartResult);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Top: ‹ All ›") && shows(&rows, "Sort: ‹ As Fetched ›"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Esc]);
+    let rows = screen(&mut app, 100, 40);
+    assert!(shows(&rows, " Top    ‹ All") && !shows(&rows, "More…"), "a taller bar holds them all: {rows:#?}");
+    screen(&mut app, 100, 30);
     click_control(&mut app, &Command::ChartY(2));
     assert_eq!(app.sql.notice(), Some(sql_core::chart::NOT_NUMERIC));
     click_control(&mut app, &Command::ChartY(1));
@@ -734,11 +743,33 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     assert!(shows(&rows, "Choose a Y column"), "the empty chart says why: {rows:#?}");
     click_control(&mut app, &Command::ChartY(1));
     click_control(&mut app, &Command::ChartSeries(Some(2)));
-    let rows = screen(&mut app, 100, 32);
+    let rows = screen(&mut app, 100, 36);
     assert!(shows(&rows, "■ Oslo") && shows(&rows, "■ Kyoto"), "the series' colours: {rows:#?}");
     click_control(&mut app, &Command::ChartSeries(None));
     click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Line));
     assert_eq!(settings(&app).series, None);
+    // Dates grouped by month, and how: offered beside X's other settings, and named over the axis.
+    {
+        use sql_core::{chart::Measure, dates::Period, group::Aggregate};
+        screen(&mut app, 100, 40);
+        for period in [Period::Hour, Period::Day, Period::Week, Period::Month] {
+            click_control(&mut app, &Command::ChartBy(Some(period)));
+            screen(&mut app, 100, 40);
+        }
+        let rows = screen(&mut app, 100, 40);
+        assert!(shows(&rows, "2026-01") && shows(&rows, "2026-02") && shows(&rows, "sum of total") && shows(&rows, "day by month") && shows(&rows, " Value  ‹ Auto (Sum)"), "{rows:#?}");
+        click_control(&mut app, &Command::ChartValue(Measure::With(Aggregate::Max)));
+        assert_eq!(app.sql.notice(), None);
+        let rows = screen(&mut app, 100, 30);
+        assert!(shows(&rows, "max of total"), "{rows:#?}");
+        for &(w, h) in SIZES { screen(&mut app, w, h); }
+        // A narrow pane keeps what is plotted, and leads to the rest.
+        let rows = screen(&mut app, 50, 44);
+        assert!(shows(&rows, "Series ‹ none ›") && shows(&rows, "■ total") && shows(&rows, "More…"), "{rows:#?}");
+        screen(&mut app, 100, 30);
+        app.sql.run(Command::ChartValue(Measure::Auto), &mut app.editor).unwrap();
+        app.sql.run(Command::ChartBy(None), &mut app.editor).unwrap();
+    }
     // The pointer over the plot reads its nearest values on the summary line.
     screen(&mut app, 100, 30);
     let (at, _) = app.plot_at.expect("a plot");

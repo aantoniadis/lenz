@@ -53,15 +53,7 @@ impl SqlWindow {
         let layout = *self.sql.layout();
         let side = layout.bar_cells(pane_w / char_w);
         let bar = self.chart_bar(s, &plot, glyphs, palette, side.is_some(), cx);
-        // The axes' titles: the Y columns' names over the values, X's at the end of its axis; a histogram counts.
-        let name = |i: usize| s.rows.columns().get(i).map_or(String::new(), |c| c.name.clone());
-        let ys = s.chart.as_ref().map_or(String::new(), |c| c.ys.iter().map(|y| name(*y)).collect::<Vec<_>>().join(", "));
-        let titles = match s.chart.as_ref().map(|c| (c.kind, c.x)) {
-            Some((Kind::Histogram, _)) => ("count".to_owned(), ys),
-            Some((_, x)) => (ys, name(x)),
-            None => Default::default(),
-        };
-        let chart = self.chart(plot, titles, palette, cx);
+        let chart = self.chart(plot, palette, cx);
         if let Some(cells) = side {
             let accent = color(palette.accent);
             let edge = div()
@@ -98,9 +90,12 @@ impl SqlWindow {
     fn chart_bar(&self, s: &Statement, plot: &Plot, glyphs: gpui::Font, palette: &Palette, wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let Some(c) = s.chart.clone() else { return div().id("chart-bar") };
         let columns: Vec<String> = s.rows.columns().iter().map(|c| c.name.clone()).collect();
-        let width = columns.len().max(1);
         let session = self.session(cx);
-        let x_ready = self.sql.ready(&Command::ChartX((c.x + 1) % width), session);
+        let pickers: Vec<(chart::Setting, chart::Picker, bool)> = c.settings(plot).into_iter().filter(|s| *s != chart::Setting::Kind).map(|setting| {
+            let picker = c.picker(setting, s.rows.columns(), plot);
+            let ready = self.sql.ready(&picker.next, session).is_ok();
+            (setting, picker, ready)
+        }).collect();
         let y_ready: Vec<Result<(), &'static str>> = (0..columns.len()).map(|i| self.sql.ready(&Command::ChartY(i), session)).collect();
         let font_size = self.font_size;
         let pal = *palette;
@@ -126,9 +121,9 @@ impl SqlWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartKind(kind), window, cx)))
         }));
         let kind = div().flex().flex_row().items_center().gap_2().child(caption("Kind")).child(kinds);
-        // A picker: ‹ and › step through the columns (the series through none too), the name steps forward.
-        let picker = |id: &'static str, label: &'static str, shown: String, back: Command, next: Command, ready: Result<(), &'static str>, cx: &mut Context<Self>| {
-            let on = ready.is_ok();
+        // A picker: ‹ and › step through the choices, the name steps forward.
+        let picker = |setting: chart::Setting, chart::Picker { label, shown, back, next }: chart::Picker, on: bool, cx: &mut Context<Self>| {
+            let id = picker_id(setting);
             let step = |part: &'static str, text: String, command: Command, cx: &mut Context<Self>| {
                 let id = format!("{id}-{part}");
                 div()
@@ -152,14 +147,7 @@ impl SqlWindow {
                 .child(step("name", shown, next.clone(), cx))
                 .child(step("next", "›".into(), next, cx))
         };
-        let histogram = c.kind == Kind::Histogram;
-        let x = picker("chart-x", "X", if histogram { "—".to_owned() } else { columns.get(c.x).cloned().unwrap_or_default() },
-            Command::ChartX((c.x + width - 1) % width), Command::ChartX((c.x + 1) % width), x_ready, cx);
-        // The series: none, then each column.
-        let series_at = c.series.map_or(0, |i| i + 1);
-        let series_of = |at: usize| if at == 0 { None } else { Some(at - 1) };
-        let by = picker("chart-series", "Series", c.series.and_then(|i| columns.get(i).cloned()).unwrap_or_else(|| "none".to_owned()),
-            Command::ChartSeries(series_of((series_at + width) % (width + 1))), Command::ChartSeries(series_of((series_at + 1) % (width + 1))), Ok(()), cx);
+        let mut pickers: Vec<Div> = pickers.into_iter().map(|(setting, p, on)| picker(setting, p, on, cx)).collect();
         // The Y columns: a ticked one shows its series' colour; one that cannot be plotted is dimmed and says why
         // under the pointer.
         let chips = columns.iter().enumerate().map(|(i, name)| {
@@ -177,6 +165,8 @@ impl SqlWindow {
                 .id(("chart-y", i))
                 .debug_selector({ let group = group.clone(); move || group.clone() })
                 .group(SharedString::from(group.clone()))
+                // A bar with more rows than room scrolls; its rows keep their height.
+                .flex_none()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -194,9 +184,9 @@ impl SqlWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartY(i), window, cx)))
         }).collect::<Vec<_>>();
         // A series column's values each get a colour: listed under the Y columns.
-        let legend = c.series.is_some().then(|| div().flex().flex_col().children(plot.series.iter().enumerate().map(|(i, series)| {
+        let legend = c.series.is_some().then(|| div().flex_none().flex().flex_col().children(plot.series.iter().enumerate().map(|(i, series)| {
             div().flex().flex_row().items_center().gap_2().px_1().whitespace_nowrap().overflow_hidden()
-                .child(div().size(px(10.0)).flex_none().rounded_sm().bg(color(chart::color(&pal, i))))
+                .child(div().size(px(10.0)).flex_none().rounded_sm().bg(color(plot.color(&pal, i))))
                 .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(series.name.clone()))
         })));
         let bar = div()
@@ -209,19 +199,20 @@ impl SqlWindow {
             .gap_1()
             .overflow_y_scroll();
         if wide {
+            // What is plotted first, in view however short the bar; how it is grouped below, a scroll away at most.
+            let grouping = pickers.split_off(pickers.len().min(2));
             bar.flex_col()
                 .child(kind)
-                .child(x)
-                .child(by)
+                .children(pickers)
                 .child(caption("Y").mt_1())
                 .children(chips)
                 .when_some(legend, |d, legend| d.child(caption("Series").mt_1()).child(legend))
+                .when(!grouping.is_empty(), |d| d.child(div().flex_none().mt_1().flex().flex_col().gap_1().children(grouping)))
         } else {
             // Narrow: one wrapping strip, the kinds and pickers first, then the Y chips.
             bar.flex_row().flex_wrap().items_center().gap_x_3().max_h(px(self.line_h() * 3.2))
                 .child(kind)
-                .child(x.w(px(f32::from(sql_core::layout::DEFAULT_BAR) * 0.75 * lenz_gpui::cell_w(self.font_size))))
-                .child(by.w(px(f32::from(sql_core::layout::DEFAULT_BAR) * 0.75 * lenz_gpui::cell_w(self.font_size))))
+                .children(pickers.into_iter().map(|p| p.w(px(f32::from(sql_core::layout::DEFAULT_BAR) * 0.75 * lenz_gpui::cell_w(self.font_size)))))
                 .children(chips)
         }
     }
@@ -229,13 +220,13 @@ impl SqlWindow {
     /// The shown result's chart, painted: round ticks with faint gridlines, every category labelled when the labels
     /// fit, the Y and X columns' names, the series in the theme's colours as bars with rounded ends, lines or
     /// points, and under the pointer the nearest values in a small box.
-    fn chart(&self, plot: Arc<Plot>, names: (String, String), palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn chart(&self, plot: Arc<Plot>, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (font, font_size, line_h, pal) = (self.font.clone(), self.font_size, self.line_h(), *palette);
         let frame = self.chart_frame.clone();
         let hover = self.chart_hover;
         let painted = plot.clone();
         let canvas = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
-            frame.set(paint(window, cx, &painted, &names, hover, bounds, lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 }, &pal));
+            frame.set(paint(window, cx, &painted, hover, bounds, lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 }, &pal));
         }).size_full();
         div()
             .id("chart")
@@ -261,10 +252,24 @@ impl SqlWindow {
     }
 }
 
+/// The debug selector and element name of a setting's picker.
+fn picker_id(setting: chart::Setting) -> &'static str {
+    match setting {
+        chart::Setting::Kind => "chart-kind",
+        chart::Setting::X => "chart-x",
+        chart::Setting::Series => "chart-series",
+        chart::Setting::Value => "chart-value",
+        chart::Setting::By => "chart-by",
+        chart::Setting::Sort => "chart-sort",
+        chart::Setting::Top => "chart-top",
+    }
+}
+
 /// Paints `plot` in `bounds`; returns where its X axis went, for the pointer.
 #[allow(clippy::too_many_arguments)]
-fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Plot, (y_title, x_title): &(String, String), hover: Option<f64>,
+fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Plot, hover: Option<f64>,
     bounds: Bounds<gpui::Pixels>, m: lenz_gpui::Metrics, pal: &Palette) -> Option<Frame> {
+    let (y_title, x_title) = &plot.titles;
     let char_w = lenz_gpui::cell_w(m.font_size);
     let line_h = m.line_h;
     let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
@@ -314,17 +319,20 @@ fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Plot, (y_title, x
     // shortcut: every point is painted, up to the result's 200,000 rows; thin them per pixel if that is slow.
     let count = plot.series.len().max(1) as f32;
     for (i, s) in plot.series.iter().enumerate() {
-        let c = chart::color(pal, i);
+        let c = plot.color(pal, i);
         match plot.kind {
             Kind::Line => {
-                let mut path = gpui::PathBuilder::stroke(px(2.0));
-                for (n, &(x, y)) in s.points.iter().enumerate() {
-                    let p = point(px(sx(x)), px(sy(y)));
-                    if n == 0 { path.move_to(p) } else { path.line_to(p) }
+                // Few points are marked; many would only thicken the line. One alone between gaps is always.
+                let few = (s.points.len() as f32) < (right - left) / 12.0;
+                for run in plot.runs(i) {
+                    let mut path = gpui::PathBuilder::stroke(px(2.0));
+                    for (n, &(x, y)) in run.iter().enumerate() {
+                        let p = point(px(sx(x)), px(sy(y)));
+                        if n == 0 { path.move_to(p) } else { path.line_to(p) }
+                    }
+                    if run.len() > 1 && let Ok(path) = path.build() { window.paint_path(path, color(c)); }
+                    if few || run.len() == 1 { for &(x, y) in run { dot(window, sx(x), sy(y), 2.5, c); } }
                 }
-                if s.points.len() > 1 && let Ok(path) = path.build() { window.paint_path(path, color(c)); }
-                // Few points are marked; many would only thicken the line.
-                if (s.points.len() as f32) < (right - left) / 12.0 { for &(x, y) in &s.points { dot(window, sx(x), sy(y), 2.5, c); } }
             }
             Kind::Scatter => for &(x, y) in &s.points { dot(window, sx(x), sy(y), 2.5, c); },
             Kind::Bar | Kind::Histogram => {
@@ -386,7 +394,7 @@ fn tooltip(window: &mut gpui::Window, cx: &mut gpui::App, m: lenz_gpui::Metrics,
     (left, top, right, bottom): (f32, f32, f32, f32)) {
     let char_w = lenz_gpui::cell_w(m.font_size);
     let rows: Vec<(Option<u32>, String)> = std::iter::once((None, at.label.clone()))
-        .chain(at.values.iter().map(|(i, v)| (Some(chart::color(pal, *i)), format!("{}  {}", plot.series[*i].name, chart::short(*v)))))
+        .chain(at.values.iter().map(|(i, v)| (Some(plot.color(pal, *i)), format!("{}  {v}", plot.series[*i].name))))
         .take(((bottom - top) / m.line_h).max(1.0) as usize)
         .collect();
     let width = rows.iter().map(|(swatch, text)| text.chars().count() as f32 * char_w + if swatch.is_some() { 16.0 } else { 0.0 }).fold(0.0, f32::max) + 16.0;

@@ -65,7 +65,7 @@ fn exact_numbers_and_timestamps_with_an_offset() {
         Value::Decimal("18446744073709551615".into())], "{rows:?}");
     assert!(row[1].compare(&Value::Decimal("9.59".into())).is_gt() && row[2].compare(&row[3]).is_gt());
     let Value::Text(at) = &row[4] else { panic!("{rows:?}") };
-    assert_eq!(crate::chart::date(at), crate::chart::date("2024-01-15T10:00:00Z"), "{at}");
+    assert_eq!(crate::dates::date(at), crate::dates::date("2024-01-15T10:00:00Z"), "{at}");
 }
 
 #[test]

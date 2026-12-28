@@ -122,7 +122,7 @@ fn postgres_in_a_disposable_container() {
     assert!(matches!(&rows[0][..4], [Value::Decimal(sum), Value::Decimal(_), Value::Decimal(round), Value::Decimal(nan)]
         if sum == "12.50" && round == "4.50" && nan == "NaN"), "{rows:?}");
     let Value::Text(at) = &rows[0][5] else { panic!("{rows:?}") };
-    assert_eq!(crate::chart::date(at), crate::chart::date("2024-01-15T09:00:00Z"), "{at}");
+    assert_eq!(crate::dates::date(at), crate::dates::date("2024-01-15T09:00:00Z"), "{at}");
     assert!(matches!(&rows[0][6..], [Value::Text(_), Value::Text(_)]), "interval and point stay text: {rows:?}");
     // A statement no cursor holds runs as itself.
     let (rows, _, _) = ran(&pg, &rx, 2, "show server_version").unwrap();

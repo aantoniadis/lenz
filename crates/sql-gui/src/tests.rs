@@ -873,6 +873,19 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     click(&mut f, "chart-series-back");
     assert_eq!(chart(&mut f).series, None);
     click(&mut f, "chart-kind-line");
+    // Dates by month through the picker, and back; a taller window shows the settings under the Y columns.
+    f.v.simulate_resize(size(px(900.0), px(1100.0)));
+    draw(&mut f.v);
+    for _ in 0..4 { click(&mut f, "chart-by-next"); }
+    let p = plot(&mut f).unwrap();
+    assert_eq!((p.period, p.value, p.titles.0.as_str()), (Some(sql_core::dates::Period::Month), Some(sql_core::group::Aggregate::Sum), "sum of total"));
+    click(&mut f, "chart-value-back");
+    assert_eq!(plot(&mut f).unwrap().titles.0, "max of total");
+    click(&mut f, "chart-value-next");
+    for _ in 0..4 { click(&mut f, "chart-by-back"); }
+    assert_eq!(plot(&mut f).unwrap().period, None);
+    f.v.simulate_resize(size(px(900.0), px(700.0)));
+    draw(&mut f.v);
     // The pointer over the plot snaps to the nearest day; it leaves no value behind when it goes.
     let canvas = f.v.debug_bounds("chart").unwrap();
     f.v.simulate_mouse_move(canvas.center(), None, Modifiers::none());

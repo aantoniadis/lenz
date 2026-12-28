@@ -16,11 +16,13 @@ pub mod chart;
 pub mod compare;
 pub mod connections;
 pub mod consoles;
+pub mod dates;
 pub mod db;
 pub mod duckdb;
 pub mod export;
 mod extras;
 pub mod format;
+pub mod group;
 mod gutter;
 pub mod highlight;
 pub mod history;
@@ -255,6 +257,14 @@ pub enum Command {
     ChartX(usize),
     /// The shown chart's column whose values split its rows into series, or none.
     ChartSeries(Option<usize>),
+    /// How the chart's rows at one place become one value.
+    ChartValue(chart::Measure),
+    /// Groups the chart's dates by a calendar period, or not.
+    ChartBy(Option<dates::Period>),
+    /// Orders a bar chart's categories.
+    ChartSort(chart::Sort),
+    /// Draws a bar chart's greatest categories, the rest as one, or all of them.
+    ChartTop(Option<usize>),
     /// Plot this column on the shown chart, or stop plotting it.
     ChartY(usize),
     /// Write the shown result to a file.
@@ -577,6 +587,10 @@ impl Command {
             Command::ChartKind(_) => "Chart Kind",
             Command::ChartX(_) => "Chart X Column",
             Command::ChartSeries(_) => "Chart Series Column",
+            Command::ChartValue(_) => "Chart Value",
+            Command::ChartBy(_) => "Chart Dates By",
+            Command::ChartSort(_) => "Chart Sort",
+            Command::ChartTop(_) => "Chart Top Categories",
             Command::ChartY(_) => "Chart Y Column",
             Command::ExportResult => "Export Result…",
             Command::MenuCycle(_) => "Change Value",
@@ -1249,7 +1263,6 @@ const NO_ROW: &str = "No such row in the Database panel";
 const EXPORTING: &str = "An export is in progress: Stop it first";
 /// Why a chart's settings cannot change: the table is shown.
 const CHART_HIDDEN: &str = "The table is shown: show the chart first";
-const HISTOGRAM_X: &str = "A histogram bins its Y columns";
 const COMPARING: &str = "A schema compare is reading its sides: wait for it or Stop it";
 const NO_COMPARE: &str = "No schema compare is open";
 pub const COMPARE_IN_TRANSACTION: &str = "A side has a write transaction open: Commit or Rollback it first";
@@ -1800,15 +1813,10 @@ impl Sql {
                 if s.chart.is_some() { Ok(()) } else { chart::chartable(&s.rows) }
             }
             Command::ShowTable => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("The table is shown"),
-            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) => {
-                let (s, chart) = shown.filter(|s| s.plot.is_some()).and_then(|s| Some((s, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
-                let width = s.rows.columns().len();
-                match command {
-                    Command::ChartX(_) if chart.kind == chart::Kind::Histogram => Err(HISTOGRAM_X),
-                    Command::ChartX(i) | Command::ChartSeries(Some(i)) if *i >= width => Err("No such column"),
-                    Command::ChartY(i) => chart.y_ready(&s.rows, *i),
-                    _ => Ok(()),
-                }
+            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
+            | Command::ChartSort(_) | Command::ChartTop(_) => {
+                let (s, plot, chart) = shown.and_then(|s| Some((s, s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
+                chart.setting_ready(command, &s.rows, plot)
             }
             Command::ExportResult if self.exporting.is_some() => Err(EXPORTING),
             Command::ExportResult => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to export"),
@@ -2210,15 +2218,10 @@ impl Sql {
                 });
                 if command == Command::ChartResult { self.dialog = Some(Dialog::Chart { selected: 0 }); }
             }
-            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) => self.with_shown(editor.session(), |s| {
+            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
+            | Command::ChartSort(_) | Command::ChartTop(_) => self.with_shown(editor.session(), |s| {
                 let Some(chart) = &mut s.chart else { return };
-                match command {
-                    Command::ChartKind(kind) => chart.set_kind(kind),
-                    Command::ChartX(x) => chart.set_x(x),
-                    Command::ChartSeries(series) => chart.series = series,
-                    Command::ChartY(y) => chart.toggle_y(y),
-                    _ => {}
-                }
+                chart.set(&command);
                 s.replot();
             }),
             Command::ShowTable => self.with_shown(editor.session(), |s| s.plot = None),
@@ -2918,13 +2921,12 @@ impl Sql {
         match self.dialog.as_ref()? {
             Dialog::Chart { selected } => {
                 let chart = s.chart.as_ref()?;
-                let histogram = chart.kind == chart::Kind::Histogram;
+                let plot = s.plot.as_ref()?;
                 let name = |i: usize| columns.get(i).map_or(String::new(), |c| c.name.clone());
-                let mut rows = vec![
-                    (format!("Kind: ‹ {} ›", chart.kind.label()), Ok(())),
-                    (format!("X: ‹ {} ›", if histogram { "—".to_owned() } else { name(chart.x) }), if histogram { Err(HISTOGRAM_X) } else { Ok(()) }),
-                    (format!("Series: ‹ {} ›", chart.series.map_or("none".to_owned(), name)), Ok(())),
-                ];
+                let mut rows: Vec<(String, Result<(), &'static str>)> = chart.settings(plot).into_iter().map(|setting| {
+                    let p = chart.picker(setting, columns, plot);
+                    (format!("{}: ‹ {} ›", p.label, p.shown), chart.setting_ready(&p.next, &s.rows, plot))
+                }).collect();
                 rows.extend((0..columns.len()).map(|i| (format!("[{}] Y: {}", if chart.ys.contains(&i) { "x" } else { " " }, name(i)), chart.y_ready(&s.rows, i))));
                 rows.push(("Done".to_owned(), Ok(())));
                 Some(("Chart".to_owned(), rows, *selected))
@@ -2970,14 +2972,16 @@ impl Sql {
         let step = |at: usize, n: usize| if cycle == Some(false) { (at + n - 1) % n } else { (at + 1) % n };
         match dialog {
             Dialog::Chart { selected } => {
-                let Some(chart) = &mut s.chart else { return };
-                match *selected {
-                    0 => chart.set_kind(chart::Kind::ALL[step(chart::Kind::ALL.iter().position(|k| *k == chart.kind).unwrap_or(0), 4)]),
-                    1 => chart.set_x(step(chart.x, width.max(1))),
-                    2 => chart.series = match step(chart.series.map_or(0, |c| c + 1), width + 1) { 0 => None, c => Some(c - 1) },
-                    _ if cycle.is_some() => {}
-                    y if y < 3 + width => chart.toggle_y(y - 3),
-                    _ => {
+                let (Some(chart), Some(plot)) = (&mut s.chart, &s.plot) else { return };
+                let settings = chart.settings(plot);
+                match settings.get(*selected) {
+                    Some(setting) => {
+                        let p = chart.picker(*setting, s.rows.columns(), plot);
+                        chart.set(if cycle == Some(false) { &p.back } else { &p.next });
+                    }
+                    None if cycle.is_some() => {}
+                    None if *selected < settings.len() + width => chart.toggle_y(*selected - settings.len()),
+                    None => {
                         self.dialog = None;
                         self.area = Area::Results;
                     }
