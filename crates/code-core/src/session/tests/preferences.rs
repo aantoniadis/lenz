@@ -115,6 +115,5 @@ fn an_old_choice_of_opening_lenz_diff_is_forgotten() {
     assert_eq!(s.state().setting(CommandId::OpenDiffOnMismatch), Some(false));
     assert!(!s.state.settings.folders_first, "the rest of the file still counts");
     run(&mut s, CommandId::OpenDiffOnMismatch);
-    drop(s);
-    assert_eq!(session(d.path()).state().setting(CommandId::OpenDiffOnMismatch), Some(true), "turned on, it stays on");
+    assert!(saved(d.path(), |s| s.state().setting(CommandId::OpenDiffOnMismatch) == Some(true)), "turned on, it stays on");
 }
