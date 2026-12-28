@@ -2,7 +2,7 @@
 //! [`crate::test_results`] and the tests a file's own syntax gives. What is selected and what the rows do is the session's.
 
 use crate::test_items::TabTests;
-use crate::test_results::{Entry, Extent, Mark, Outcome, TestResults, naming};
+use crate::test_results::{Entry, Extent, Mark, Outcome, Summary, TestResults, naming};
 use lenz_content::highlight::TestStyle;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,8 @@ pub struct Row {
     pub name: String,
     /// In seconds; a file's and a group's is what their tests took.
     pub time: Option<f64>,
+    /// What it holds, or is.
+    pub counts: Summary,
     /// Whether its rows show; `None` where it holds none.
     pub open: Option<bool>,
 }
@@ -84,7 +86,7 @@ pub(crate) fn rows(results: &TestResults, tests: &HashMap<PathBuf, TabTests>, ro
         let open = holds.then(|| folds.set.get(&key).copied().unwrap_or(files.len() == 1));
         let (mark, note) = sum.mark(runs);
         let name = root.and_then(|r| file.strip_prefix(r).ok()).unwrap_or(file).display().to_string();
-        out.push(Row { key, depth: 0, kind: RowKind::File, mark, note, name, time: sum.time, open });
+        out.push(Row { key, depth: 0, kind: RowKind::File, mark, note, name, time: sum.time, counts: sum.counts, open });
         if open == Some(true) {
             let placed = Placed::new(file, tests.get(file), &leaves);
             File { file, runs, folds, placed: &placed, leaves: &leaves }.below(None, &mut Vec::new(), &mut out);
@@ -143,6 +145,7 @@ struct Sum {
     passed: bool,
     stopped: bool,
     time: Option<f64>,
+    counts: Summary,
 }
 
 impl Sum {
@@ -154,6 +157,7 @@ impl Sum {
             Some(Outcome::Passed) => self.passed = true,
             Some(Outcome::Stopped) => self.stopped = true,
         }
+        if let Some(outcome) = leaf.outcome && leaf.extent != Extent::Outer { self.counts.add(outcome) }
         self.took(leaf.time);
     }
 
@@ -163,6 +167,7 @@ impl Sum {
         self.skipped |= other.skipped;
         self.passed |= other.passed;
         self.stopped |= other.stopped;
+        self.counts.join(other.counts);
         self.took(other.time);
     }
 
@@ -290,7 +295,7 @@ impl File<'_> {
         let (mark, note) = leaf.mark();
         let kind = if leaf.extent == Extent::Package { RowKind::Package } else { RowKind::Test };
         let name = self.own_name(leaf.name, within);
-        out.push(Row { key: self.key(leaf.name, leaf.line), depth: within.len() as u16 + 1, kind, mark, note, name, time: leaf.time, open: None });
+        out.push(Row { key: self.key(leaf.name, leaf.line), depth: within.len() as u16 + 1, kind, mark, note, name, time: leaf.time, counts: sum.counts, open: None });
         sum
     }
 
@@ -303,7 +308,7 @@ impl File<'_> {
         let key = self.key(&test.item.name, test.first_line as u32 + 1);
         let name = self.own_name(&test.item.name, within);
         let kind = if test.is_group() { RowKind::Group } else { RowKind::Test };
-        out.push(Row { key, depth, kind, mark: None, note: "", name, time: None, open: None });
+        out.push(Row { key, depth, kind, mark: None, note: "", name, time: None, counts: Summary::default(), open: None });
         within.push(item);
         let mut sum = self.below(Some(item), within, out);
         within.pop();
@@ -318,7 +323,7 @@ impl File<'_> {
         let Some(row) = out.get_mut(at) else { return sum };
         // It has said itself how it ended.
         (row.mark, row.note) = sum.mark(self.runs && own.is_none_or(|own| own.outcome.is_none()));
-        row.time = sum.time;
+        (row.time, row.counts) = (sum.time, sum.counts);
         let open = self.folds.set.get(&row.key).copied().unwrap_or(test.is_group() || sum.failed);
         row.open = holds.then_some(open);
         if !open { out.truncate(at + 1) }

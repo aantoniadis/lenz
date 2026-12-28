@@ -359,6 +359,11 @@ impl TestResults {
         all
     }
 
+    /// The files of the last run's failures, in the order they were reported, a file with several more than once.
+    pub(crate) fn failed_files(&self) -> impl Iterator<Item = &Path> {
+        self.failures.iter().map(|(file, ..)| file.as_path())
+    }
+
     /// Whether the command that runs `file` has not ended.
     pub fn still_runs(&self, file: &Path) -> bool {
         self.running.as_ref().is_some_and(|r| r.targets.contains_key(file) || r.unasked.contains(file))

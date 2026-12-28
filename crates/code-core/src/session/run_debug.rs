@@ -421,15 +421,18 @@ pub enum DebugTab {
     Variables,
     Console,
     Breakpoints,
+    /// The results of the test run that is debugged, and where the window is too narrow for both the details of one.
+    Tests,
+    TestDetails,
     /// The program's own output (its Run tab), as RubyMine's server log tab.
     Output,
 }
 
 impl DebugTab {
-    pub const ALL: [Self; 5] = [Self::Frames, Self::Variables, Self::Console, Self::Breakpoints, Self::Output];
+    pub const ALL: [Self; 7] = [Self::Frames, Self::Variables, Self::Console, Self::Breakpoints, Self::Tests, Self::TestDetails, Self::Output];
 
     pub fn label(self) -> &'static str {
-        match self { Self::Frames => "Frames", Self::Variables => "Threads & Variables", Self::Console => "Console", Self::Breakpoints => "Breakpoints", Self::Output => "Output" }
+        match self { Self::Frames => "Frames", Self::Variables => "Threads & Variables", Self::Console => "Console", Self::Breakpoints => "Breakpoints", Self::Tests => "Tests", Self::TestDetails => "Details", Self::Output => "Output" }
     }
 }
 
@@ -478,7 +481,14 @@ impl State {
     /// only for a program Lenz started (not one it attached to).
     pub fn debug_tabs(&self, two_columns: bool) -> Vec<DebugTab> {
         let output = self.debug().is_some_and(|d| d.program.is_some());
-        DebugTab::ALL.into_iter().filter(|t| match t { DebugTab::Frames => !two_columns, DebugTab::Output => output, _ => true }).collect()
+        let tests = self.debugs_tests();
+        DebugTab::ALL.into_iter().filter(|t| match t {
+            DebugTab::Frames => !two_columns,
+            DebugTab::Tests => tests,
+            DebugTab::TestDetails => tests && !two_columns,
+            DebugTab::Output => output,
+            DebugTab::Variables | DebugTab::Console | DebugTab::Breakpoints => true,
+        }).collect()
     }
 
     /// The right-click menu of a variable's row (the debug view's, the Evaluate window's), as RubyMine's.
@@ -594,8 +604,8 @@ impl State {
         let root = self.project.as_ref().map(|p| p.root().to_path_buf());
         let shown = |p: &Path| root.as_deref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().into_owned();
         match (tab, self.debug()) {
-            // The program's output is its terminal tab, drawn by each adapter's terminal.
-            (DebugTab::Output, Some(_)) => Vec::new(),
+            // The program's output is its terminal tab, drawn by each adapter's terminal; its tests are [`State::test_rows`].
+            (DebugTab::Output | DebugTab::Tests | DebugTab::TestDetails, Some(_)) => Vec::new(),
             (DebugTab::Breakpoints, _) | (_, None) => {
                 let rows: Vec<PaneRow> = self.breakpoints.all().iter().enumerate().map(|(index, b)| {
                     let mut text = match (&b.log_message, &b.condition) {

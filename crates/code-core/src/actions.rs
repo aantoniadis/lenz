@@ -6,7 +6,7 @@ use crate::{
     session::{Action, Command, CommandId, Session, Split},
 };
 #[cfg(feature = "ai")]
-use crate::session::WalkCommand;
+use crate::session::{TestCommand, WalkCommand};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogAction {
@@ -478,6 +478,12 @@ impl Session {
             CommandId::RunCurrentFile => Command::LaunchFile { debug: false },
             CommandId::DebugCurrentFile => Command::LaunchFile { debug: true },
             CommandId::DebugTestAtCaret => Command::DebugTests(crate::session::RunScope::Caret),
+            CommandId::RunSelectedTest => Command::Tests(TestCommand::Run { debug: false }),
+            CommandId::DebugSelectedTest => Command::Tests(TestCommand::Run { debug: true }),
+            CommandId::GoToSelectedTest => Command::Tests(TestCommand::GoToTest),
+            CommandId::GoToSelectedFailure => Command::Tests(TestCommand::GoToFailure),
+            CommandId::CopyTestFailure => Command::Tests(TestCommand::CopyFailure),
+            CommandId::ShowFailedTestsOnly => Command::Tests(TestCommand::FailedOnly(!state.failed_tests_only())),
             CommandId::Relaunch => Command::Relaunch(crate::session::On::Focus),
             CommandId::ChooseRunConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Configurations)),
             CommandId::RunSelectedConfiguration => Command::LaunchSelected { debug: false },
@@ -862,6 +868,7 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
+            | Self::RunSelectedTest | Self::DebugSelectedTest | Self::GoToSelectedTest | Self::GoToSelectedFailure | Self::CopyTestFailure | Self::ShowFailedTestsOnly
             | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::ChooseTools | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount

@@ -69,7 +69,9 @@ mod hierarchy_marks;
 pub use hierarchy_marks::TabMarks;
 #[path = "session/test_runs.rs"]
 mod test_runs;
+mod test_view;
 pub use test_runs::RunScope;
+pub use test_view::{Detail, TestCommand, TestTab};
 #[path = "session/held.rs"]
 mod held;
 #[path = "session/run_debug.rs"]
@@ -701,6 +703,8 @@ pub enum Command {
     RerunTests { failed: bool },
     StopTestRun,
     ShowTestResults,
+    /// What the list of the last test run's results does.
+    Tests(TestCommand),
     /// Open the next (or previous) failure of the last test run.
     StepTestFailure { forward: bool },
     /// Run the tests of the files changed in the worktree (and, with `branch`, on the branch).
@@ -1229,6 +1233,12 @@ pub enum CommandId {
     RunCurrentFile,
     DebugCurrentFile,
     DebugTestAtCaret,
+    RunSelectedTest,
+    DebugSelectedTest,
+    GoToSelectedTest,
+    GoToSelectedFailure,
+    CopyTestFailure,
+    ShowFailedTestsOnly,
     Relaunch,
     ChooseRunConfiguration,
     RunSelectedConfiguration,
@@ -1425,7 +1435,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 382] = [
+    pub const ALL: [CommandId; 388] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1554,6 +1564,12 @@ impl CommandId {
         Self::RunCurrentFile,
         Self::DebugCurrentFile,
         Self::DebugTestAtCaret,
+        Self::RunSelectedTest,
+        Self::DebugSelectedTest,
+        Self::GoToSelectedTest,
+        Self::GoToSelectedFailure,
+        Self::CopyTestFailure,
+        Self::ShowFailedTestsOnly,
         Self::Relaunch,
         Self::ChooseRunConfiguration,
         Self::RunSelectedConfiguration,
@@ -2078,6 +2094,12 @@ impl CommandId {
             Self::RunCurrentFile => "Run Current File",
             Self::DebugCurrentFile => "Debug Current File",
             Self::DebugTestAtCaret => "Debug Test at Caret",
+            Self::RunSelectedTest => "Run Selected Test",
+            Self::DebugSelectedTest => "Debug Selected Test",
+            Self::GoToSelectedTest => "Go to Selected Test",
+            Self::GoToSelectedFailure => "Go to Failure",
+            Self::CopyTestFailure => "Copy Failure",
+            Self::ShowFailedTestsOnly => "Show Failed Tests Only",
             Self::Relaunch => "Rerun Program",
             Self::ChooseRunConfiguration => "Choose Run Configuration…",
             Self::RunSelectedConfiguration => "Run Selected Configuration",
@@ -2318,6 +2340,8 @@ pub enum Completion {
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
     /// With the name of a remembered base that is gone (forgotten), for a notice.
     ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<(Vec<String>, Option<String>), String> },
+    /// The tests of `file`, which test run `run` listed, as it is on disk.
+    TestsRead { run: u64, file: PathBuf, tests: Option<crate::test_items::TabTests> },
     /// The first `copied` entries of the paste are done; `result` says why it stopped there, if it did.
     ExplorerCopied { request: u64, copied: usize, result: Result<(), String> },
     FileClipboard { request: u64, result: Result<(), String> },
@@ -2571,6 +2595,7 @@ impl Input {
                 Completion::Repo { .. } => "repository",
                 Completion::GitStatus { .. } => "file status",
                 Completion::ChangedFiles { .. } => "changed-tests",
+                Completion::TestsRead { .. } => "tests of a listed file",
                 Completion::CheckedOut { .. } => "checked out",
                 Completion::Head { .. } => "head",
                 Completion::Branches { .. } => "branches",
@@ -2646,6 +2671,7 @@ pub struct State {
     recent_branches: std::collections::HashMap<PathBuf, String>,
     terminal: crate::terminal::State,
     test_results: crate::test_results::TestResults,
+    tests_view: test_view::TestView,
     /// The debug sessions, in the order they started: those that run, and those that ended since the last Debug.
     debug: Vec<DebugSession>,
     /// The one the Debug window shows.
@@ -3840,6 +3866,7 @@ impl State {
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
             CommandId::NameLetterSearch => Some(self.settings.name_letter_search),
             CommandId::OpenDiffOnMismatch => Some(self.settings.open_test_difference),
+            CommandId::ShowFailedTestsOnly => Some(self.failed_tests_only()),
             CommandId::StopOnExceptions => Some(self.settings.debug_exceptions),
             CommandId::InlineValues => Some(self.settings.inline_values),
             CommandId::FocusOnBreakpoint => Some(self.settings.focus_on_breakpoint),
@@ -4468,6 +4495,7 @@ impl Session {
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
                 test_results: Default::default(),
+                tests_view: Default::default(),
                 debug: Vec::new(),
                 debug_shown: None,
                 run_dialog: None,
@@ -5067,6 +5095,7 @@ impl Session {
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
+            CommandId::RunSelectedTest | CommandId::DebugSelectedTest | CommandId::GoToSelectedTest | CommandId::GoToSelectedFailure | CommandId::CopyTestFailure | CommandId::ShowFailedTestsOnly => self.test_view_disabled(id),
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
             | CommandId::Relaunch | CommandId::ChooseRunConfiguration | CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration
             | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ChooseTools | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
@@ -6182,6 +6211,7 @@ impl Session {
             }
         }
         effect.repaint |= self.follow_programs();
+        effect.repaint |= self.sync_test_view();
         if !self.state.debug.is_empty() { effect.repaint |= self.after_debug_input(); }
         // Documentation whose tab is no longer shown as it was is closed, not kept for its return.
         if self.state.documentation.is_some() && self.state.documentation().is_none() {
@@ -7554,6 +7584,7 @@ impl Session {
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
             Command::ShowTestResults => self.show_test_results(),
+            Command::Tests(c) => self.test_view_command(c),
             Command::StepTestFailure { forward } => self.step_failure(forward),
             Command::RunChangedTests { branch } => self.run_changed_tests(branch),
             Command::SetOpenDiffOnMismatch(on) => {
@@ -8971,6 +9002,7 @@ impl Session {
             Completion::Debug { id, message } => self.debug_message(id, message),
             Completion::DebugConnected { id, result } => self.debug_connected(id, result),
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
+            Completion::TestsRead { run, file, tests } => self.tests_read(run, file, tests),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
                 self.own_exit(id);

@@ -23,7 +23,7 @@ fn marks(s: &Session) -> Vec<(usize, char)> {
     s.state().test_controls(tab, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
 }
 
-fn caret_to(s: &mut Session, line: usize) {
+pub(super) fn caret_to(s: &mut Session, line: usize) {
     let at = s.state().current_source().unwrap().line_range(line).unwrap().start;
     s.dispatch(Command::Select(Selection { anchor: at, head: at }));
 }
@@ -229,7 +229,7 @@ fn local_changes_run_the_changed_tests_and_the_tests_of_changed_sources() {
 
 /// A stand-in `bin/{name}` that notes each start (with its arguments) and end in `order`, waits for the file `go` when
 /// `waits`, and reports `results`: file, line, test and whether it passed.
-fn stand_in_runner(root: &Path, name: &str, waits: bool, results: &[(&str, u32, &str, bool)]) {
+pub(super) fn stand_in_runner(root: &Path, name: &str, waits: bool, results: &[(&str, u32, &str, bool)]) {
     use std::os::unix::fs::PermissionsExt;
     let mut script = format!("#!/bin/sh\ncd \"$(dirname \"$0\")/..\"\necho \"start {name} $*\" >> order\necho \"{name} says hello\"\n");
     if waits { script.push_str("while [ ! -e go ]; do sleep 0.02; done\n") }
@@ -369,21 +369,21 @@ const RSPEC_RESULTS: [(&str, u32, &str, bool); 3] = [("spec/a_spec.rb", 4, "Api 
 const MINITEST_RESULTS: [(&str, u32, &str, bool); 2] = [("spec/c_test.rb", 2, "CTest#test_x", true), ("spec/c_test.rb", 5, "CTest#test_y", false)];
 
 /// A project whose folder `spec` holds two RSpec files and a Minitest one, that one open.
-fn project_with_two_frameworks(root: &Path) -> Session {
+pub(super) fn project_with_two_frameworks(root: &Path) -> Session {
     let mut s = project_with(root, &[("Gemfile", "\n"), ("spec/a_spec.rb", SPEC), ("spec/b_spec.rb", SPEC), ("spec/c_test.rb", C_TEST)], "spec/c_test.rb");
     s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("spec".into()), top: None }));
     s
 }
 
-fn test_run_over(s: &mut Session) {
+pub(super) fn test_run_over(s: &mut Session) {
     settle(s, |s| !s.state().test_results().running());
 }
 
-fn run_tabs(s: &Session) -> Vec<(crate::terminal::Id, String)> {
+pub(super) fn run_tabs(s: &Session) -> Vec<(crate::terminal::Id, String)> {
     s.state().terminal().view(Panel::Run).tabs().map(|t| (t.id(), t.label().to_owned())).collect()
 }
 
-fn screen(s: &Session, id: crate::terminal::Id) -> String {
+pub(super) fn screen(s: &Session, id: crate::terminal::Id) -> String {
     let tab = s.state().terminal().view(Panel::Run).tabs().find(|t| t.id() == id).unwrap();
     tab.frame().map(|f| f.cells.iter().map(|c| c.text.as_str()).collect()).unwrap_or_default()
 }
@@ -590,7 +590,7 @@ fn the_next_group_does_not_take_the_screen() {
 
 /// A project whose `.lenz/run.toml` has the test configuration “Api” and the program “Wait”, with a stand-in
 /// `bin/rspec` and, for Debug, a stand-in `rdbg` that runs the command it is given.
-fn project_with_test_configuration(root: &Path) -> Session {
+pub(super) fn project_with_test_configuration(root: &Path) -> Session {
     use std::os::unix::fs::PermissionsExt;
     fake_rspec(root);
     std::fs::create_dir_all(root.join("tools")).unwrap();
@@ -1015,7 +1015,7 @@ fn stand_in(path: &Path, log: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
+pub(super) fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
     provider_env(s, dir, "ruby-lsp", env);
 }
 
