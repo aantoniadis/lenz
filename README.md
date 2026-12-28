@@ -260,14 +260,14 @@ See [Windows](docs/windows.md) for the package build, the Linux cross-check, and
 `cargo build` makes bare executables. They work, but the Dock shows a generic icon while they start and quit, and Lenz Diff's own only once its window is up. For the right icon throughout, build the release package, which puts the seven executables in three bundles: `Lenz Diff.app` and `Lenz SQL.app` hold those two apps, `Lenz.app` holds Lenz Code, the launcher and the terminal apps:
 
 ```sh
-packaging/package.sh 0.0.36
+packaging/package.sh 0.0.37
 ```
 
-The bundles are in `target/package/lenz-0.0.36-aarch64-apple-darwin/`, next to a symlink for each executable; the same folder is packed as `target/package/lenz-0.0.36-aarch64-apple-darwin.tar.gz`. `cargo build` does not update them: run the script again after changes. The argument is the bundles' version (Finder's Get Info) and goes into the file names; About shows the workspace version. It builds in `/tmp/lenz-dist` (set `CARGO_TARGET_DIR` to choose another folder outside your home): the shaders record their build folder, and no home folder may ship. The script creates that folder private (0700) and stops before building if it is a link, another account's, or writable by group or others.
+The bundles are in `target/package/lenz-0.0.37-aarch64-apple-darwin/`, next to a symlink for each executable; the same folder is packed as `target/package/lenz-0.0.37-aarch64-apple-darwin.tar.gz`. `cargo build` does not update them: run the script again after changes. The argument is the bundles' version (Finder's Get Info) and goes into the file names; About shows the workspace version. It builds in `/tmp/lenz-dist` (set `CARGO_TARGET_DIR` to choose another folder outside your home): the shaders record their build folder, and no home folder may ship. The script creates that folder private (0700) and stops before building if it is a link, another account's, or writable by group or others.
 
 ```sh
-open target/package/lenz-0.0.36-aarch64-apple-darwin/Lenz.app                          # Lenz Code, as from Finder
-target/package/lenz-0.0.36-aarch64-apple-darwin/lenz diff path/to/left path/to/right  # a comparison
+open target/package/lenz-0.0.37-aarch64-apple-darwin/Lenz.app                          # Lenz Code, as from Finder
+target/package/lenz-0.0.37-aarch64-apple-darwin/lenz diff path/to/left path/to/right  # a comparison
 ```
 
 To install them, copy all three bundles to `/Applications` (they find each other there, so keep them in one folder) and put symlinks to the executables in their `Contents/MacOS/` folders on your `PATH` (as the Homebrew formula does); launched through them, from a terminal or as a git difftool, each app still shows its icon.
