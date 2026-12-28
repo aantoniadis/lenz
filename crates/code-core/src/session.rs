@@ -1803,6 +1803,27 @@ impl CommandId {
         }
     }
 
+    /// What VS Code or IntelliJ call it, where the label says it in other words: the palette finds it by these too.
+    pub(crate) fn other_names(self) -> &'static [&'static str] {
+        match self {
+            Self::SearchProject => &["Find in Files"],
+            Self::ProjectReplace => &["Replace in Files"],
+            Self::FindFile => &["Go to File"],
+            Self::FindSymbol => &["Go to Symbol"],
+            Self::Usages => &["Find All References"],
+            Self::StopLaunch => &["Stop Debugging", "Stop Program"],
+            Self::Resume => &["Continue"],
+            Self::OrganizeImports => &["Optimize Imports"],
+            Self::FormatDocument => &["Reformat Code"],
+            Self::SoftWrap => &["Word Wrap"],
+            Self::Keymap => &["Keyboard Shortcuts"],
+            Self::ChooseTheme => &["Color Theme"],
+            Self::ExtendSelection => &["Expand Selection"],
+            Self::QuitAll => &["Exit"],
+            _ => &[],
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::CsvTable => "CSV: Table / Source",
