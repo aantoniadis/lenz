@@ -326,6 +326,15 @@ pub struct View {
     pub filter: String,
     /// Per column, the text its value must hold (case ignored), `=text` for exactly it, or `NULL` for NULL.
     pub columns: std::collections::BTreeMap<usize, String>,
+    /// Only the rows behind a mark on the chart.
+    pub only: Option<Only>,
+}
+
+/// The fetched rows behind a mark, ascending, and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Only {
+    pub name: String,
+    pub rows: std::sync::Arc<[u32]>,
 }
 
 /// Whether `value` passes a column filter.
@@ -343,7 +352,8 @@ impl View {
     /// The fetched rows in this view's order, as indices.
     pub fn order(&self, rows: &Rows) -> Vec<usize> {
         let filter = self.filter.to_lowercase();
-        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter)))
+        let shown = |r: usize| self.only.as_ref().is_none_or(|o| u32::try_from(r).is_ok_and(|r| o.rows.binary_search(&r).is_ok()));
+        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| shown(r)).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter)))
             .filter(|&r| self.columns.iter().all(|(c, f)| rows.rows[r].get(*c).is_some_and(|v| passes(v, f)))).collect();
         if let Some((column, ascending)) = self.sort {
             order.sort_by(|&a, &b| {

@@ -1254,3 +1254,68 @@ fn a_long_path_in_the_form_ends_in_an_ellipsis_until_focused() {
     assert!(unfocused.contains("/srv/data/") && unfocused.contains('…') && !unfocused.contains("warehouse-end"), "{rows:#?}");
     for &(w, h) in SIZES { screen(&mut app, w, h); }
 }
+
+/// Places are marked on every kind of chart by the pointer, drawn at every size; the rows behind them are the table's.
+#[test]
+fn places_are_marked_by_the_pointer_and_show_their_rows() {
+    use sql_core::chart::Kind;
+    let dir = folder(Some(SALES));
+    let mut app = App::new(config(dir.path()));
+    let path = app.sql.consoles().join("Numbers/console.sql");
+    std::fs::write(&path, "select day, total, city from d;").unwrap();
+    app.editor.0.dispatch(Code::Open(path.clone()));
+    let p = path.clone();
+    settle_until(&mut app, move |app| app.editor.session().state().active().is_some_and(|t| t.source() == p && t.loaded())
+        && app.sql.ready(&Command::Run, app.editor.session()) != Err("Still connecting"));
+    caret(&mut app, 0);
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle(&mut app);
+    keys(&mut app, &[KeyCode::F(6), KeyCode::Char('c')]);
+    let plot = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
+    screen(&mut app, 100, 30);
+    let Some(crate::chart::Hit::Across(at, _)) = app.plot_at else { panic!("a plot") };
+    // A drag marks the days from one to another; what it leaves out fades, and its rows are a click away.
+    let mouse = |app: &mut App, kind, column, row| app.handle(Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }));
+    let left = MouseButton::Left;
+    mouse(&mut app, MouseEventKind::Down(left), at.x + 2, at.y + 1);
+    mouse(&mut app, MouseEventKind::Drag(left), at.x + at.width / 2, at.y + 2);
+    mouse(&mut app, MouseEventKind::Up(left), at.x + at.width / 2, at.y + 2);
+    mouse(&mut app, MouseEventKind::Drag(left), at.x + at.width - 2, at.y + 2);
+    let marked = |app: &App| { let s = app.sql.results(app.editor.session()).unwrap().shown().unwrap(); (s.mark.as_ref().and_then(|m| m.0.span()), s.order.len()) };
+    let (Some((from, to)), all) = marked(&app) else { panic!("a mark") };
+    assert!(to - from > 5.0 && to < plot(&app).unwrap().x.1 - 5.0, "{from} to {to}");
+    app.hover = None;
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows[28].contains(" – ") && rows[28].contains("Show These Rows"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    screen(&mut app, 100, 30);
+    click_control(&mut app, &Command::ShowTheseRows);
+    assert!(plot(&app).is_none() && marked(&app).1 == (to - from) as usize + 1, "{:?} of {all}", marked(&app));
+    keys(&mut app, &[KeyCode::Char('c')]);
+    screen(&mut app, 100, 30);
+    // A click where nothing is leaves no mark; Escape then goes to the editor.
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!((marked(&app), app.sql.area()), ((None, all), Area::Results));
+    for command in [Command::ChartX(2), Command::ChartSeries(Some(2))] { app.sql.run(command, &mut app.editor).unwrap(); }
+    for kind in Kind::ALL {
+        app.sql.run(Command::ChartKind(kind), &mut app.editor).unwrap();
+        for &(w, h) in SIZES.iter().chain(&[(100, 40), (50, 44)]) {
+            screen(&mut app, w, h);
+            let cells: Vec<(u16, u16)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect();
+            let pane = app.pane_at;
+            let over: Vec<_> = cells.into_iter().filter(|(x, y)| *y > pane.y && plot(&app).is_some_and(|p| crate::chart::hovered(&p, app.plot_at, *x, *y).is_some())
+                && !app.controls_at.iter().any(|(r, _)| r.contains((*x, *y).into()))).collect();
+            let (Some(&a), Some(&b)) = (over.first(), over.last()) else { continue };
+            mouse(&mut app, MouseEventKind::Down(left), a.0, a.1);
+            mouse(&mut app, MouseEventKind::Drag(left), b.0, b.1);
+            mouse(&mut app, MouseEventKind::Up(left), b.0, b.1);
+            screen(&mut app, w, h);
+            keys(&mut app, &[KeyCode::Char('r')]);
+            assert!(plot(&app).is_none() && (1..=60).contains(&marked(&app).1), "{kind:?} at {w}×{h}: {:?}", marked_name(&app));
+            keys(&mut app, &[KeyCode::Char('c'), KeyCode::Esc]);
+            assert_eq!(marked_name(&app), None);
+        }
+    }
+}
+
+fn marked_name(app: &App) -> Option<String> { app.sql.results(app.editor.session())?.shown()?.mark.as_ref().map(|m| m.1.clone()) }

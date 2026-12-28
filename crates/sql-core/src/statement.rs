@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use crate::{chart::{Chart, Plot}, export, result::{Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
+use crate::{chart::{Chart, Plot}, export, mark::Marked, result::{Only, Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
 
 /// Why a result kept through a run of its file cannot reach its table or fetch.
 pub(crate) const EARLIER: &str = "Kept from an earlier run";
@@ -44,6 +44,8 @@ pub struct Statement {
     pub chart: Option<Chart>,
     /// The chart drawn in place of the table, computed again when the rows or the view change; `None`: the table.
     pub plot: Option<Arc<Plot>>,
+    /// The places marked on the chart, and their name when they were: a mark whose name changes is gone.
+    pub mark: Option<(Marked, String)>,
     /// The table it reads its rows from as they are, if it is a plain SELECT of one table.
     pub source: Option<Source>,
     /// Its columns against its table, once the table was described: edits, foreign keys.
@@ -78,7 +80,7 @@ pub enum State {
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String, at: Instant) -> Self {
         Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at }
+            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at }
     }
 
     /// Its file runs again while it is kept: its rows, view and chart stay, and nothing reaches its table any more.
@@ -105,6 +107,23 @@ impl Statement {
     /// Draws [`Statement::chart`] from the rows in the view.
     pub(crate) fn replot(&mut self) {
         self.plot = self.chart.as_ref().map(|c| Arc::new(c.plot(&self.rows, &self.order)));
+        // Other rows or settings may leave other places there.
+        let plot = self.plot.as_ref();
+        self.mark.take_if(|(mark, name)| plot.and_then(|p| p.mark_name(mark)).as_ref() != Some(name));
+    }
+
+    /// Marks places on the chart, or none.
+    pub(crate) fn set_mark(&mut self, mark: Option<Marked>) {
+        self.mark = mark.and_then(|m| Some((m, self.plot.as_ref()?.mark_name(&m)?)));
+    }
+
+    /// Shows the table with the rows behind the mark alone.
+    pub(crate) fn show_marked(&mut self) {
+        let (Some((mark, name)), Some(plot), Some(chart)) = (&self.mark, &self.plot, &self.chart) else { return };
+        let rows = crate::mark::rows_behind(chart, plot, mark, &self.rows, &self.order);
+        self.view.only = Some(Only { name: name.clone(), rows: rows.into() });
+        (self.plot, self.cursor, self.anchor) = (None, (0, 0), None);
+        self.reorder();
     }
 
     /// The value fetched row `row` shows in column `column`: an edit staged on it, else as fetched.
@@ -237,6 +256,7 @@ impl Statement {
                 let edits = match added { 0 => edits, 1 => format!("{edits} · 1 row to insert"), n => format!("{edits} · {n} rows to insert") };
                 let filters = match self.view.columns.len() { 0 => String::new(), 1 => format!(" · {} shown by 1 column filter", self.order.len()),
                     n => format!(" · {} shown by {n} column filters", self.order.len()) };
+                let filters = match &self.view.only { Some(only) => format!(" · {} behind {}{}", self.order.len(), only.name, if self.view.columns.is_empty() { "" } else { ", filtered" }), None => filters };
                 let stats = self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));
                 format!("{rows}{more}{of} rows · {time} client time{fetched}{edits}{filters}{stats}")
             }

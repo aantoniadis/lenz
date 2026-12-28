@@ -195,6 +195,10 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
   64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
   as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
+- **Show These Rows** (F7, `r` on the chart, or its button in the pane's last row while something is marked): a click, a
+  drag, Shift+click or the arrow keys mark places on the chart in both, and the table then has only the rows behind them.
+  The GUI fades the rest and frames the marked range; the terminal fades the rest and tints the range. **×** beside the button and Escape
+  clear the mark. A chart that is read down scrolls with its mark; Page Up, Page Down, Home, End and the wheel scroll it alone.
 - **Keep / Let Go of Result** (F7, `k` in the grid, or the pin on the tab: a pin icon in the GUI, ◇ and ◆ in the terminal)
   holds the shown result through later runs of its file, before the new tabs; its line says how long ago it ran. After
   such a run, Fetch More, Count Rows, whole-result export and editing are refused as "Kept from an earlier run", and the

@@ -268,7 +268,7 @@ impl Sql {
                 if *command == Command::FilterByValue && s.order.get(s.cursor.0).is_none_or(|&r| r >= s.rows.len()) { return Err("No fetched value is selected"); }
                 Ok(())
             }
-            Command::ClearColumnFilters => shown.filter(|s| !s.view.columns.is_empty()).map(|_| ()).ok_or("No column is filtered"),
+            Command::ClearColumnFilters => shown.filter(|s| !s.view.columns.is_empty() || s.view.only.is_some()).map(|_| ()).ok_or("No column is filtered"),
             Command::Sessions => {
                 let c = self.target(editor).ok_or("Select a connection in the Database panel first")?;
                 if c.kind != crate::connections::Kind::Postgresql { return Err(NOT_A_SERVER); }
@@ -474,7 +474,7 @@ impl Sql {
                 (s.cursor.0, s.anchor) = (0, None);
                 s.reorder();
             }),
-            Command::ClearColumnFilters => self.with_shown(editor.session(), |s| { s.view.columns.clear(); s.anchor = None; s.reorder(); }),
+            Command::ClearColumnFilters => self.with_shown(editor.session(), |s| { s.view.columns.clear(); s.view.only = None; s.anchor = None; s.reorder(); }),
             Command::Sessions => {
                 let Some(link) = self.target(editor.session()).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id)).map(|l| l.serial) else { return };
                 self.read_sessions(link);

@@ -171,6 +171,7 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 font_size: fonts.font_size,
                 chart_frame: Default::default(),
                 chart_hover: None,
+                marking: false,
                 field_boxes: Default::default(),
                 field_drag: None,
                 diagram_scroll: (0.0, 0.0),
@@ -282,6 +283,8 @@ pub struct SqlWindow {
     /// Where the chart's X axis was last painted, and the X value under the pointer, snapped to its category or point.
     chart_frame: chart::Shared,
     chart_hover: Option<sql_core::chart::Spot>,
+    /// Whether a mark on the chart is being dragged.
+    marking: bool,
     /// The text fields the last paint drew, with the caret each was drawn with: clicks find their characters there.
     field_boxes: FieldBoxes,
     /// A drag from a click in a text field: the field and its selection's anchor.
@@ -706,11 +709,12 @@ impl SqlWindow {
     /// A row of the results grid.
     pub(crate) fn grid_h(&self) -> f32 { (self.line_h() + 6.0).max(self.k(24.0)) }
 
-    /// Whether the pane has a last row: a filter being typed, more rows to fetch, or edits to apply.
+    /// Whether the pane has a last row: a filter being typed, a chart's mark or its rows, more rows to fetch, or edits
+    /// to apply. A mark being dragged has none yet, or the chart would move under the pointer.
     fn footer(&self, cx: &App) -> bool {
         let session = self.session(cx);
         self.sql.filtering(session).is_some() || self.sql.ready(&Command::FetchMore, session).is_ok()
-            || self.sql.results(session).and_then(Results::shown).is_some_and(|s| !s.edits.is_empty())
+            || self.sql.results(session).and_then(Results::shown).is_some_and(|s| !s.edits.is_empty() || s.plot.is_some() && s.mark.is_some() && !self.marking || s.view.only.is_some())
     }
 
     /// The grid rows the pane has room for: under its heading, an open transaction's row and the grid's header, and
@@ -764,6 +768,15 @@ impl SqlWindow {
             "right" => Some(GridMove::Right),
             _ => None,
         };
+        // The arrows move the chart's mark, which a chart that scrolls follows.
+        if let Some(to @ (GridMove::Up | GridMove::Down | GridMove::Left | GridMove::Right)) = to && !ctrl {
+            let step = Command::MoveMark { to, extend: shift };
+            if self.sql.ready(&step, self.session(cx)).is_ok() {
+                self.command(step, window, cx);
+                self.follow_mark(cx);
+                return true;
+            }
+        }
         // A chart that scrolls takes the keys that would move in the table it covers.
         if let (Some(to), Some(lines), false) = (to, self.chart_lines(cx), ctrl || shift)
             && let Some(first) = sql_core::chart::scroll(self.chart_frame.first.get().max(0.0) as usize, lines, to) {
@@ -782,6 +795,7 @@ impl SqlWindow {
             ("f10", _) if shift => { self.menu_at = None; Command::GridMenu { row: cursor.0, column } }
             ("menu", _) => { self.menu_at = None; Command::GridMenu { row: cursor.0, column } }
             ("enter", _) if !shift && self.sql.ready(&Command::EditCell, self.session(cx)).is_ok() => Command::EditCell,
+            ("escape", _) if self.sql.ready(&Command::MarkChart(None), self.session(cx)).is_ok() => Command::MarkChart(None),
             ("escape", _) => Command::SwitchArea,
             _ if to.is_some() && shift => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
@@ -793,6 +807,7 @@ impl SqlWindow {
             (_, Some("c")) => Command::ShowChart,
             (_, Some("e")) => Command::ExportResult,
             (_, Some("k")) => Command::KeepResult,
+            (_, Some("r")) => Command::ShowTheseRows,
             (_, Some("f")) => Command::FetchMore,
             (_, Some("/")) => Command::EditFilter,
             (_, Some("[")) => Command::PreviousResult,
@@ -1785,6 +1800,7 @@ impl SqlWindow {
                 .border_color(color(palette.accent)).bg(color(palette.bg)).text_color(color(palette.fg))
                 .child(ui::glyph(&self.ui, k, glyphs::FILTER, 14.0).text_color(dim))
                 .child(self.text_box(TextField::ResultFilter(s.id), f, "text-filter".into(), palette, cx))))
+            .children(self.marked(s, palette, cx))
             .child(div().flex_1())
             .when(more, |d| d.child(self.button("FetchMore", Command::FetchMore, palette, cx)).child(self.button("FetchAll", Command::FetchAll, palette, cx))
                 .when(s.total.is_none(), |d| d.child(self.button("CountRows", Command::CountRows, palette, cx))))
@@ -1796,6 +1812,21 @@ impl SqlWindow {
                     _ => self.tool("apply", glyphs::CHECK, "Apply", Command::ApplyEdits, Look { primary: true, ..small }, palette, cx),
                 })));
         (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content))).children(footer), kept)
+    }
+
+    /// The chart's mark with what shows its rows, or over those rows their name and the way back to the chart.
+    fn marked(&self, s: &Statement, palette: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let k = self.k(1.0);
+        let (words, id, command, clear) = match (&s.plot, &s.mark, &s.view.only) {
+            (Some(plot), Some((mark, _)), _) => (plot.mark_line(mark)?, "show-these-rows", Command::ShowTheseRows, Command::MarkChart(None)),
+            (None, _, Some(only)) => (format!("Rows behind {}", only.name), "back-to-chart", Command::ShowChart, Command::ClearColumnFilters),
+            _ => return None,
+        };
+        let label = command.label();
+        Some(div().flex().items_center().gap(px(6.0 * k)).min_w(px(0.0))
+            .child(div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().debug_selector(|| "marked".into()).child(words))
+            .child(self.tool(id, if s.plot.is_some() { glyphs::TABLE } else { chart::CHART }, label, command, Look { small: true, ..Look::default() }, palette, cx))
+            .child(self.tool("clear-mark", glyphs::CLOSE, "", clear, Look { small: true, ..Look::default() }, palette, cx)))
     }
 
     /// The result as a table: a header row of names with dimmed types, a row-number column, a line under each row,

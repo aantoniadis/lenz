@@ -1004,11 +1004,59 @@ fn every_kind_of_chart_draws_and_is_pointed_at(cx: &mut TestAppContext) {
     draw(&mut f.v);
     let last = first(&mut f);
     assert!(last > 4.0 && last < 60.0, "kept where lines are left: {last}");
-    f.v.simulate_keystrokes("up");
+    f.v.simulate_keystrokes("pageup");
     draw(&mut f.v);
-    assert_eq!(first(&mut f), last - 1.0);
+    assert!(first(&mut f) < last);
     f.v.simulate_keystrokes("home");
     assert_eq!(first(&mut f), 0.0);
+    // The arrows mark a category, and the chart scrolls as far as it takes to see it.
+    f.v.simulate_keystrokes("up");
+    draw(&mut f.v);
+    assert_eq!(first(&mut f), last, "the last one");
+    f.v.simulate_keystrokes("up shift-up");
+    draw(&mut f.v);
+    assert_eq!(first(&mut f), last, "still in view");
+    assert_eq!(read(&mut f, |w, cx| w.shown_mark(cx)).and_then(|m| m.span()), Some((57.0, 58.0)));
+    f.v.simulate_keystrokes("escape");
+    // In every kind, a click marks what is under it and a drag from there to elsewhere, and what is marked has rows.
+    for kind in Kind::ALL {
+        f.v.simulate_resize(size(px(1000.0), px(1100.0)));
+        for command in [Command::ChartX(1), Command::ChartSeries(Some(2)), Command::ChartKind(kind)] { run(&mut f, command); }
+        for (w, h) in [(1000.0, 1100.0), (420.0, 700.0)] {
+            f.v.simulate_resize(size(px(w), px(h)));
+            draw(&mut f.v);
+            let canvas = f.v.debug_bounds("chart").unwrap();
+            let at = |x: f32, y: f32| canvas.origin + gpui::point(canvas.size.width * x, canvas.size.height * y);
+            let places: Vec<_> = (0..400).map(|n| at((n % 20) as f32 / 20.0, (n / 20) as f32 / 20.0)).collect();
+            let mut spots = Vec::new();
+            for p in places {
+                f.v.simulate_mouse_move(p, None, Modifiers::none());
+                if let Some(spot) = read(&mut f, |w, _| w.chart_hover) && spots.iter().all(|(s, _)| *s != spot) { spots.push((spot, p)); }
+            }
+            if kind == Kind::Number { assert!(spots.is_empty()); continue; }
+            let (&(from, a), &(to, b)) = (spots.first().unwrap(), spots.last().unwrap());
+            f.v.simulate_mouse_down(a, MouseButton::Left, Modifiers::none());
+            f.v.simulate_mouse_move(b, Some(MouseButton::Left), Modifiers::none());
+            f.v.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
+            draw(&mut f.v);
+            let mark = read(&mut f, |w, cx| w.shown_mark(cx)).unwrap_or_else(|| panic!("{kind:?}: a mark"));
+            assert_eq!(mark.from, from, "{kind:?}");
+            assert!(spots.len() == 1 || mark.to != from, "{kind:?}: dragged to {to:?}");
+            f.v.simulate_mouse_move(a, None, Modifiers::none());
+            assert_eq!(read(&mut f, |w, cx| w.shown_mark(cx)), Some(mark), "{kind:?}: the drag is over");
+            if w > 900.0 {
+                click(&mut f, "show-these-rows");
+                draw(&mut f.v);
+                let shown = read(&mut f, |w, cx| { let s = w.sql.results(w.session(cx)).unwrap().shown().unwrap(); (s.plot.is_none(), s.order.len()) });
+                assert!(shown.0 && shown.1 > 0 && shown.1 <= 60, "{kind:?}: {shown:?}");
+                click(&mut f, "back-to-chart");
+                draw(&mut f.v);
+                assert_eq!(read(&mut f, |w, cx| w.shown_mark(cx)), Some(mark), "{kind:?}: back with its mark");
+            }
+            f.v.simulate_keystrokes("escape");
+            assert_eq!(read(&mut f, |w, cx| (w.shown_mark(cx), w.sql.area())), (None, sql_core::Area::Results), "{kind:?}");
+        }
+    }
 }
 
 /// A result of text alone: the Chart segment is drawn disabled and a click says why; the Export button still works.

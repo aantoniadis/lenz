@@ -38,6 +38,7 @@ pub mod split;
 pub mod snippets;
 pub mod sqlite;
 pub mod ssh;
+pub mod mark;
 pub mod statement;
 pub mod table;
 pub mod targets;
@@ -441,6 +442,12 @@ pub enum Command {
     GridMenu { row: usize, column: usize },
     /// Close the active file's result tab at this index.
     CloseResult(usize),
+    /// Mark places on the shown chart, or none.
+    MarkChart(Option<mark::Marked>),
+    /// Move the chart's mark by an arrow key; `extend` moves one end of it.
+    MoveMark { to: GridMove, extend: bool },
+    /// The table with only the rows behind the chart's mark; the chart comes back with its mark.
+    ShowTheseRows,
     /// Keep the shown result through later runs of its file, or let it go.
     KeepResult,
     /// Show page `i` of the open paged dialog (Object Details, a plan, pending changes).
@@ -520,7 +527,7 @@ pub enum Move {
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
-    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ShowTable,
+    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ShowTheseRows, Command::ShowTable,
     Command::KeepResult, Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows, Command::RevertEdits,
     Command::PreviewChanges, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
@@ -689,6 +696,10 @@ impl Command {
             Command::PromptFocus(_) => "Focus Field",
             Command::GridMenu { .. } => "Grid Menu",
             Command::CloseResult(_) => "Close Result",
+            Command::MarkChart(Some(_)) => "Mark on Chart",
+            Command::MarkChart(None) => "Clear Chart Mark",
+            Command::MoveMark { .. } => "Move Chart Mark",
+            Command::ShowTheseRows => "Show These Rows",
             Command::KeepResult => "Keep / Let Go of Result",
             Command::ShowPage(_) => "Show Page",
             Command::CollapseAll => "Collapse All",
@@ -743,6 +754,7 @@ impl Command {
             Command::ObjectDetails => Some("F3 in the panel"),
             Command::FilterColumn => Some("F in the grid"),
             Command::KeepResult => Some("k in the grid"),
+            Command::ShowTheseRows => Some("r on the chart"),
             _ => None,
         }
     }
@@ -1277,6 +1289,7 @@ const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
 const NO_ROW: &str = "No such row in the Database panel";
 const EXPORTING: &str = "An export is in progress: Stop it first";
 /// Why a chart's settings cannot change: the table is shown.
+const NO_MARK: &str = "Nothing is marked on the chart: click it, or use the arrow keys";
 const CHART_HIDDEN: &str = "The table is shown: show the chart first";
 const COMPARING: &str = "A schema compare is reading its sides: wait for it or Stop it";
 const NO_COMPARE: &str = "No schema compare is open";
@@ -1941,6 +1954,13 @@ impl Sql {
                 Some(_) if self.applying.is_some() => Err(work::APPLYING),
                 Some(_) => Ok(()),
             },
+            Command::MarkChart(None) => shown.filter(|s| s.mark.is_some() && s.plot.is_some()).map(|_| ()).ok_or(NO_MARK),
+            Command::MarkChart(Some(m)) => shown.and_then(|s| s.plot.as_ref()).ok_or(CHART_HIDDEN)?.mark_name(m).map(|_| ()).ok_or("Nothing to mark there"),
+            Command::MoveMark { to, extend } => {
+                let (s, plot) = shown.and_then(|s| Some((s, s.plot.as_ref()?))).ok_or(CHART_HIDDEN)?;
+                plot.step(s.mark.as_ref().map(|m| m.0), *to, *extend).map(|_| ()).ok_or("Nothing to mark on this chart")
+            }
+            Command::ShowTheseRows => shown.filter(|s| s.plot.is_some()).ok_or(CHART_HIDDEN)?.mark.as_ref().map(|_| ()).ok_or(NO_MARK),
             Command::KeepResult => match shown {
                 None => Err("This file has no result yet"),
                 Some(s) if s.kept => Ok(()),
@@ -2243,6 +2263,8 @@ impl Sql {
             Command::ShowChart | Command::ChartResult | Command::ChooseChartKind => {
                 self.with_shown(editor.session(), |s| {
                     if s.chart.is_none() { s.chart = Some(s.first_chart()); }
+                    // The chart a mark's rows were shown from is of all of them.
+                    if s.view.only.take().is_some() { s.reorder(); }
                     s.replot();
                 });
                 if command == Command::ChartResult { self.dialog = Some(Dialog::Chart { selected: 0 }); }
@@ -2421,6 +2443,12 @@ impl Sql {
                 if !inside { self.with_shown(editor.session(), |s| (s.cursor, s.anchor) = ((row, column), None)); }
                 self.dialog = Some(Dialog::GridMenu { selected: 0 });
             }
+            Command::MarkChart(mark) => self.with_shown(editor.session(), |s| s.set_mark(mark)),
+            Command::MoveMark { to, extend } => self.with_shown(editor.session(), |s| {
+                let next = s.plot.as_ref().and_then(|p| p.step(s.mark.as_ref().map(|m| m.0), to, extend));
+                if next.is_some() { s.set_mark(next); }
+            }),
+            Command::ShowTheseRows => self.with_shown(editor.session(), Statement::show_marked),
             Command::KeepResult => {
                 self.with_shown(editor.session(), |s| s.kept = !s.kept);
                 let kept = self.results(editor.session()).and_then(Results::shown).is_some_and(|s| s.kept);

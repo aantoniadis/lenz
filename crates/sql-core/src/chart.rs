@@ -282,6 +282,9 @@ pub enum Spot {
     Cell(usize, usize),
 }
 
+// Places come from a plot, whose numbers are finite.
+impl Eq for Spot {}
+
 /// A chart ready to draw: its series, axis ranges and the rows it plots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plot {
@@ -386,7 +389,7 @@ pub fn nice((lo, hi): (f64, f64), n: usize) -> (f64, f64) {
     ((lo / step + 1e-9).floor() * step, (hi / step - 1e-9).ceil() * step)
 }
 
-fn number(value: &Value) -> Option<f64> {
+pub(crate) fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Integer(i) => Some(*i as f64),
         Value::Real(r) if r.is_finite() => Some(*r),
@@ -689,7 +692,16 @@ impl Chart {
     }
 
     /// [`Chart::plot`] at the moment `now`, in days since 1970-01-01.
-    fn plot_at(&self, rows: &Rows, order: &[usize], now: f64) -> Plot {
+    fn plot_at(&self, rows: &Rows, order: &[usize], now: f64) -> Plot { self.draw(rows, order, now, None) }
+
+    /// Where [`Chart::plot`] puts each row it draws: the row, its part among the series column's values, and its X.
+    pub(crate) fn places(&self, rows: &Rows, order: &[usize]) -> Vec<(usize, usize, f64)> {
+        let mut places = Vec::new();
+        self.draw(rows, order, 0.0, Some(&mut places));
+        places
+    }
+
+    fn draw(&self, rows: &Rows, order: &[usize], now: f64, seen: Option<&mut Vec<(usize, usize, f64)>>) -> Plot {
         let all = rows.rows();
         let read = axis_of(rows, self.x);
         let dates = read == Axis::Date;
@@ -773,6 +785,8 @@ impl Chart {
                 (parts, (points, plotted), values)
             }
         };
+
+        if let Some(seen) = seen { seen.extend(placed.places.iter().filter_map(|(r, (k, x))| Some((*r, parts.of[*k]?, slot(*x)?)))); }
 
         let mut values = values.into_iter();
         let mut series: Vec<Series> = points.into_iter().enumerate().map(|(i, points)| {

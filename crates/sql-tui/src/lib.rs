@@ -27,7 +27,7 @@ use lenz_content::tree::Row;
 use lenz_content::field_edit::Command as FieldEdit;
 use lenz_terminal_ui::{frame::{self as parts, Button, fit, heading, look}, tree};
 use bars::{current, rule};
-use sql_core::{PickKind, Area, Command, Config, Dialog, Effect, Field, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
+use sql_core::{PickKind, Area, Command, Config, Dialog, Effect, Field, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, mark::Marked, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod bars;
@@ -244,6 +244,8 @@ pub struct App {
     /// The first line of a chart that scrolls, kept within it as it is drawn.
     chart_first: usize,
     hover: Option<sql_core::chart::Spot>,
+    /// Whether a mark on the chart is being dragged.
+    marking: bool,
     /// The panel's filter field, where the last draw put it.
     panel_field_at: Rect,
     /// The text field taking the keys at the last draw, where the last clicks in it were and how many, and the
@@ -300,6 +302,7 @@ impl App {
             plot_at: None,
             chart_first: 0,
             hover: None,
+            marking: false,
             field_at: Rect::default(),
             panel_field_at: Rect::default(),
             field_clicks: None,
@@ -519,7 +522,13 @@ impl App {
 
     /// The lines of the shown chart, if it is one that scrolls.
     fn chart_lines(&self) -> Option<usize> {
-        self.sql.results(self.editor.session())?.shown()?.plot.as_ref()?.lines().map(<[String]>::len)
+        self.shown_chart()?.1.lines().map(<[String]>::len)
+    }
+
+    /// The shown result with its chart, when that is what is shown.
+    fn shown_chart(&self) -> Option<(&Statement, &std::sync::Arc<sql_core::chart::Plot>)> {
+        let s = self.sql.results(self.editor.session())?.shown()?;
+        Some((s, s.plot.as_ref()?))
     }
 
     fn result_key(&mut self, key: KeyEvent) {
@@ -538,6 +547,17 @@ impl App {
             _ => None,
         };
         let (ctrl, shift) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::SHIFT));
+        // The arrows move the chart's mark, which a chart that scrolls follows.
+        if let Some(to @ (GridMove::Up | GridMove::Down | GridMove::Left | GridMove::Right)) = to && !ctrl {
+            let step = Command::MoveMark { to, extend: shift };
+            if self.sql.ready(&step, self.editor.session()).is_ok() {
+                self.command(step);
+                let line = self.shown_chart().and_then(|(s, plot)| plot.line_of(s.mark.as_ref()?.0.to));
+                if let (Some(line), Some(shown)) = (line, chart::lines_shown(self.plot_at)) { self.chart_first = sql_core::mark::follow(self.chart_first, shown, line); }
+                self.hover = None;
+                return;
+            }
+        }
         // A chart that scrolls takes the keys that would move in the table it covers.
         if let (Some(to), Some(lines), false) = (to, self.chart_lines(), ctrl || shift) && let Some(first) = sql_core::chart::scroll(self.chart_first, lines, to) {
             self.chart_first = first;
@@ -567,6 +587,7 @@ impl App {
             KeyCode::Char('=') => Command::FilterByValue,
             KeyCode::Char('y') => Command::Copy,
             KeyCode::Char('Y') => Command::CopyWithHeaders,
+            KeyCode::Esc if self.sql.ready(&Command::MarkChart(None), self.editor.session()).is_ok() => Command::MarkChart(None),
             KeyCode::Esc => Command::SwitchArea,
             _ if shift && to.is_some() => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
@@ -578,6 +599,7 @@ impl App {
             KeyCode::Char('c') => Command::ShowChart,
             KeyCode::Char('e') => Command::ExportResult,
             KeyCode::Char('k') => Command::KeepResult,
+            KeyCode::Char('r') => Command::ShowTheseRows,
             KeyCode::Char('f') => Command::FetchMore,
             KeyCode::Char('/') => Command::EditFilter,
             KeyCode::Char('[') => Command::PreviousResult,
@@ -593,6 +615,11 @@ impl App {
         let rows = self.pane_at.bottom().saturating_sub(mouse.row);
         let share = sql_core::layout::Layout::share_of(f32::from(rows), f32::from(self.pane_room));
         if self.sql.layout().share != Some(share) { self.command(Command::PaneShare(share)); }
+    }
+
+    /// The place of the shown chart under the pointer.
+    fn chart_under(&self, mouse: crossterm::event::MouseEvent) -> Option<sql_core::chart::Spot> {
+        chart::hovered(self.shown_chart()?.1, self.plot_at, mouse.column, mouse.row)
     }
 
     /// The pane's heading drags its size, its tabs show a result, its grid takes the keys; elsewhere Lenz Code's
@@ -672,12 +699,30 @@ impl App {
                 return self.command(command.clone());
             }
             if let MouseEventKind::Moved = mouse.kind {
-                let plot = self.sql.results(self.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
-                self.hover = plot.and_then(|plot| chart::hovered(&plot, self.plot_at, mouse.column, mouse.row));
+                self.hover = self.chart_under(mouse);
+                return;
+            }
+            // A click marks a place on the chart, or none; Shift+click and a drag mark up to there.
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) && mouse.row > pane.y && let Some(mark) = self.shown_chart().map(|(s, _)| s.mark.as_ref().map(|m| m.0)) {
+                if self.sql.area() == Area::Editor { self.command(Command::SwitchArea); }
+                let spot = self.chart_under(mouse);
+                match (spot, mark) {
+                    (Some(to), Some(m)) if mouse.modifiers.contains(KeyModifiers::SHIFT) => self.command(Command::MarkChart(Some(Marked { to, ..m }))),
+                    (Some(at), _) => self.command(Command::MarkChart(Some(Marked::at(at)))),
+                    (None, Some(_)) => self.command(Command::MarkChart(None)),
+                    (None, None) => {}
+                }
+                self.marking = spot.is_some();
                 return;
             }
         }
         match mouse.kind {
+            MouseEventKind::Up(MouseButton::Left) if self.marking => { self.marking = false; return; }
+            MouseEventKind::Drag(MouseButton::Left) if self.marking => {
+                let mark = self.shown_chart().and_then(|(s, _)| Some(s.mark.as_ref()?.0));
+                if let (Some(to), Some(m)) = (self.chart_under(mouse), mark) && m.to != to { self.command(Command::MarkChart(Some(Marked { to, ..m }))); }
+                return;
+            }
             MouseEventKind::Up(MouseButton::Left) if self.selecting => { self.selecting = false; return; }
             MouseEventKind::Drag(MouseButton::Left) if self.selecting => {
                 if let Some(Cell::Value(row, column)) = self.cell_at(mouse) {
@@ -1239,7 +1284,7 @@ impl App {
         // Its rows and time beside them where they fit; else, and for a chart, whose line follows the pointer, and for a
         // filter, on a line of their own at the bottom.
         let typing = self.sql.filtering(self.editor.session()).is_some();
-        let summary = s.plot.as_ref().and_then(|plot| chart::readout(plot, self.hover)).unwrap_or_else(|| s.line());
+        let summary = s.plot.as_ref().and_then(|plot| chart::readout(plot, self.hover).or_else(|| plot.mark_line(&s.mark.as_ref()?.0))).unwrap_or_else(|| s.line());
         let room = end.saturating_sub(x + 2);
         let foot = area.height >= 2 && (s.plot.is_some() || typing || !s.view.filter.is_empty() || summary.width() > usize::from(room));
         const DRAG: &str = "↕ drag · double-click: reset";
@@ -1274,6 +1319,18 @@ impl App {
         if foot {
             let line = format!(" {summary}{filter}");
             put(buf, row(area, area.height - 1), &line, base.fg(Color::from_u32(p.dim)));
+            // What can be done with the chart's mark, at the line's end.
+            if s.plot.is_some() && s.mark.is_some() && !typing {
+                let last = row(area, area.height - 1);
+                let labels = [(format!(" {} ", Command::ShowTheseRows.label()), Command::ShowTheseRows), (" × ".to_owned(), Command::MarkChart(None))];
+                let mut x = last.right().saturating_sub(labels.iter().map(|l| l.0.width() as u16).sum()).max(last.x);
+                for (label, command) in labels {
+                    let at = Rect { x, width: (label.width() as u16).min(last.right() - x), ..last };
+                    put(buf, at, &label, parts::on(p));
+                    controls_at.push((at, command));
+                    x = at.right();
+                }
+            }
             if typing { self.field_at = field_row(row(area, area.height - 1), Some(0), u16::try_from(line.width()).unwrap_or(u16::MAX)); }
         }
         self.tabs_at = tabs_at;

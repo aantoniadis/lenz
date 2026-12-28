@@ -115,6 +115,14 @@ below zero where they cannot be shown, and say why.
 A chart reads the fetched rows only: while the result has more, the line under it says how many it has read, and
 **Fetch All** gets the rest.
 
+**Show These Rows** opens the rows behind a part of a chart. Mark the part first: click a bar, slice, cell or point, drag
+or Shift+click to mark up to another, or use the arrow keys (Shift extends; across the chart they choose one series, then
+all again). The rest fades, and the pane's last row names what is marked. `r`, or **Show These Rows** there, then shows the
+table with those rows alone: every row of the groups marked, in a histogram the rows whose values fall in the bins. It
+runs no SQL and looks only at the rows fetched. `c` or **Show Chart** goes back to the chart with its mark, **Clear Column
+Filters** shows all rows, and Escape on the chart clears the mark. A change that takes the marked places away, such as
+another X column, takes the mark too.
+
 **Keep Result** (`k`, or the pin on the result's tab) holds a result when its file runs again: it stays before the new
 tabs with its rows, sort, filter and chart, so an earlier answer can be looked at beside a later one. After that run it
 fetches no more rows and its cells are not edited. The same command lets it go; its × or closing the file ends it. Kept

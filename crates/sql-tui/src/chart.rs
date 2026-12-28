@@ -4,7 +4,7 @@
 use lenz_content::theme::{Palette, mix};
 use ratatui::{buffer::Buffer, layout::Rect, style::{Color, Modifier, Style}};
 use sql_core::{
-    Command, Sql, Statement,
+    Command, Sql, Statement, mark::Marked,
     chart::{self, Axis, Grid, Kind, Number, Plot, Shape, Slices, Spot},
 };
 use std::ops::Range;
@@ -76,7 +76,7 @@ pub(crate) fn draw(sql: &Sql, session: &code_core::session::Session, s: &Stateme
         (Rect::default(), area)
     };
     if !bar.is_empty() { side_bar(sql, session, s, c, plot, buf, bar, side.is_some(), p, at); }
-    draw_plot(buf, chart_area, plot, hover, first, p)
+    draw_plot(buf, chart_area, plot, (hover, s.mark.as_ref().map(|m| &m.0)), first, p)
 }
 
 /// The way to the settings the side bar has no room for.
@@ -240,7 +240,13 @@ fn ticks_in(range: (f64, f64), lines: u16) -> Vec<f64> {
 
 /// The plot in `area`, each shape in its own way. `first` is the first line of one that scrolls, kept within it.
 /// Returns where it went, for the pointer; none when there is nothing to point at, which it says.
-pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, first: &mut usize, p: &Palette) -> PlotAt {
+pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (hover, mark): (Option<Spot>, Option<&Marked>), first: &mut usize, p: &Palette) -> PlotAt {
+    let hit = draw_shape(buf, area, plot, hover, first, p)?;
+    if let Some(mark) = mark { show_mark(buf, area, plot, hit, mark, p); }
+    Some(hit)
+}
+
+fn draw_shape(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, first: &mut usize, p: &Palette) -> PlotAt {
     if let Some(problem) = plot.problem {
         if area.height > 0 { centred(buf, row(area, area.height / 2), problem, style(p.dim, p.bg)); }
         return None;
@@ -676,9 +682,12 @@ pub(crate) fn readout(plot: &Plot, hover: Option<Spot>) -> Option<String> {
 }
 
 /// What the last drawn plot has under a cell of the screen, snapped to its category or nearest point.
-pub(crate) fn hovered(plot: &Plot, at: PlotAt, column: u16, line: u16) -> Option<Spot> {
+pub(crate) fn hovered(plot: &Plot, at: PlotAt, column: u16, line: u16) -> Option<Spot> { plot.hover(under(plot, at?, column, line)?).map(|h| h.at) }
+
+/// The place at a cell of a plot drawn at `at`, whether or not anything is drawn there.
+fn under(plot: &Plot, at: Hit, column: u16, line: u16) -> Option<Spot> {
     let inside = |r: Rect| column >= r.x && column < r.right() && line >= r.y && line < r.bottom();
-    let spot = match at? {
+    Some(match at {
         Hit::Across(r, x) if inside(r) => Spot::X(x.0 + (f64::from(column - r.x) + 0.5) / f64::from(r.width) * (x.1 - x.0)),
         Hit::Down { at, first, band } if line >= at.y && line < at.bottom() && column < at.right() => {
             let n = first + usize::from((line - at.y) / band);
@@ -697,8 +706,42 @@ pub(crate) fn hovered(plot: &Plot, at: PlotAt, column: u16, line: u16) -> Option
             Spot::Slice(s.slices.iter().position(|s| (f64::from(column - r.x) + 0.5) / f64::from(r.width) < s.to)?)
         }
         _ => return None,
+    })
+}
+
+/// How many lines of a chart that is read down are shown.
+pub(crate) fn lines_shown(at: PlotAt) -> Option<usize> {
+    match at? { Hit::Down { at, band, .. } | Hit::Cells { at, band, .. } => Some(usize::from(at.height / band.max(1)).max(1)), Hit::Across(..) | Hit::Slices { .. } => None }
+}
+
+/// Fades what `mark` leaves out of the plot drawn at `hit` in `area`, and shades the marked part of an X axis.
+fn show_mark(buf: &mut Buffer, area: Rect, plot: &Plot, hit: Hit, mark: &Marked, p: &Palette) {
+    let columns = match hit {
+        Hit::Across(r, x) => plot.mark_span(mark).map(|(a, b)| {
+            let column = |v: f64| (f64::from(r.x) + (v - x.0) / span(x) * f64::from(r.width)).clamp(f64::from(r.x), f64::from(r.right() - 1));
+            let from = column(a).floor() as u16;
+            from..(column(b).ceil() as u16).max(from + 1)
+        }),
+        _ => None,
     };
-    plot.hover(spot).map(|h| h.at)
+    let others: Vec<u32> = mark.series.map_or(Vec::new(), |one| (0..plot.series.len()).filter(|i| *i != one).map(|i| plot.color(p, i)).collect());
+    let shade = mix(p.bg, p.accent, 0.18);
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let Some(spot) = under(plot, hit, x, y) else { continue };
+            let within = columns.as_ref().map_or_else(|| mark.holds(spot), |c| c.contains(&x));
+            let cell = &mut buf[(x, y)];
+            let faded = |c: Color| match c {
+                Color::Rgb(r, g, b) => {
+                    let c = u32::from_be_bytes([0, r, g, b]);
+                    if within && !others.contains(&c) { Color::from_u32(c) } else { Color::from_u32(mix(c, p.bg, 0.7)) }
+                }
+                other => other,
+            };
+            cell.fg = faded(cell.fg);
+            cell.bg = if within && columns.is_some() && cell.bg == Color::from_u32(p.bg) { Color::from_u32(shade) } else { faded(cell.bg) };
+        }
+    }
 }
 
 #[cfg(test)]
@@ -742,7 +785,7 @@ mod tests {
     fn drawn(plot: &Plot, w: u16, h: u16, hover: Option<Spot>, first: &mut usize) -> (Vec<String>, PlotAt) {
         let area = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(area);
-        let at = draw_plot(&mut buf, area, plot, hover, first, &lenz_content::theme::DARCULA);
+        let at = draw_plot(&mut buf, area, plot, (hover, None), first, &lenz_content::theme::DARCULA);
         ((0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect(), at)
     }
 

@@ -1386,3 +1386,42 @@ fn a_kept_result_stays_when_its_file_runs_again() {
     f.sql.run(Command::CloseResult(0), &mut f.editor).unwrap();
     assert!(f.sql.results(f.editor.session()).is_none(), "its close ends a kept one");
 }
+
+/// Places marked on a chart show the rows behind them, in the view's sort and filter; the chart comes back whole with its
+/// mark, and a setting that takes the marked places away takes the mark.
+#[test]
+fn a_mark_on_a_chart_shows_its_rows_and_comes_back() {
+    let mut f = fixture(&[("s", "create table o(city text, n integer); insert into o values ('Oslo', 3), ('Kyoto', 5), ('Oslo', 9), ('Lima', 2), ('Kyoto', 1);")]);
+    let console = f.console("s");
+    f.open(&console, "select city, n from o;\n");
+    f.run(Command::Run);
+    let mark = |x: f64| Command::MarkChart(Some(mark::Marked::at(chart::Spot::X(x))));
+    assert_eq!(f.sql.ready(&mark(0.0), f.editor.session()), Err("The table is shown: show the chart first"));
+    f.sql.run(Command::Sort(1), &mut f.editor).unwrap();
+    f.settle(|s, _| !s.busy());
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ShowTheseRows, f.editor.session()), Err(NO_MARK));
+    let shown = |f: &Fixture| { let s = f.results().shown().unwrap(); (s.order.iter().map(|r| s.rows.rows()[*r][1].display().into_owned()).collect::<Vec<_>>().join(" "), s.mark.as_ref().map(|m| m.1.clone())) };
+    assert_eq!(f.sql.run(mark(7.0), &mut f.editor), Err("Nothing to mark there"));
+    // By their numbers: Kyoto (1), Lima, Oslo.
+    f.sql.run(mark(0.0), &mut f.editor).unwrap();
+    f.sql.run(Command::MoveMark { to: GridMove::Right, extend: true }, &mut f.editor).unwrap();
+    assert_eq!(shown(&f), ("1 2 3 5 9".into(), Some("Kyoto – Lima".into())));
+    let plot = f.results().shown().unwrap().plot.clone();
+    f.sql.run(Command::ShowTheseRows, &mut f.editor).unwrap();
+    assert_eq!(shown(&f), ("1 2 5".into(), Some("Kyoto – Lima".into())));
+    assert!(f.results().shown().unwrap().summary().contains(" · 3 behind Kyoto – Lima"), "{}", f.results().shown().unwrap().summary());
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert_eq!((shown(&f), f.results().shown().unwrap().plot == plot), (("1 2 3 5 9".into(), Some("Kyoto – Lima".into())), true));
+    // Cleared like a column filter.
+    f.sql.run(Command::ShowTheseRows, &mut f.editor).unwrap();
+    f.sql.run(Command::ClearColumnFilters, &mut f.editor).unwrap();
+    assert_eq!(shown(&f).0, "1 2 3 5 9");
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    f.sql.run(Command::ChartX(1), &mut f.editor).unwrap();
+    assert_eq!(shown(&f).1, None, "no such places any more");
+    f.sql.run(Command::ChartX(0), &mut f.editor).unwrap();
+    f.sql.run(mark(2.0), &mut f.editor).unwrap();
+    f.sql.run(Command::MarkChart(None), &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::MarkChart(None), &mut f.editor), Err(NO_MARK));
+}

@@ -366,13 +366,17 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
     settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
     // Each adapter's own folder is left out of paths, so the rest compares.
-    type Both = (Seen, Option<sql_core::chart::Plot>);
+    // The mark on the chart, the rows shown and their name, too.
+    type Marks = (Option<String>, Vec<usize>, Option<String>);
+    type Both = (Seen, Option<sql_core::chart::Plot>, Marks);
     let both = |sql: &Sql, session: &Session, console: &Path, dir: &Path| -> Both {
         let mut seen = seen(sql, session, console);
         let dir = dir.display().to_string();
         seen.2 = seen.2.map(|n| n.replace(&dir, ""));
         if let Some(Dialog::Export(e)) = &mut seen.5 { e.path = e.path.replace(&dir, ""); }
-        (seen, sql.results(session).and_then(|r| r.shown()).and_then(|s| s.plot.as_deref().cloned()))
+        let s = sql.results(session).and_then(|r| r.shown());
+        let marks = s.map_or_else(Default::default, |s| (s.mark.as_ref().map(|m| m.1.clone()), s.order.clone(), s.view.only.as_ref().map(|o| o.name.clone())));
+        (seen, s.and_then(|s| s.plot.as_deref().cloned()), marks)
     };
     let none = KeyModifiers::NONE;
     let key = |c: KeyCode| (c, none);
@@ -401,6 +405,13 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("the table by its toggle", Step::Click("view-table", Command::ShowTable)),
         ("a line again", Step::Keys("c enter home right right right escape",
             vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
+        ("a mark over two days", Step::Keys("right right shift-right", vec![key(KeyCode::Right), key(KeyCode::Right), (KeyCode::Right, KeyModifiers::SHIFT)])),
+        ("the rows of the mark", Step::Keys("r", vec![key(KeyCode::Char('r'))])),
+        ("the chart with its mark", Step::Click("back-to-chart", Command::ShowChart)),
+        ("the rows by their button", Step::Click("show-these-rows", Command::ShowTheseRows)),
+        ("the chart by its key", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
+        ("no mark", Step::Click("clear-mark", Command::MarkChart(None))),
+        ("the last day, let go", Step::Keys("left escape", vec![key(KeyCode::Left), key(KeyCode::Esc)])),
         ("bars that lie", Step::Kind("chart-kind-horizontal-bar", Kind::HorizontalBar)),
         ("a series of cities", Step::Click("chart-series-back", Command::ChartSeries(Some(2)))),
         ("stacked", Step::Click("chart-stack-next", Command::ChartStack(sql_core::chart::Stack::Stacked))),
@@ -463,6 +474,9 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
             "a pie" | "a donut" | "a donut from the list" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Slices(_))), "{step}"),
             "a number" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Number(_))), "{step}"),
             "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
+            "a mark over two days" | "the chart with its mark" | "the chart by its key" => assert_eq!((t.2.0.as_deref(), t.2.1.len(), t.2.2.as_deref()), (Some("2026-01-02 – 2026-01-03"), 60, None), "{step}"),
+            "the rows of the mark" | "the rows by their button" => assert_eq!((t.1.is_none(), t.2.1.as_slice(), t.2.2.as_deref()), (true, &[1, 2][..], Some("2026-01-02 – 2026-01-03")), "{step}"),
+            "no mark" | "the last day, let go" => assert_eq!((t.2.0.as_deref(), t.1.is_some(), t.0.4), (None, true, Area::Results), "{step}"),
             "exporting CSV" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.csv")),
             "keeping it by its pin" => assert_eq!(kept(&tui), [(true, false)], "{step}"),
             "running again beside it" => assert_eq!(kept(&tui), [(true, true), (false, false)], "{step}"),
