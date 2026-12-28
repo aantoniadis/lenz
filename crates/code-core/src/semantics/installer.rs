@@ -89,7 +89,8 @@ pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path, ro
         else if runtime.as_ref().is_some_and(|node| node.file_name() != Some(std::ffi::OsStr::new("node"))) { Some("The configured Node.js executable must be named node so the installed server can use the same runtime. Correct node or env.PATH in providers.json.".into()) }
         else { None };
     let plan = manager.zip(runtime).map(|(manager, runtime)| {
-        command = std::iter::once(quote(&runtime.display().to_string())).chain(std::iter::once(quote(&manager.display().to_string()))).chain(args.iter().map(|s| quote(s))).collect::<Vec<_>>().join(" ");
+        let (program, words) = npm(&manager, &runtime, &args);
+        command = std::iter::once(program.display().to_string()).chain(words).map(|s| quote(&s)).collect::<Vec<_>>().join(" ");
         command.push_str(&format!("\nWorking directory: {}\nNode runtime: {}\nPackage scripts: disabled", directory.display(), runtime.display()));
         let mut env = launch.env;
         if let Some(bin) = runtime.parent() {
@@ -104,6 +105,17 @@ pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path, ro
         Plan { provider: provider.id, manager, args, executable: directory.join("node_modules/.bin").join(provider.executable), directory, env, runtime, package, toolchain: Toolchain::Node }
     });
     Preview { name: provider.id, command, disabled, plan }
+}
+
+/// The program that runs npm with `args`, and its words. npm is JavaScript, which the selected Node reads without
+/// looking a shebang up. mise, asdf and Volta have a script or a program of theirs in its place: that runs as it is, and
+/// finds the selected Node first on the plan's `PATH`.
+fn npm<'a>(manager: &'a Path, runtime: &'a Path, args: &[String]) -> (&'a Path, Vec<String>) {
+    let mut head = [0; 128];
+    let read = std::fs::File::open(manager).and_then(|mut file| file.read(&mut head)).unwrap_or(0);
+    let shebang = head[..read].split(|b| *b == b'\n').next().filter(|line| line.starts_with(b"#!")).unwrap_or_default();
+    if shebang.windows(4).any(|word| word == b"node") { return (runtime, std::iter::once(manager.display().to_string()).chain(args.iter().cloned()).collect()); }
+    (manager, args.to_vec())
 }
 
 /// Whether `provider`'s languages have a debugger that Lenz downloads.
@@ -200,10 +212,9 @@ pub fn run(plan: &Plan, cancel: &AtomicBool, output: &mut dyn FnMut(&str)) -> Re
     let version = version.trim().strip_prefix('v').ok_or("Selected runtime did not report a Node.js version")?;
     if version.split('.').count() != 3 || !version.split('.').all(|part| part.parse::<u32>().is_ok()) { return Err("Selected runtime did not report a Node.js version".into()); }
     output("Downloading and installing the selected npm package…\n");
-    // Run npm with the selected Node explicitly, without shebang or shell-startup fallback.
-    let args = std::iter::once(plan.manager.display().to_string()).chain(plan.args.iter().cloned()).collect::<Vec<_>>();
-    process(&plan.runtime, &args, &plan.env, &plan.directory, cancel, Duration::from_secs(15 * 60), output)
-        .map_err(|why| format!("{why}. npm must be its JavaScript CLI, usable with the selected Node.js runtime"))?;
+    let (program, args) = npm(&plan.manager, &plan.runtime, &plan.args);
+    process(program, &args, &plan.env, &plan.directory, cancel, Duration::from_secs(15 * 60), output)
+        .map_err(|why| format!("{why}. npm must work with the selected Node.js runtime"))?;
     let canonical = std::fs::canonicalize(&plan.executable).map_err(|_| "Installed server executable was not created")?;
     #[cfg(unix)]
     {

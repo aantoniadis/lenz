@@ -187,6 +187,35 @@ fn server_install_streams_bounded_output_cancels_and_preserves_settings() {
     assert!(!preview.plan.as_ref().unwrap().directory.join("escaped").exists(), "the installer descendant survived cancellation");
 }
 
+/// mise, asdf and Volta put a script or a program of theirs where npm is; Node cannot read it as JavaScript.
+#[cfg(unix)]
+#[test]
+fn an_npm_that_is_a_version_managers_script_runs_as_it_is_with_the_selected_node() {
+    let _spawning = spawning();
+    use std::{os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+    let temp = tempfile::tempdir().unwrap();
+    let put = |dir: &str, name: &str, script: &str| {
+        let file = temp.path().join(dir).join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        file
+    };
+    let node = put("chosen", "node", "#!/bin/sh\ncase \"$1\" in --version) echo v24.0.0;; --check) exit 0;; *) echo 'SyntaxError: Unexpected identifier' >&2; exit 1;; esac\n");
+    put("shims", "node", "#!/bin/sh\nexit 7\n");
+    let npm = put("shims", "npm", "#!/usr/bin/env bash\nset -e\n[ \"$1\" = install ]\ncommand -v node\nmkdir -p \"$3/node_modules/pyright\" \"$3/node_modules/.bin\"\nprintf '%s' '{\"name\":\"pyright\",\"version\":\"1.1.414\"}' > \"$3/node_modules/pyright/package.json\"\ntouch \"$3/node_modules/pyright/server.js\"\nchmod +x \"$3/node_modules/pyright/server.js\"\nln -s ../pyright/server.js \"$3/node_modules/.bin/pyright-langserver\"\n");
+    let pyright = PROVIDERS.iter().find(|p| p.id == "pyright").unwrap();
+    let mut settings = Settings::default();
+    let entry = settings.providers.entry(pyright.id.into()).or_default();
+    entry.node = Some(node.clone());
+    entry.env.insert("PATH".into(), format!("{}:/usr/bin:/bin", temp.path().join("shims").display()));
+    let preview = installer::preview(pyright, &settings, &temp.path().join("servers"), None);
+    assert!(preview.command.starts_with(&format!("'{}' 'install'", npm.display())), "the dialog names what runs: {}", preview.command);
+    let mut output = String::new();
+    let _lock = installer::run(&preview.plan.unwrap(), &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap_or_else(|why| panic!("{why}\n{output}"));
+    assert!(output.contains(&node.display().to_string()), "it finds the selected Node first: {output}");
+}
+
 #[cfg(unix)]
 #[test]
 fn server_install_uses_the_selected_node_for_npm_and_validates_before_persisting() {
@@ -196,10 +225,10 @@ fn server_install_uses_the_selected_node_for_npm_and_validates_before_persisting
     let bin = temp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let node = bin.join("node");
-    std::fs::write(&node, "#!/bin/sh\ncase \"$1\" in --version) echo v24.0.0;; --check) exit 0;; *) echo selected-runtime; exec \"$@\";; esac\n").unwrap();
+    std::fs::write(&node, "#!/bin/sh\ncase \"$1\" in --version) echo v24.0.0;; --check) exit 0;; *) echo selected-runtime; exec /bin/sh \"$@\";; esac\n").unwrap();
     std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
     let npm = bin.join("npm");
-    std::fs::write(&npm, "#!/bin/sh\n[ \"$1\" = install ] || exit 9\nmkdir -p \"$3/node_modules/pyright/dist\" \"$3/node_modules/.bin\"\nprintf '%s' '{\"name\":\"pyright\",\"version\":\"1.1.414\"}' > \"$3/node_modules/pyright/package.json\"\nprintf '%s' 'console.log(1)' > \"$3/node_modules/pyright/dist/server.js\"\nln -s ../pyright/dist/server.js \"$3/node_modules/.bin/pyright-langserver\"\nchmod +x \"$3/node_modules/pyright/dist/server.js\"\necho installed\n").unwrap();
+    std::fs::write(&npm, "#!/usr/bin/env node\n[ \"$1\" = install ] || exit 9\nmkdir -p \"$3/node_modules/pyright/dist\" \"$3/node_modules/.bin\"\nprintf '%s' '{\"name\":\"pyright\",\"version\":\"1.1.414\"}' > \"$3/node_modules/pyright/package.json\"\nprintf '%s' 'console.log(1)' > \"$3/node_modules/pyright/dist/server.js\"\nln -s ../pyright/dist/server.js \"$3/node_modules/.bin/pyright-langserver\"\nchmod +x \"$3/node_modules/pyright/dist/server.js\"\necho installed\n").unwrap();
     std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o700)).unwrap();
     let pyright = PROVIDERS.iter().find(|p| p.id == "pyright").unwrap();
     let file = temp.path().join("providers.json");
