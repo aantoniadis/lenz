@@ -524,7 +524,7 @@ they stand in.
 - Tests in a `.rs` file of a Rattle crate have results, but no control that runs them with Bazel. Create Test writes none.
 - Tests have no debugger ([why](debugging.md#rattle)).
 
-This was not tried with Rattle itself, only with [a stand-in for Bazel](debugging.md#rattle).
+Tested with [Rattle at commit `3237c14`](debugging.md#rattle).
 
 ## Limits
 

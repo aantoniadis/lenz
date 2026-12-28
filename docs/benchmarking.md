@@ -2,7 +2,7 @@
 
 Current results are in the [performance overview](performance.md). This guide covers running, comparing and maintaining the suite.
 
-Run from a checkout with the normal [build prerequisites](../README.md#build), Git, and Python 3.10 or later. No benchmark Python packages or network datasets are required. Cargo may download locked build dependencies on the first build. The suite generates its own files and repository; it never benchmarks edits against your working files.
+Run from a checkout with the normal [build prerequisites](install.md#build), Git, and Python 3.10 or later. No benchmark Python packages or network datasets are required. Cargo may download locked build dependencies on the first build. The suite generates its own files and repository; it never benchmarks edits against your working files.
 
 ## Commands
 
