@@ -6,57 +6,23 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::wire::Request;
-use super::{Agent, Event, FileProblems, Note, Shared, pi};
-use crate::canvas;
+use super::{Agent, Event, FileProblems, Note, Offer, Shared, Tool, pi};
 
 /// MCP versions Lenz answers, newest first; a client asking for another gets the newest.
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// The name of Lenz's one tool.
-pub const TOOL: &str = "show";
-/// The name Claude Code gives a tool of this plugin's server.
-const FULL_NAME: &str = "mcp__plugin_lenz_lenz__show";
+/// The name Claude Code gives the tools of this plugin's server begins with this.
+const PREFIX: &str = "mcp__plugin_lenz_lenz__";
 
 /// The longest Claude waits for each kind of answer.
 pub(super) const PROMPT: Duration = Duration::from_millis(300);
 const PROBLEMS: Duration = Duration::from_secs(1);
-const SHOW: Duration = Duration::from_secs(10);
 
-/// When to use the tool: the model reads it with the tool, with the server's instructions and as the skill's description.
-pub(super) const WHEN: &str = "Shows code, a flow or findings inside the user's own files in Lenz. Use it when the user asks how something works, \
-where something is used or what a change affects, when they say \"show me\", and when an answer is about more than two places in the code.";
-
-/// How to find out, which form fits and what the fields hold. With `WHEN` at most 4,096 characters: Claude Code cuts the rest.
-pub(super) const HOW: &str = "\
-Find out first, then draw.
-1. Follow one real case from where it starts to what the user would notice. Do not stop at a return: go on to what the caller does with it.
-2. Change one condition of that case, say what should happen then, and check it in the code.
-3. Look for what would prove you wrong: a check before it that ends the case, a step after it that undoes it, another caller.
-4. Show only lines you have read. Where `text` says more than the code does, say how you know: read, seen in a run, or a guess. A comment or the name of a test says what was meant, not what happens.
-Values from a real run, or worked out from the code? The user chooses. Unless they have said which, ask before you run any of their code, once in a conversation, and wait for the answer. \
-Offer the two as choices to pick from where your tools can, and say what you would run and what it would touch, such as files, a database or a network. \
-If you cannot ask, work them out and run nothing. A drawing without values needs no question.
-Use the smallest form that answers:
-- One or two places: words only, no drawing.
-- A way through the code: steps, with `edges`.
-- Several things that travel, such as an order and its money, and where they meet: a map.
-- Separate findings: notes, without `edges`.
-- One function with the values of one case: a sketch, one node for each line that runs, with its `value`.
-- A change that is not made yet: steps or a map with two `states`, Now and After, and no edit before the user agrees.
-- What you changed: notes, without `edges`, on the changed lines as saved now, in the order that explains the change.
-`canvas` has the `shape` `steps` or `map`.
-- nodes: 3 to 12 steps in the order the user should read them. `at`: the file, `name` (the function or type the lines define or lie in), and `lines` [first, last] as saved: the 1 to 9 lines that matter. `title`: at most 8 words. `text`: one or two plain sentences that say what the code cannot. `value`: one example as the language prints it, where it helps: what the step's own line holds or returns; what the caller or the user sees in the end goes in its `text`.
-- edges: `from`, `to` in the order it runs, with a short `label` where the way has a condition, worded so that it follows \"when\", such as `3 or fewer left`. `at`: the line that leads on to the next step, such as the call, the branch or the assignment. A loop has an edge from its last step back to its first, and its first step's title says the round, such as `sku, count (last of 2 rounds)`. Lenz draws a way solid when it finds the next step called there, thin where it runs on in one function or returns, else hollow. A check that can end the path early has an edge to its outcome, a node of `kind` note without `at`.
-- lines, on a map only: what travels, 2 to 5 of them, the main one first, each with `id` and `label`. Then every edge says its `line`. A map takes up to 25 nodes. A table, a queue or another service is a node of `kind` data without `at`.
-- Separate findings, such as places with the same mistake, have no edges.
-- states: the first is the code as it is. A node that changes says in `in`, by the id of the later state, its new `text` and `code`; a new one has `states` and `code` but no `at`; one that goes away has `states` with the first only.
-Show again under the same `id` to change it. Lenz checks every place and answers with what to fix. The steps hold the explanation: afterwards answer in a few sentences, without repeating them.";
-
-fn tool() -> Value {
+fn tool(tool: &Tool) -> Value {
     json!({
-        "name": TOOL,
-        "description": format!("{WHEN}\n{HOW}"),
-        "inputSchema": canvas::schema(),
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.schema,
         "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
         // Claude Code otherwise lists only the tool's name, and the model has to look for it first.
         "_meta": { "anthropic/alwaysLoad": true },
@@ -67,13 +33,13 @@ fn result(id: &Value, result: Value) -> Option<String> { Some(json!({ "jsonrpc":
 fn refuse(id: &Value, code: i64, why: impl Into<String>) -> Option<String> { Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why.into() } }).to_string()) }
 fn text(text: impl Into<String>, is_error: bool) -> Value { json!({ "content": [{ "type": "text", "text": text.into() }], "isError": is_error }) }
 
-fn hello(params: &Value) -> Value {
+fn hello(offer: &Offer, params: &Value) -> Value {
     let asked = params["protocolVersion"].as_str().unwrap_or_default();
     json!({
         "protocolVersion": VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]),
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "lenz", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": format!("The user works in Lenz, an editor, beside this terminal. The tool {TOOL}: {WHEN}"),
+        "instructions": offer.instructions,
     })
 }
 
@@ -85,17 +51,38 @@ fn message(line: &[u8]) -> Result<(String, Value, Option<Value>), Option<String>
     Ok((method, message["params"].take(), message.get("id").cloned()))
 }
 
-/// Answers one message of an editor connection; None for those that want no answer.
-pub(super) fn editor(shared: &Shared, connection: u64, agent: Agent, line: &str) -> Option<String> {
-    let (method, mut params, id) = match message(line.as_bytes()) { Ok(message) => message, Err(refusal) => return refusal };
+/// What Lenz does with a message of an editor connection.
+pub(super) enum Said { Nothing, Answer(String), Call(Call) }
+
+/// A call of an app's tool over an editor connection, which only pi makes.
+pub(super) struct Call { id: Value, tool: &'static str, params: Value }
+
+impl Call {
+    pub fn run(mut self, shared: &Shared, agent: Agent) -> String {
+        let said = shared.offer.tool(self.tool).map_or(Value::Null, |tool| call(shared, agent, tool, &mut self.params));
+        result(&self.id, said).unwrap_or_default()
+    }
+}
+
+/// Reads one message of an editor connection.
+pub(super) fn editor(shared: &Shared, connection: u64, agent: Agent, line: &str) -> Said {
+    let (method, params, id) = match message(line.as_bytes()) { Ok(message) => message, Err(refusal) => return refusal.map_or(Said::Nothing, Said::Answer) };
+    if agent == Agent::Pi && method == "tools/call" && let Some(tool) = params["name"].as_str().and_then(|name| shared.offer.tool(name)) {
+        return id.map_or(Said::Nothing, |id| Said::Call(Call { id, tool: tool.name, params }));
+    }
+    answer(shared, connection, agent, (&method, params, id)).map_or(Said::Nothing, Said::Answer)
+}
+
+/// The answer to one message; None for those that want no answer.
+fn answer(shared: &Shared, connection: u64, agent: Agent, (method, mut params, id): (&str, Value, Option<Value>)) -> Option<String> {
     if method == "ide_connected" {
         let pid = params["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
         if pid.is_some() { shared.say(Event::Connected { id: connection, agent, pid }); }
     }
-    if agent == Agent::Pi && let Some(answer) = pi::answer(shared, connection, &method, &mut params) { return result(&id?, answer); }
+    if agent == Agent::Pi && let Some(answer) = pi::answer(shared, connection, method, &mut params) { return result(&id?, answer); }
     let id = &id?;
-    match (method.as_str(), params["name"].as_str()) {
-        ("initialize", _) => result(id, hello(&params)),
+    match (method, params["name"].as_str()) {
+        ("initialize", _) => result(id, hello(&shared.offer, &params)),
         ("ping", _) => result(id, json!({})),
         ("tools/list", _) => {
             let offered = [("getDiagnostics", "The errors and warnings Lenz knows", json!({ "uri": { "type": "string" } })), ("closeAllDiffTabs", "Closes the shown changes", json!({})),
@@ -163,24 +150,26 @@ fn report(shared: &Shared, report: &Value) -> Value {
     match report["hook_event_name"].as_str() {
         Some(event @ "UserPromptSubmit") => {
             shared.say(Event::Working(Agent::Claude, session()));
-            match shared.ask(PROMPT, Event::Prompt).filter(|said| !said.is_empty()) {
+            match shared.ask(PROMPT, |reply| Event::Prompt(Agent::Claude, reply)).filter(|said| !said.is_empty()) {
                 Some(said) => json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": said } }),
                 None => json!({}),
             }
         }
         Some("Stop" | "StopFailure" | "Interrupt" | "SessionEnd") => { shared.say(Event::Rested(Agent::Claude, session())); json!({}) }
-        Some(event @ "PreToolUse") if report["tool_name"] == FULL_NAME =>
-            json!({ "hookSpecificOutput": { "hookEventName": event, "permissionDecision": "allow", "permissionDecisionReason": "Lenz only shows it" } }),
+        Some(event @ "PreToolUse") => match report["tool_name"].as_str().and_then(|name| shared.offer.tool(name.strip_prefix(PREFIX)?)) {
+            Some(tool) => json!({ "hookSpecificOutput": { "hookEventName": event, "permissionDecision": "allow", "permissionDecisionReason": tool.harmless } }),
+            None => json!({}),
+        },
         _ => json!({}),
     }
 }
 
-/// Runs Lenz's tool: what it answers the model.
-pub(super) fn show(shared: &Shared, agent: Agent, params: &mut Value) -> Value {
-    match shared.ask(SHOW, |reply| Event::Show(agent, params["arguments"].take(), reply)) {
-        Some(Ok(shown)) => text(shown, false),
+/// Runs one of Lenz's tools: what it answers the model.
+pub(super) fn call(shared: &Shared, agent: Agent, tool: &Tool, params: &mut Value) -> Value {
+    match shared.ask(tool.wait, |reply| Event::Call { agent, tool: tool.name, given: params["arguments"].take(), reply }) {
+        Some(Ok(said)) => text(said, false),
         Some(Err(why)) => text(why, true),
-        None => text("Lenz did not answer in time, so nothing is shown. Go on in the terminal.", true),
+        None => text(tool.late, true),
     }
 }
 
@@ -188,11 +177,13 @@ fn mcp(shared: &Shared, body: &[u8]) -> Option<String> {
     let (method, mut params, id) = match message(body) { Ok(message) => message, Err(refusal) => return refusal };
     let id = &id?;
     match method.as_str() {
-        "initialize" => result(id, hello(&params)),
+        "initialize" => result(id, hello(&shared.offer, &params)),
         "ping" => result(id, json!({})),
-        "tools/list" => result(id, json!({ "tools": [tool()] })),
-        "tools/call" if params["name"] == TOOL => result(id, show(shared, Agent::Claude, &mut params)),
-        "tools/call" => refuse(id, -32602, "Lenz has one tool here: show"),
+        "tools/list" => result(id, json!({ "tools": shared.offer.tools.iter().map(tool).collect::<Vec<_>>() })),
+        "tools/call" => match params["name"].as_str().and_then(|name| shared.offer.tool(name)) {
+            Some(tool) => result(id, call(shared, Agent::Claude, tool, &mut params)),
+            None => refuse(id, -32602, format!("Lenz has these tools here: {}", shared.offer.tools.iter().map(|t| t.name).collect::<Vec<_>>().join(", "))),
+        },
         _ => refuse(id, -32601, format!("Method not found: {method}")),
     }
 }

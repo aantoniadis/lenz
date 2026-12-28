@@ -381,7 +381,8 @@ impl App {
             return;
         }
         // In a grid with edits, the run key applies them.
-        if let Some(command) = host_command(key) { return self.command(if command == Command::Run { self.sql.run_key(self.editor.session()) } else { command }); }
+        let agent = self.sql.area() == Area::Editor && self.editor.session().state().terminal().focused();
+        if let Some(command) = host_command(key).filter(|c| !agent || c.from_terminal()) { return self.command(if command == Command::Run { self.sql.run_key(self.editor.session()) } else { command }); }
         match self.sql.area() {
             Area::Results => self.result_key(key),
             Area::Panel => self.panel_key(key),
@@ -680,7 +681,7 @@ impl App {
             return;
         }
         let pane = self.pane_at;
-        let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
+        let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column >= pane.x && mouse.column < pane.right();
         // The chart side bar's edge: pressed, a drag begins.
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) if self.sql.dialog().is_none() && self.bar_edge.width > 0 && mouse.column == self.bar_edge.x
@@ -1028,11 +1029,14 @@ impl App {
             for y in line.y..line.bottom() { put(frame.buffer_mut(), Rect { y, height: 1, ..line }, "│", style(p.border, p.bg)); }
             Rect { width: full.width - panel_w - 1, ..full }
         } else { full };
+        // An agent's panel at a side stands beside all of it.
+        let view = area;
+        let area = self.editor.0.beside_agents(view);
         // An open write transaction keeps a bar with Commit and Rollback at the bottom, whatever file is active.
-        let area = match self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
-            Some((name, tx)) if area.height >= 4 => {
+        let area = match self.sql.transaction(self.editor.session()) {
+            Some(_) if area.height >= 4 => {
                 let bar = Rect { y: area.bottom() - 1, height: 1, ..area };
-                self.draw_tx(frame.buffer_mut(), bar, &name, tx, p);
+                self.tx_at = (bar, Vec::new());
                 Rect { height: area.height - 1, ..area }
             }
             _ => { self.tx_at = (Rect::default(), Vec::new()); area }
@@ -1055,8 +1059,12 @@ impl App {
         self.controls_at.clear();
         self.bar_edge = Rect::default();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
-        let (parts, commands) = self.parts(code, p);
-        let tools = self.editor.0.draw(frame, code, focused, parts);
+        let (mut parts, commands) = self.parts(code, p);
+        parts.under = view.bottom() - code.bottom();
+        let tools = self.editor.0.draw(frame, view, focused, parts);
+        if !self.tx_at.0.is_empty() && let Some((name, tx)) = self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
+            self.draw_tx(frame.buffer_mut(), self.tx_at.0, &name, tx, p);
+        }
         self.bars_at.extend(tools.into_iter().zip(commands).map(|(r, c)| (r, bars::Press::Sql(c))));
         self.place_start(code, p);
         if shown { self.draw_results(frame.buffer_mut(), pane, p); }
@@ -1074,7 +1082,7 @@ impl App {
             }
             put(frame.buffer_mut(), row(pane, 1), &format!(" {}", self.sql.connections_hint()), style(p.dim, p.header_bg));
         }
-        self.dim_around(frame.buffer_mut(), code, p);
+        self.dim_around(frame.buffer_mut(), view, Rect { height: view.bottom() - code.bottom(), y: code.bottom(), ..code }, p);
         self.draw_dialog(frame, screen, p);
         self.draw_field(frame, p);
     }

@@ -7,7 +7,8 @@ use super::*;
 use crate::agent::canvas::{one_row, CanvasView, Drawn};
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
 use crate::text::TextSnapshot;
-use lenz_agent::companion::{Agent, Event, FileProblems, Folders, Listener, Note, Problem, Reply};
+use crate::host::AgentWord;
+use lenz_agent::companion::{Agent, Event, FileProblems, Folders, Listener, Note, Offer, Problem, Reply};
 use lenz_agent::canvas;
 use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -56,6 +57,8 @@ pub(super) struct Companion {
     waiting: Vec<Waiting>,
     /// Sessions that answer a prompt.
     working: Vec<(Agent, String)>,
+    /// What agents said to a host that has not collected it yet.
+    words: Mutex<Vec<AgentWord>>,
     /// Who drew what the user has yet to see.
     showed: Option<Agent>,
 }
@@ -75,6 +78,7 @@ struct Waiting { tab: TabId, disk: Option<Stamp>, until: Instant, file: PathBuf,
 /// The window's listener, opened by the first thread that needs it.
 pub(super) struct Door {
     folders: Folders,
+    offer: Offer,
     number: u64,
     tx: async_channel::Sender<Completion>,
     listener: OnceLock<Result<Listener, String>>,
@@ -87,7 +91,7 @@ impl Door {
     fn listener(&self) -> Result<&Listener, &str> {
         let listener = self.listener.get_or_init(|| {
             let (tx, door) = (self.tx.clone(), self.number);
-            Listener::open(&self.folders, move |event| {
+            Listener::open(&self.folders, self.offer.clone(), move |event| {
                 let disk = match &event { Event::Problems(Some(file), _) => Stamp::of(file), _ => None };
                 let _ = tx.send_blocking(Completion::Companion { door, event: Some(event), disk });
             }).map_err(|e| e.to_string())
@@ -157,7 +161,8 @@ impl Session {
         if !on { self.forget_canvases(); }
         self.state.settings.ai_features = on;
         self.save_settings();
-        self.notice(if on { "AI Features are on: Claude Code in Lenz's terminal, and pi when Lenz starts it, hear what you select, the errors and which files have unsaved edits. Either may send it to a model in the cloud" } else { "AI Features are off: Claude Code and pi hear nothing from Lenz" })
+        let on_here = self.state.host.as_ref().and_then(|h| h.agents.as_ref()).map(|agents| agents.notice);
+        self.notice(if let Some(notice) = on_here.filter(|_| on) { notice } else if on { "AI Features are on: Claude Code in Lenz's terminal, and pi when Lenz starts it, hear what you select, the errors and which files have unsaved edits. Either may send it to a model in the cloud" } else { "AI Features are off: Claude Code and pi hear nothing from Lenz" })
     }
 
     pub(super) fn claude_door(&self) -> Option<Arc<Door>> { self.companion.door.clone() }
@@ -182,7 +187,8 @@ impl Session {
     /// Opens the listener when there is something to listen for, names another project, and takes it away when AI
     /// Features are turned off or the window closes.
     fn watch_door(&mut self) -> bool {
-        if self.closed || self.state.plain() || self.state.hidden(CommandId::StartClaudeCode) { return self.close_door() | self.companion.project.take().is_some() | self.state.terminal.join(); }
+        let none_here = self.state.host.as_ref().is_some_and(|h| h.plain && !h.has_agents());
+        if self.closed || none_here || self.state.hidden(CommandId::StartClaudeCode) { return self.close_door() | self.companion.project.take().is_some() | self.state.terminal.join(); }
         let project = self.state.project.as_ref().map(Project::generation);
         if self.companion.project == Some(project) { return false; }
         self.companion.project = Some(project);
@@ -190,7 +196,8 @@ impl Session {
         if let Some(door) = &self.companion.door { *door.folder.lock().unwrap_or_else(PoisonError::into_inner) = (folder, false); }
         else if let Some(folders) = self.claude_folders() {
             self.companion.doors += 1;
-            self.companion.door = Some(Arc::new(Door { folders, number: self.companion.doors, tx: self.tx.clone(), listener: OnceLock::new(), folder: Mutex::new((folder, false)) }));
+            let offer = self.state.host.as_ref().and_then(|h| h.agents.as_ref()).map_or_else(Offer::lenz_code, |agents| agents.offer.clone());
+            self.companion.door = Some(Arc::new(Door { folders, offer, number: self.companion.doors, tx: self.tx.clone(), listener: OnceLock::new(), folder: Mutex::new((folder, false)) }));
         }
         self.name_folder();
         true
@@ -202,8 +209,26 @@ impl Session {
         if let Some(door) = self.claude_door() { self.jobs.submit(Priority::Background, move || { let _ = door.listener(); }); }
     }
 
+    /// The host is another one: what the listener offered is out of date.
+    pub(super) fn reopen_door(&mut self) {
+        self.close_door();
+        self.companion.project = None;
+    }
+
+    /// What agents said to the host since it asked last; a word of one it has no more is among them.
+    pub fn agent_words(&self) -> Vec<AgentWord> { std::mem::take(&mut *self.companion.words.lock().unwrap_or_else(PoisonError::into_inner)) }
+
+    /// Keeps a word for the host, which looks after every change of the session; nothing without a host with agents.
+    fn tell_host(&mut self, word: AgentWord) { self.companion.words.get_mut().unwrap_or_else(PoisonError::into_inner).push(word); }
+
+    /// The host whose tools the agents use.
+    fn hosted(&self) -> bool { self.state.host.as_ref().is_some_and(|h| h.agents.is_some()) }
+
     fn close_door(&mut self) -> bool {
-        for Connected { tab, .. } in std::mem::take(&mut self.companion.connected) { self.name_model(tab, None); }
+        for Connected { tab, agent, .. } in std::mem::take(&mut self.companion.connected) {
+            self.name_model(tab, None);
+            if self.hosted() { self.tell_host(AgentWord::Gone(agent)); }
+        }
         self.companion.working.clear();
         self.companion.waiting.clear();
         self.companion.door.take().is_some()
@@ -288,7 +313,7 @@ impl Session {
             let why = self.companion_disabled(id).unwrap_or_default();
             return self.notice(why);
         };
-        let cwd = self.state.project.as_ref().map(|p| p.root().to_owned()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
+        let cwd = self.state.host_place.clone().or_else(|| self.state.project.as_ref().map(|p| p.root().to_owned())).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
         self.run_agent(crate::terminal::Program { program: program.into(), args: Vec::new(), env: Vec::new(), cwd, label: agent.title().into(), tap: None }, agent_key(agent))
     }
 
@@ -319,6 +344,7 @@ impl Session {
                 let Connected { agent, tab, .. } = self.companion.connected.remove(at);
                 // shortcut: a second Claude that still works shows as ready until its next prompt, for the same reason as above.
                 self.companion.working.retain(|(by, session)| *by != agent || agent == Agent::Pi && *session != id.to_string());
+                if self.hosted() && !self.companion.connected.iter().any(|c| c.agent == agent) { self.tell_host(AgentWord::Gone(agent)); }
                 if self.name_model(tab, None) { return Effect { repaint: true, ..Effect::default() }; }
             }
             Event::Model { id, name, provider, local } => {
@@ -330,9 +356,17 @@ impl Session {
                 return self.notice(format!("{who} uses {name} {place}"));
             }
             Event::Working(agent, session) => if !self.companion.working.contains(&(agent, session.clone())) { self.companion.working.push((agent, session)); },
-            Event::Rested(agent, session) => self.companion.working.retain(|(by, of)| *by != agent || *of != session),
-            Event::Show(agent, drawing, reply) => self.read_drawing(agent, drawing, reply),
-            Event::Prompt(reply) => reply.send(self.unsaved()),
+            Event::Rested(agent, session) => {
+                self.companion.working.retain(|(by, of)| *by != agent || *of != session);
+                // Another session of the same agent may be in the middle of a question.
+                if self.hosted() && !self.companion.working.iter().any(|(by, _)| *by == agent) { self.tell_host(AgentWord::Rested(agent)); }
+            }
+            Event::Call { agent, tool, given, reply } if self.hosted() => self.tell_host(AgentWord::Call { agent, tool, given, reply }),
+            Event::Call { agent, given, reply, .. } => self.read_drawing(agent, given, reply),
+            Event::Prompt(agent, reply) => {
+                let unsaved = self.unsaved();
+                if self.hosted() { self.tell_host(AgentWord::Prompt { agent, unsaved, reply }); } else { reply.send(unsaved); }
+            }
             Event::Problems(None, reply) => reply.send(self.all_problems()),
             Event::Problems(Some(file), reply) => self.claude_problems(file, disk, reply),
         }
@@ -394,8 +428,8 @@ impl Session {
 
     /// Tells every agent what is selected in a file of the project, once, and once that nothing is any more.
     fn tell_selection(&mut self) {
-        let view = self.state.project.as_ref().zip(self.state.active()).filter(|(project, tab)| tab.is_file() && tab.source().starts_with(project.root()))
-            .and_then(|(_, tab)| self.state.view(tab.id())).filter(|view| !view.snapshot().source_meta().is_binary());
+        let view = self.state.active().filter(|tab| tab.is_file() && (self.hosted() || self.state.project.as_ref().is_some_and(|project| tab.source().starts_with(project.root()))))
+            .and_then(|tab| self.state.view(tab.id())).filter(|view| !view.snapshot().source_meta().is_binary());
         let selected = view.as_ref().and_then(|view| Some((view.tab(), view.snapshot(), view.tab().selection()?.range()))).filter(|(.., range)| !range.is_empty());
         let Some((tab, text, range)) = selected else {
             self.untell_selection();

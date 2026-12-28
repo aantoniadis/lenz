@@ -9,6 +9,8 @@ use sql_core::{Area, Command, Config, Dialog, MENU, Results, State};
 use crate::{SqlWindow, open_window};
 
 mod chart_bench;
+#[cfg(all(feature = "ai", unix))]
+mod agent;
 mod extras;
 mod fields;
 mod resize;
@@ -36,7 +38,9 @@ fn config(dir: &Path, dark: bool) -> Config {
 fn fixture(cx: &mut TestAppContext, setup: Option<&str>) -> Fixture { launch(cx, setup, None) }
 
 /// As [`fixture`], started on `file` (name, text) outside the consoles folder, as `lenz-sql FILE.sql` is.
-fn launch(cx: &mut TestAppContext, setup: Option<&str>, file: Option<(&str, &str)>) -> Fixture {
+fn launch(cx: &mut TestAppContext, setup: Option<&str>, file: Option<(&str, &str)>) -> Fixture { made(cx, setup, file, config) }
+
+fn made(cx: &mut TestAppContext, setup: Option<&str>, file: Option<(&str, &str)>, config: fn(&Path, bool) -> Config) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let path = file.map(|(name, text)| { let p = dir.path().join(name); std::fs::write(&p, text).unwrap(); p });
     std::fs::create_dir_all(dir.path().join("config/lenz-sql")).unwrap();

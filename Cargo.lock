@@ -6574,6 +6574,7 @@ dependencies = [
  "async-channel",
  "code-core",
  "keyring",
+ "lenz-agent",
  "lenz-content",
  "rusqlite",
  "rustix",

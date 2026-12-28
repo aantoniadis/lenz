@@ -332,6 +332,8 @@ pub struct ReaderView {
     pub(crate) frame: Option<Bounds<Pixels>>,
     /// Set by a host with bars of its own (Lenz SQL): this view draws none, and leaves this much room after its tabs.
     host_tabs: Option<f32>,
+    /// The height at the bottom of the host's frame that is the host's, but for the agents' panel at a side.
+    under: f32,
     /// The side the agents' panel stood at when this view was last laid out, and its width there. It lies outside `0..width`.
     dock: Option<(code_core::terminal::Side, f32)>,
     /// The tool window stripe's width at the window's left edge (0 when the window is too narrow for it).
@@ -1041,7 +1043,7 @@ impl ReaderView {
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
         let ui = lenz_gpui::ui::Ui::new(cx);
-        let mut view = Self { session, ui, bar_hover: false, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, dock: None, stripe: 0.0, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_revealed: None, debug_pane_wheel: 0.0, evaluate_scroll: (0, None, 0.0), debug_output_area: None, evaluate_under: None, debug_pane_drawn: None, attention_seen: 0, #[cfg(feature = "test-support")] raised_for_test: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, breakpoint_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
+        let mut view = Self { session, ui, bar_hover: false, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, under: 0.0, dock: None, stripe: 0.0, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_revealed: None, debug_pane_wheel: 0.0, evaluate_scroll: (0, None, 0.0), debug_output_area: None, evaluate_under: None, debug_pane_drawn: None, attention_seen: 0, #[cfg(feature = "test-support")] raised_for_test: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, breakpoint_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -1371,9 +1373,26 @@ impl ReaderView {
     pub fn host_dispatch(&mut self, command: Command, cx: &mut Context<Self>) { self.dispatch(command, cx); }
 
     /// The part of the window a host gives this view: its layout, painted buttons and pointer use it rather than the
-    /// whole window. The host draws the top and the status bar, and its own buttons over the last `tabs` pixels of the
-    /// top row of tabs.
-    pub fn host_frame(&mut self, frame: Bounds<Pixels>, tabs: f32) { (self.frame, self.host_tabs) = (Some(frame), Some(tabs)); }
+    /// whole window. The host draws the top and the status bar, and its own over the last `under` pixels of the frame:
+    /// there an agents' panel at a side goes down to the bottom, beside it. Returns where the rest of the view, and so
+    /// what the host draws below it, starts and its width.
+    pub fn host_frame(&mut self, frame: Bounds<Pixels>, under: f32, window: &Window) -> (f32, f32) {
+        (self.frame, self.under) = (Some(frame), under.clamp(0.0, f32::from(frame.size.height)));
+        self.host_tabs.get_or_insert(0.0);
+        self.measure(window);
+        self.place_agents(f32::from(frame.size.width));
+        (f32::from(self.origin().x), self.width)
+    }
+
+    /// The host's own buttons stand over the last `tabs` pixels of the top row of tabs.
+    pub fn host_tabs(&mut self, tabs: f32) { self.host_tabs = Some(tabs); }
+
+    /// The width of the text's cells.
+    fn measure(&mut self, window: &Window) {
+        let run = gpui::TextRun { len: 10, font: self.font.clone(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
+        let shaped = window.text_system().shape_line("0123456789".into(), px(font_size()), &[run], None);
+        self.char_w = (f32::from(shaped.width) / 10.0).max(1.0);
+    }
 
     /// Opens the menu a host's button stands for, at the top left of this view.
     pub fn host_menu(&mut self, cx: &mut Context<Self>) {
@@ -4571,7 +4590,7 @@ impl ReaderView {
         let full = self.full_size(window);
         gpui::size(full.width - px(self.dock.map_or(0.0, |(_, width)| width) + self.stripe), full.height)
     }
-    fn full_size(&self, window: &Window) -> gpui::Size<Pixels> { self.frame.map_or_else(|| window.viewport_size(), |f| f.size) }
+    fn full_size(&self, window: &Window) -> gpui::Size<Pixels> { self.frame.map_or_else(|| window.viewport_size(), |f| gpui::size(f.size.width, f.size.height - px(self.under))) }
 
     /// Where this view's own coordinates start in the window: right of an agents' panel at the left.
     fn origin(&self) -> gpui::Point<Pixels> {
@@ -7356,9 +7375,7 @@ impl Render for ReaderView {
         }
         let palette = self.session.state().palette().clone();
         let viewport = self.full_size(window);
-        let run = gpui::TextRun { len: 10, font: self.font.clone(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
-        let shaped = window.text_system().shape_line("0123456789".into(), px(font_size()), &[run], None);
-        self.char_w = (f32::from(shaped.width) / 10.0).max(1.0);
+        self.measure(window);
         #[cfg(feature = "perf-probe")]
         probe::native_widths(window, self.metrics());
         self.height = f32::from(viewport.height);
@@ -7875,7 +7892,7 @@ impl Render for ReaderView {
         self.resize_terminal(cx);
         let terminals = code_core::terminal::Panel::ALL.map(|panel| self.terminal_paint(panel));
         let terminal_drop = cx.weak_entity();
-        let (beside, own_width) = (self.stripe - self.span().0, self.width);
+        let (beside, own_width, under) = (self.stripe - self.span().0, self.width, self.under);
         let stripe = self.stripe_paint();
         let text_input = {
             self.input_state.registered.set(false);
@@ -7920,7 +7937,7 @@ impl Render for ReaderView {
                     |_, _, _| {},
                     move |full, _, window, cx| {
                         // The agents' panel at a side is drawn outside these, over the rest of the view.
-                        let bounds = Bounds { origin: full.origin + gpui::point(px(beside), px(0.0)), size: gpui::size(px(own_width), full.size.height) };
+                        let bounds = Bounds { origin: full.origin + gpui::point(px(beside), px(0.0)), size: gpui::size(px(own_width), full.size.height - px(under)) };
                         let terminal_drop = terminal_drop.clone();
                         window.on_mouse_event(move |event: &gpui::MouseUpEvent,phase,window,cx| {
                             // GPUI's hover filter suppresses on_drop after keyboard input, including native file drops.

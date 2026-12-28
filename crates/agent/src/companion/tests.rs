@@ -14,7 +14,7 @@ fn lenz() -> Lenz {
     std::fs::create_dir(folders.claude.as_ref().unwrap()).unwrap();
     std::fs::create_dir(&folders.runtime).unwrap();
     let (tx, events) = mpsc::channel();
-    Lenz { listener: Some(Listener::open(&folders, move |event| { let _ = tx.send(event); }).unwrap()), events, folder }
+    Lenz { listener: Some(Listener::open(&folders, Offer::lenz_code(), move |event| { let _ = tx.send(event); }).unwrap()), events, folder }
 }
 
 impl Lenz {
@@ -136,7 +136,7 @@ fn a_session_is_heard_from_its_start_to_its_end() {
             (prompt, problems, shown, refused)
         });
         assert!(matches!(lenz.event(), Event::Working(Agent::Claude, session) if session == "e860179c"));
-        let Event::Prompt(reply) = lenz.event() else { panic!("a prompt") };
+        let Event::Prompt(_, reply) = lenz.event() else { panic!("a prompt") };
         reply.send("These files have unsaved edits in Lenz: cart.ts.".into());
         let Event::Problems(Some(file), reply) = lenz.event() else { panic!("a file's errors") };
         assert_eq!(file, std::path::Path::new("/shop/cart.ts"));
@@ -144,10 +144,10 @@ fn a_session_is_heard_from_its_start_to_its_end() {
         reply.send(vec![FileProblems { file: file.clone(), problems: vec![wrong] }]);
         let Event::Problems(None, reply) = lenz.event() else { panic!("all errors") };
         reply.send(Vec::new());
-        let Event::Show(_, drawing, reply) = lenz.event() else { panic!("a drawing") };
+        let Event::Call { tool: "show", given: drawing, reply, .. } = lenz.event() else { panic!("a drawing") };
         assert_eq!(drawing, json!({ "id": "checkout" }));
         reply.send(Ok("Shown in Lenz: 6 steps in 2 files.".into()));
-        let Event::Show(_, _, reply) = lenz.event() else { panic!("a drawing") };
+        let Event::Call { tool: "show", reply, .. } = lenz.event() else { panic!("a drawing") };
         reply.send(Err("nodes: a canvas needs at least one stop".into()));
         assert!(matches!(lenz.event(), Event::Rested(Agent::Claude, session) if session == "e860179c"));
         let (prompt, (one, all), shown, refused) = said.join().unwrap();
@@ -179,11 +179,11 @@ fn pi_says_everything_over_its_one_connection() {
             (prompt, problems, shown)
         });
         assert!(matches!(lenz.event(), Event::Working(Agent::Pi, session) if session == id.to_string()));
-        let Event::Prompt(reply) = lenz.event() else { panic!("a prompt") };
+        let Event::Prompt(_, reply) = lenz.event() else { panic!("a prompt") };
         reply.send("cart.ts has unsaved edits".into());
         let Event::Problems(Some(_), reply) = lenz.event() else { panic!("a file's errors") };
         reply.send(Vec::new());
-        let Event::Show(Agent::Pi, drawing, reply) = lenz.event() else { panic!("a drawing") };
+        let Event::Call { agent: Agent::Pi, tool: "show", given: drawing, reply } = lenz.event() else { panic!("a drawing") };
         assert_eq!(drawing, json!({ "id": "checkout" }));
         reply.send(Err("nodes: a canvas needs at least one stop".into()));
         assert!(matches!(lenz.event(), Event::Rested(Agent::Pi, session) if session == id.to_string()));
@@ -214,8 +214,8 @@ fn the_extension_for_pi_is_private_and_holds_no_secret() {
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(text.contains(&format!("\"port\":{}", lenz.port())) && !text.contains(&token));
     let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap().strip_prefix("const LENZ = ").unwrap().strip_suffix(';').unwrap()).unwrap();
-    assert_eq!(first["tool"]["name"], "lenz_show");
-    assert!(first["tool"]["promptGuidelines"][0].as_str().unwrap().contains("Use lenz_show when the user asks"));
+    assert_eq!(first["tools"][0]["tool"]["name"], "lenz_show");
+    assert!(first["tools"][0]["tool"]["promptGuidelines"][0].as_str().unwrap().contains("Use lenz_show when the user asks"));
     let skills: Vec<&str> = first["skills"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
     assert!(matches!(skills[..], [sketch, plan, change] if sketch.ends_with("/skills/lenz-sketch") && plan.ends_with("/skills/lenz-plan") && change.ends_with("/skills/lenz-change")), "the one for `show` speaks of Claude Code's tool: {skills:?}");
     assert!(skills.iter().all(|s| std::path::Path::new(s).join("SKILL.md").is_file()), "{skills:?}");
@@ -442,7 +442,7 @@ mod on_disk {
         lock("3.lock", dead, "Visual Studio Code");
         std::fs::write(ide.join("4.lock"), "{").unwrap();
         for name in [format!("lenz-claude-{alive}-aaaaaaaa"), format!("lenz-claude-{dead}-bbbbbbbb"), format!("lenz-mcp-{dead}"), format!("other-{dead}-cc")] { std::fs::create_dir(run.join(name)).unwrap(); }
-        let listener = Listener::open(&Folders { claude: Some(folder.path().join("claude")), runtime: run.clone() }, |_| {}).unwrap();
+        let listener = Listener::open(&Folders { claude: Some(folder.path().join("claude")), runtime: run.clone() }, Offer::lenz_code(), |_| {}).unwrap();
         let names = |folder: &Path| { let mut names: Vec<_> = folder.read_dir().unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect(); names.sort(); names };
         assert_eq!(names(&ide), ["1.lock", "3.lock", "4.lock"]);
         drop(listener);
@@ -453,7 +453,7 @@ mod on_disk {
     fn without_claudes_folder_nothing_is_written_there() {
         let folder = tempfile::tempdir().unwrap();
         for claude in [None, Some(folder.path().join("claude"))] {
-            let listener = Listener::open(&Folders { claude, runtime: folder.path().into() }, |_| {}).unwrap();
+            let listener = Listener::open(&Folders { claude, runtime: folder.path().into() }, Offer::lenz_code(), |_| {}).unwrap();
             listener.project(Some(Path::new("/shop"))).unwrap();
             assert!(!folder.path().join("claude").exists());
         }
@@ -483,7 +483,7 @@ fn the_installed_claude_code_speaks_with_lenz() {
     let file = project.join("cart.txt");
     std::fs::write(&file, "def total(lines):\n    return sum(l.price for l in lines)\n").unwrap();
     let (tx, events) = mpsc::channel();
-    let listener = Listener::open(&Folders { claude: Some(claude.clone()), runtime: folder.path().into() }, move |event| { let _ = tx.send(event); }).unwrap();
+    let listener = Listener::open(&Folders { claude: Some(claude.clone()), runtime: folder.path().into() }, Offer::lenz_code(), move |event| { let _ = tx.send(event); }).unwrap();
     listener.project(Some(&project)).unwrap();
     let mut python = std::process::Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/claude-code-check.py")).arg(folder.path())
         .env_clear().env("PATH", std::env::var_os("PATH").unwrap()).envs(listener.env()).spawn().unwrap();
@@ -498,11 +498,11 @@ fn the_installed_claude_code_speaks_with_lenz() {
                 told = true;
                 listener.tell(Some(id), Note::Mentioned { file: file.clone(), lines: Some((0, 1)) });
             }
-            Event::Prompt(reply) => reply.send("toy: cart.txt has unsaved edits in Lenz".into()),
+            Event::Prompt(_, reply) => reply.send("toy: cart.txt has unsaved edits in Lenz".into()),
             Event::Problems(_, reply) => reply.send(if std::fs::read_to_string(&file).unwrap().contains("qty") {
                 vec![FileProblems { file: file.clone(), problems: vec![Problem { message: "toy: qty is unknown".into(), error: true, start: (1, 4), end: (1, 9) }] }]
             } else { Vec::new() }),
-            Event::Show(_, drawing, reply) => { assert_eq!(drawing["id"], "total"); reply.send(Ok("Shown in Lenz: 1 step in 1 file.".into())); }
+            Event::Call { tool: "show", given: drawing, reply, .. } => { assert_eq!(drawing["id"], "total"); reply.send(Ok("Shown in Lenz: 1 step in 1 file.".into())); }
             _ => {}
         }
     }
@@ -530,7 +530,7 @@ fn the_installed_pi_speaks_with_lenz() {
     let (file, odd) = (project.join("cart.txt"), project.join("a\u{1b}[201~\rb.txt"));
     std::fs::write(&file, "def total(lines):\n    return sum(l.price for l in lines)\n").unwrap();
     let (tx, events) = mpsc::channel();
-    let listener = Listener::open(&Folders { claude: None, runtime: folder.path().into() }, move |event| { let _ = tx.send(event); }).unwrap();
+    let listener = Listener::open(&Folders { claude: None, runtime: folder.path().into() }, Offer::lenz_code(), move |event| { let _ = tx.send(event); }).unwrap();
     let mut python = std::process::Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/pi-check.py")).arg(folder.path()).arg(listener.extension())
         .env_clear().env("PATH", std::env::var_os("PATH").unwrap()).envs(listener.env()).spawn().unwrap();
     let (mut told, mut heard) = (false, Vec::new());
@@ -547,14 +547,14 @@ fn the_installed_pi_speaks_with_lenz() {
                 for (file, lines) in [(&odd, None), (&file, Some((0, 1)))] { listener.tell(Some(id), Note::Mentioned { file: file.clone(), lines }); }
             }
             Event::Model { name, provider, local, .. } => assert_eq!((name.as_str(), provider.as_str(), local), ("toy-model", "toy", true)),
-            Event::Prompt(reply) => reply.send("toy: cart.txt has unsaved edits in Lenz".into()),
+            Event::Prompt(_, reply) => reply.send("toy: cart.txt has unsaved edits in Lenz".into()),
             Event::Problems(_, reply) => reply.send({
                 let old = Problem { message: "toy: an old problem".into(), error: false, start: (0, 0), end: (0, 1) };
                 let new = Problem { message: "toy: qty is unknown".into(), error: true, start: (1, 4), end: (1, 9) };
                 let problems = if std::fs::read_to_string(&file).unwrap().contains("qty") { vec![old, new] } else { vec![old] };
                 vec![FileProblems { file: file.clone(), problems }]
             }),
-            Event::Show(Agent::Pi, drawing, reply) => { assert_eq!(drawing["id"], "total"); reply.send(Ok("Shown in Lenz: 1 step in 1 file.".into())); }
+            Event::Call { agent: Agent::Pi, tool: "show", given: drawing, reply } => { assert_eq!(drawing["id"], "total"); reply.send(Ok("Shown in Lenz: 1 step in 1 file.".into())); }
             _ => {}
         }
     }

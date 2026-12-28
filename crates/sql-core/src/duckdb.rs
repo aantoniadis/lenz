@@ -177,8 +177,24 @@ enum Step {
 
 impl Cli {
     /// Starts the CLI on `path`, read-only unless `writes`, its process in `stop` for Stop. A closed connection
-    /// starts none.
-    fn start(cli: &Path, path: &Path, writes: bool, stop: &Stop) -> Result<Self, String> {
+    /// starts none. With `only`, SQL reads files in those folders alone and cannot change that.
+    fn start(cli: &Path, path: &Path, writes: bool, only: Option<&[PathBuf]>, stop: &Stop) -> Result<Self, String> {
+        let mut session = Self::spawn(cli, path, writes, stop)?;
+        let Some(folders) = only else { return Ok(session) };
+        // In this order: once access is off the folders cannot be set, and once locked nothing can.
+        let folders: Vec<String> = folders.iter().map(|f| crate::meta::literal(&f.to_string_lossy())).collect();
+        for sql in [format!("SET allowed_directories = [{}]", folders.join(", ")), "SET enable_external_access = false".into(), "SET lock_configuration = true".into()] {
+            let set = session.query(&sql, 1).unwrap_or_else(|Ended| Err(session.last_words()));
+            if let Err(e) = set {
+                drop(session);
+                lock(stop).reap();
+                return Err(format!("DuckDB cannot keep an agent to its folders ({e}): it needs version 1.2 or later"));
+            }
+        }
+        Ok(session)
+    }
+
+    fn spawn(cli: &Path, path: &Path, writes: bool, stop: &Stop) -> Result<Self, String> {
         // Held while spawning: a close waits for it, and none starts after.
         let mut shared = lock(stop);
         if shared.closed { return Err("The connection closed".into()); }
@@ -379,7 +395,7 @@ pub fn test(cli: Result<PathBuf, String>, path: &Path, test: u64, events: async_
         move || {
             let stop = shared();
             let outcome = cli.and_then(|cli| {
-                let mut session = Cli::start(&cli, &path, false, &stop)?;
+                let mut session = Cli::start(&cli, &path, false, None, &stop)?;
                 let sql = "select count(*) from information_schema.tables where table_catalog = current_database()";
                 let outcome = match session.query(sql, 1) {
                     Ok(Ok((_, rows))) => {
@@ -420,11 +436,21 @@ impl Duckdb {
     /// Starts `cli` on `path` on a new thread, read-only unless `writes` (an existing file only); [`Event::Opened`]
     /// says how that went.
     pub fn open(cli: PathBuf, path: &Path, connection: u64, writes: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
+        Self::open_with(cli, path, connection, writes, None, events)
+    }
+
+    /// As [`Duckdb::open`], read-only, for SQL an agent wrote: it reads files in `folders` alone.
+    #[cfg(all(feature = "ai", unix))]
+    pub fn open_only(cli: PathBuf, path: &Path, connection: u64, folders: Vec<PathBuf>, events: async_channel::Sender<Event>) -> Result<Self, String> {
+        Self::open_with(cli, path, connection, false, Some(folders), events)
+    }
+
+    fn open_with(cli: PathBuf, path: &Path, connection: u64, writes: bool, only: Option<Vec<PathBuf>>, events: async_channel::Sender<Event>) -> Result<Self, String> {
         let (requests, rx) = mpsc::channel();
         let stop = shared();
-        let mut worker = Worker { cli, path: path.to_owned(), stop: stop.clone(), events, connection, session: None, open: None, writes, tx: Tx::None, began: false };
+        let mut worker = Worker { cli, path: path.to_owned(), stop: stop.clone(), events, connection, session: None, open: None, writes, only, tx: Tx::None, began: false };
         std::thread::Builder::new().name("lenz-sql-duckdb".into()).spawn(move || {
-            let catalog = match Cli::start(&worker.cli, &worker.path, writes, &worker.stop) {
+            let catalog = match Cli::start(&worker.cli, &worker.path, writes, worker.only.as_deref(), &worker.stop) {
                 Err(e) => Err(e),
                 Ok(mut session) => match session.catalog() {
                     Ok(catalog) => { worker.session = Some(session); catalog.map(Arc::new) }
@@ -511,6 +537,8 @@ struct Worker {
     session: Option<Cli>,
     open: Option<Open>,
     writes: bool,
+    /// The folders alone whose files its SQL may read; none: any.
+    only: Option<Vec<PathBuf>>,
     /// The write transaction, as last told to the core.
     tx: Tx,
     /// The CLI's session has a transaction begun (a restart loses it).
@@ -559,7 +587,7 @@ impl Worker {
         if self.tx == Tx::Open { self.tell(Tx::Aborted, None); }
         lock(&self.stop).reap();
         let why = if stopped { "Query interrupted".to_owned() } else if words.is_empty() { "DuckDB exited".to_owned() } else { format!("DuckDB exited: {words}") };
-        match Cli::start(&self.cli, &self.path, self.writes, &self.stop) {
+        match Cli::start(&self.cli, &self.path, self.writes, self.only.as_deref(), &self.stop) {
             Ok(session) => { self.session = Some(session); format!("{why}; {RESTARTED}") }
             Err(e) => format!("{why}; the session did not start again: {e}"),
         }
@@ -569,7 +597,7 @@ impl Worker {
     fn session(&mut self) -> Result<&mut Cli, String> {
         if self.session.is_none() {
             lock(&self.stop).reap();
-            self.session = Some(Cli::start(&self.cli, &self.path, self.writes, &self.stop)?);
+            self.session = Some(Cli::start(&self.cli, &self.path, self.writes, self.only.as_deref(), &self.stop)?);
         }
         self.session.as_mut().ok_or_else(String::new)
     }

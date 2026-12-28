@@ -40,6 +40,46 @@ pub(crate) const EDIT_GLYPH: &str = "\u{ea73}";
 /// A tooltip's text in the theme's popup: a button's keys, or a text field's whole value where its box cuts it.
 struct Tip(SharedString, Palette);
 
+impl SqlWindow {
+    /// The pointer moved while it drags an edge, a column or a field's selection. The pane covers Lenz Code's view and so
+    /// takes the pointer from the window's root: both listen.
+    fn dragged(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field_drag_to(ev, window, cx) { return; }
+        if let Some((from, cells)) = self.panel_drag {
+            // The edge is the panel's left side: a drag to the left widens it.
+            let by = ((from - f32::from(ev.position.x)) / lenz_gpui::cell_w(self.font_size)).round() as i32;
+            let width = (i32::from(cells) + by).clamp(0, i32::from(u16::MAX)) as u16;
+            if width != self.sql.panel().width { self.command(Command::PanelWidth(width), window, cx); }
+            return;
+        }
+        if let Some((id, column, from, w)) = self.column_drag {
+            self.widths.insert((id, column), (w + f32::from(ev.position.x) - from).max(3.0 * self.font_size * 0.6));
+            return cx.notify();
+        }
+        if let Some((from, cells)) = self.bar_drag {
+            // The edge is the bar's left side: a drag to the left widens it.
+            let by = ((from - f32::from(ev.position.x)) / lenz_gpui::cell_w(self.font_size)).round() as i32;
+            let width = (i32::from(cells) + by).clamp(0, i32::from(u16::MAX)) as u16;
+            if width != self.sql.layout().bar { self.command(Command::ChartBarWidth(width), window, cx); }
+            return;
+        }
+        let Some((from, h)) = self.resizing else { return };
+        let line = self.line_h();
+        let share = sql_core::layout::Layout::share_of((h + from - f32::from(ev.position.y)) / line, self.pane_room / line);
+        if self.sql.layout().share != Some(share) { self.command(Command::PaneShare(share), window, cx); }
+    }
+
+    fn dropped(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.resizing = None;
+        self.bar_drag = None;
+        self.selecting = false;
+        self.column_drag = None;
+        self.panel_drag = None;
+        // A click on the pane's background took the keys from where the core says they are.
+        if self.focus.is_focused(window) { self.settle_focus(window, cx); }
+    }
+}
+
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         lenz_gpui::popup::dialog(div(), &self.1).debug_selector(|| "tip".into()).max_w(px(360.0)).px_2().py_1().font(gpui::font(ui::FAMILY)).text_color(color(self.1.fg)).text_size(px(12.0)).child(self.0.clone())
@@ -472,7 +512,8 @@ impl SqlWindow {
             return true;
         }
         let pressed = chord(k);
-        if let Some(command) = KEYS.iter().find(|c| c.key(false) == Some(pressed.as_str())) {
+        let agent = self.sql.area() == Area::Editor && self.session(cx).state().terminal().focused();
+        if let Some(command) = KEYS.iter().find(|c| c.key(false) == Some(pressed.as_str()) && (!agent || c.from_terminal())) {
             // In a grid with edits, the run key applies them.
             let command = if *command == Command::Run { self.sql.run_key(self.session(cx)) } else { command.clone() };
             self.command(command, window, cx);
@@ -2125,10 +2166,12 @@ impl Render for SqlWindow {
         // pane, not the window.
         let editor_h = (body_h - self.pane_h - EDGE).max(0.0);
         let editor_w = (total_w - right).max(0.0);
-        let run = self.run_buttons(editor_w, &palette, cx);
-        let frame = gpui::Bounds { origin: gpui::point(px(0.0), px(self.top_h())), size: gpui::size(px(editor_w), px(editor_h)) };
+        // An agent's panel at a side stands beside both, down to the status bar: they share what it leaves.
+        let frame = gpui::Bounds { origin: gpui::point(px(0.0), px(self.top_h())), size: gpui::size(px(editor_w), px(body_h)) };
+        let (work_x, work_w) = self.editor.update(cx, |v, _| v.host_frame(frame, body_h - editor_h, window));
+        let run = self.run_buttons(work_w, &palette, cx);
         let taken = run.as_ref().map_or(0.0, |r| r.1);
-        self.editor.update(cx, |v, _| v.host_frame(frame, taken));
+        self.editor.update(cx, |v, _| v.host_tabs(taken));
         let panel = self.sql.panel().shown.then(|| self.panel(panel_w, body_h, &palette, window, cx));
         if panel.is_none() && !self.logos.is_empty() {
             self.logos.clear();
@@ -2152,7 +2195,7 @@ impl Render for SqlWindow {
                 this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
                 cx.stop_propagation();
             })));
-        let (pane, grid) = self.pane(&palette, editor_w, cx);
+        let (pane, grid) = self.pane(&palette, work_w, cx);
         if let Some(grid) = grid { self.grid = grid; }
         // The edge between Lenz Code's view and the pane: a line, and over it a handle three times as tall that
         // reaches into both (drawn last, so it gets the pointer there), lit while the pointer is over it. A double
@@ -2164,8 +2207,8 @@ impl Render for SqlWindow {
             .debug_selector(|| "pane-edge".into())
             .group("pane-edge")
             .absolute()
-            .left_0()
-            .right_0()
+            .left(px(work_x))
+            .w(px(work_w))
             .top(px(editor_h + (EDGE - frame::GRIP) / 2.0))
             .h(px(frame::GRIP))
             .flex()
@@ -2184,45 +2227,13 @@ impl Render for SqlWindow {
             }));
         // Nothing to run yet: what to connect, over the empty panes. Lenz Code's popups are drawn above it.
         let start = (self.sql.connections().is_empty() && self.session(cx).state().active().is_none())
-            .then(|| self.start(self.editor.read(cx).modal.is_none(), &palette, cx));
+            .then(|| div().absolute().left(px(work_x)).w(px(work_w)).top_0().bottom_0().child(self.start(self.editor.read(cx).modal.is_none(), &palette, cx)));
         let root = div()
             .id("sql")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if this.field_drag_to(ev, window, cx) { return; }
-                if let Some((from, cells)) = this.panel_drag {
-                    // The edge is the panel's left side: a drag to the left widens it.
-                    let by = ((from - f32::from(ev.position.x)) / lenz_gpui::cell_w(this.font_size)).round() as i32;
-                    let width = (i32::from(cells) + by).clamp(0, i32::from(u16::MAX)) as u16;
-                    if width != this.sql.panel().width { this.command(Command::PanelWidth(width), window, cx); }
-                    return;
-                }
-                if let Some((id, column, from, w)) = this.column_drag {
-                    this.widths.insert((id, column), (w + f32::from(ev.position.x) - from).max(3.0 * this.font_size * 0.6));
-                    return cx.notify();
-                }
-                if let Some((from, cells)) = this.bar_drag {
-                    // The edge is the bar's left side: a drag to the left widens it.
-                    let by = ((from - f32::from(ev.position.x)) / lenz_gpui::cell_w(this.font_size)).round() as i32;
-                    let width = (i32::from(cells) + by).clamp(0, i32::from(u16::MAX)) as u16;
-                    if width != this.sql.layout().bar { this.command(Command::ChartBarWidth(width), window, cx); }
-                    return;
-                }
-                let Some((from, h)) = this.resizing else { return };
-                let line = this.line_h();
-                let share = sql_core::layout::Layout::share_of((h + from - f32::from(ev.position.y)) / line, this.pane_room / line);
-                if this.sql.layout().share != Some(share) { this.command(Command::PaneShare(share), window, cx); }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                this.resizing = None;
-                this.bar_drag = None;
-                this.selecting = false;
-                this.column_drag = None;
-                this.panel_drag = None;
-                // A click on the pane's background took the keys from where the core says they are.
-                if this.focus.is_focused(window) { this.settle_focus(window, cx); }
-            }))
+            .on_mouse_move(cx.listener(Self::dragged))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::dropped))
             .size_full()
             .relative()
             .flex()
@@ -2235,10 +2246,15 @@ impl Render for SqlWindow {
             .line_height(px(self.k(20.0)))
             .child(self.top_bar(total_w, &palette, cx))
             .child(div().flex_1().min_h(px(0.0)).flex().relative().overflow_hidden()
-                .child(div().w(px(editor_w)).flex_none().h_full().relative().flex().flex_col().overflow_hidden()
-                    .child(div().h(px(editor_h)).flex_none().relative().child(self.editor.clone()).children(run.map(|r| r.0)))
-                    .child(divider)
-                    .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane))
+                .child(div().w(px(editor_w)).flex_none().h_full().relative().overflow_hidden()
+                    .child(self.editor.clone())
+                    .child(div().absolute().left(px(work_x)).w(px(work_w)).top_0().children(run.map(|r| r.0)))
+                    // Over Lenz Code's view, whose own part ends above it: the pointer here is the pane's alone.
+                    .child(div().absolute().occlude().left(px(work_x)).w(px(work_w)).top(px(editor_h)).bottom_0().flex().flex_col()
+                        .on_mouse_move(cx.listener(Self::dragged))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::dropped))
+                        .child(divider)
+                        .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane)))
                     .child(handle)
                     .children(start))
                 .when(self.sql.panel().shown, |d| d.child(div().w(px(EDGE)).flex_none()))

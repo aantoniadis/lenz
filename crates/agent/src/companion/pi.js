@@ -1,9 +1,9 @@
 // pi's side of Lenz, an extension Lenz writes into its private folder and starts pi with. A first line names the port and the
-// tool (`LENZ`). Everything goes over the one WebSocket, never by `fetch`, which may take a request through a proxy.
+// tools (`LENZ`). Everything goes over the one WebSocket, never by `fetch`, which may take a request through a proxy.
 import { isAbsolute, relative, resolve } from "node:path";
 
 /// The longest pi waits for each kind of answer, a little more than Lenz takes.
-const REPORT = 1000, PROBLEMS = 1500, SHOW = 15000;
+const REPORT = 1000, PROBLEMS = 1500;
 /// Problems named after one edit.
 const NAMED = 10;
 
@@ -133,11 +133,11 @@ export default function (pi) {
     return { content: [...event.content, { type: "text", text }], structuredContent: event.structuredContent };
   });
 
-  pi.registerTool({
-    ...LENZ.tool,
+  for (const { call, wait, tool } of LENZ.tools) pi.registerTool({
+    ...tool,
     async execute(_, given, signal) {
-      const answer = await ask("tools/call", { name: "show", arguments: given }, SHOW, signal);
-      if (!answer) throw new Error("Lenz does not answer, so nothing is shown. It may be closed, or its AI Features off. Go on in the terminal.");
+      const answer = await ask("tools/call", { name: call, arguments: given }, wait, signal);
+      if (!answer) throw new Error("Lenz does not answer. It may be closed, or its AI Features off. Go on in the terminal.");
       return { content: answer.content, isError: answer.isError, details: undefined };
     },
   });

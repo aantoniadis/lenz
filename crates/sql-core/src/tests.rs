@@ -1,6 +1,8 @@
 //! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
 
+#[cfg(all(feature = "ai", unix))]
+mod agent;
 mod extras;
 mod fields;
 mod work;
@@ -95,13 +97,17 @@ fn first_start_makes_a_folder_with_a_console_per_connection_and_hides_lenz_codes
     assert!(f.editor.command_menu().iter().all(|a| !host.hides(a.id)));
     assert_eq!(f.editor.disabled(CommandId::GitBranches), Some(code_core::session::HOST_HIDDEN));
     assert!(f.editor.actions().iter().any(|a| a.id == CommandId::Save));
-    // No AI in Lenz SQL: neither the setting nor a command it would turn on, in the menus or by a command.
+    // Of Lenz Code's AI: the setting, off at first, and nothing of the commands that are about code.
     let offered: Vec<CommandId> = f.editor.command_menu().iter().chain(&f.editor.actions()).map(|a| a.id).collect();
-    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures) {
-        assert!(host.hides(id) && !offered.contains(&id) && f.editor.disabled(id).is_some(), "{id:?}");
+    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai()) {
+        assert!(!offered.contains(&id) && f.editor.disabled(id).is_some(), "{id:?}");
     }
+    assert!(!f.editor.state().ai_on());
+    assert_eq!(offered.contains(&CommandId::AiFeatures), cfg!(all(feature = "ai", unix)));
     f.editor.dispatch(Code::SetAiFeatures(true));
-    assert!(!f.editor.state().ai_on(), "a host that hides the setting cannot have it turned on");
+    assert_eq!(f.editor.state().ai_on(), cfg!(all(feature = "ai", unix)), "a build without agents cannot have it turned on");
+    let shown: Vec<CommandId> = f.editor.command_menu().iter().chain(&f.editor.actions()).map(|a| a.id).collect();
+    for id in [CommandId::AskClaudeAboutThis, CommandId::AskClaudeAboutEntry] { assert!(host.hides(id) && !shown.contains(&id), "{id:?}"); }
     for dir in ["config/lenz-code", "state/lenz-code", "cache/lenz-code"] { assert!(!f.dir.path().join(dir).exists(), "{dir}"); }
     assert!(f.dir.path().join("state/lenz-sql/editor/recent-roots.json").exists() || !f.dir.path().join("state/lenz-code").exists());
 }

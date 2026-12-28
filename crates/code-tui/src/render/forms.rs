@@ -24,14 +24,14 @@ impl App {
 
     pub(super) fn draw_form(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette, text: FormText) {
         let Some(modal) = &mut self.modal else { return };
-        let width = frame.area().width.saturating_sub(2).min(72);
+        let width = self.room.width.saturating_sub(2).min(72);
         let cols = width.saturating_sub(4).max(1) as usize;
         let lines: Vec<_> = modal.error.as_deref().into_iter().map(|s| (s, true)).chain([(text.description.as_str(), false)])
             .flat_map(|(s, error)| wrap_text(s, cols).into_iter().map(move |s| (s, error))).collect();
         let check = if let Prompt::NewBranch { checkout, .. } = modal.kind { Some(checkout) } else { None };
-        let compact = frame.area().height < 14;
+        let compact = self.room.height < 14;
         let head = u16::from(text.field.is_some()) * if compact { 1 } else { 3 } + u16::from(check.is_some());
-        let area = centered(frame.area(), width, (head + lines.len().min(u16::MAX as usize - 10) as u16 + 6).min(frame.area().height.saturating_sub(2)));
+        let area = centered(self.room, width, (head + lines.len().min(u16::MAX as usize - 10) as u16 + 6).min(self.room.height.saturating_sub(2)));
         geometry.modal = area;
         if area.is_empty() { return; }
         parts::dialog(frame.buffer_mut(), area, text.title, p);

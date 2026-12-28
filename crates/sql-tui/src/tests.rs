@@ -7,6 +7,8 @@ use sql_core::{Command, Config, Dialog, MENU, State};
 
 use crate::{App, Area};
 
+#[cfg(all(feature = "ai", unix))]
+mod agent;
 mod extras;
 mod fields;
 mod resize;
@@ -346,7 +348,9 @@ fn lenz_codes_menu_and_status_under_the_host_show_no_hidden_command() {
     assert!(!shows(&rows, code_core::chrome::ABOUT_TITLE), "{rows:#?}");
     keys(&mut app, &[KeyCode::Esc]);
     for id in [CommandId::GitBranches, CommandId::About, CommandId::ShowTerminal] {
-        assert!(host.hides(id));
+        // The user's shells are hidden by the session, whose terminals an agent uses.
+        assert!(host.hides(id) || id == CommandId::ShowTerminal);
+        assert_eq!(app.editor.session().disabled(id), Some(code_core::session::HOST_HIDDEN));
         assert!(app.editor.session().command_menu().iter().all(|a| a.id != id));
     }
     // Lenz Code's keys for hidden commands do nothing: Ctrl+Alt+T would show its terminal.

@@ -458,7 +458,7 @@ pub(crate) const SVV: &str = "create view information_schema.svv_all_tables as s
 /// A Redshift-path session on `db`: the cancel requests sent before a second session ends the first, `terminate`.
 fn redshift(db: &Container, writes: bool, terminate: u32) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) {
     let (tx, rx) = async_channel::unbounded();
-    let pg = Postgres::start(db.server(Tls::Disable), Password::Given(Some("pw".into())), 7, writes, Some(terminate), tx).unwrap();
+    let pg = Postgres::start(db.server(Tls::Disable), Password::Given(Some("pw".into())), 7, writes, Some(terminate), false, tx).unwrap();
     match next(&rx) {
         Event::Opened { connection: 7, catalog } => (pg, rx, catalog),
         other => panic!("{other:?}"),

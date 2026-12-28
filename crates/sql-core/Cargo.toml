@@ -10,6 +10,8 @@ publish.workspace = true
 default = ["ai"]
 # AI Features: Claude Code in the terminal, the Walkthrough and canvases; off builds none of their code.
 ai = ["code-core/ai"]
+# The adapters' tests give a stand-in for an agent's program and folders of their own.
+test-support = ["code-core/test-support"]
 
 [dependencies]
 lenz-content.workspace = true
@@ -42,6 +44,8 @@ zip = { version = "9.0.2", default-features = false, features = ["deflate-flate2
 rustix = { version = "1.1.4", features = ["process"] }
 
 [dev-dependencies]
+code-core = { path = "../code-core", default-features = false, features = ["test-support"] }
+lenz-agent = { path = "../agent", features = ["test-support"] }
 
 [lints]
 workspace = true

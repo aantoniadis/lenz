@@ -26,6 +26,8 @@
 //! production = true          # tags it Production: coloured, and writes ask first
 //! color = "green"            # red, orange, yellow, green, blue or purple: its rows and status in that colour
 //! auto_commit = true         # with writes allowed, each run, Apply and import commits at its end
+//! agent_rows = false         # whether an agent sees rows; absent: yes, but no for a Production connection
+//! agent_folders = ["/data/events"]  # DuckDB: the folders whose files an agent's queries may read; none when absent
 //! ssh_host = "bastion.example.com"  # reach the server through an SSH tunnel (keys or agent only)
 //! ssh_user = "me"            # optional; ssh's config decides otherwise
 //! ssh_port = 22
@@ -153,6 +155,26 @@ pub struct Server {
     pub ssh: Option<crate::ssh::Ssh>,
 }
 
+/// What an agent may do on a connection, as the list says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Agents {
+    /// Whether it sees rows; unsaid, the opposite of the Production tag.
+    pub rows: Option<bool>,
+    /// DuckDB: the folders whose files its queries may read.
+    pub folders: Vec<PathBuf>,
+}
+
+/// Why an agent's queries may not read `folder`, for one that holds far more than a database's files.
+pub fn folder_refused(folder: &Path) -> Option<&'static str> {
+    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+    let home = lenz_content::dirs::home().map(PathBuf::from).map(|h| std::fs::canonicalize(&h).unwrap_or(h));
+    if !folder.is_absolute() { return Some("Give the folder's full path"); }
+    if real.parent().is_none() { return Some("The whole disk is too much to open to an agent: move the files to a folder of their own"); }
+    // A folder that holds the home folder opens it too.
+    if home.is_some_and(|h| h.starts_with(&real)) { return Some("The home folder is too much to open to an agent: move the files to a folder of their own"); }
+    None
+}
+
 /// A saved connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
@@ -169,6 +191,15 @@ pub struct Connection {
     pub color: Option<Color>,
     /// With writes allowed, each run, Apply and import commits at its end.
     pub autocommit: bool,
+    pub agents: Agents,
+}
+
+impl Connection {
+    /// Whether an agent sees its rows.
+    pub fn agent_rows(&self) -> bool { self.agents.rows.unwrap_or(!self.production) }
+
+    /// Whether the user's own session goes on when the connection becomes `other`: only what an agent may do differs.
+    pub(crate) fn same_session(&self, other: &Self) -> bool { *self == Self { agents: self.agents.clone(), ..other.clone() } }
 }
 
 #[derive(serde::Deserialize)]
@@ -197,6 +228,9 @@ struct Entry {
     color: Option<String>,
     #[serde(default)]
     auto_commit: bool,
+    agent_rows: Option<bool>,
+    #[serde(default)]
+    agent_folders: Vec<PathBuf>,
     ssh_host: Option<String>,
     ssh_port: Option<u16>,
     ssh_user: Option<String>,
@@ -261,8 +295,10 @@ pub(crate) fn entries(text: &str, folder: &Path) -> Result<(Vec<Found>, Vec<Stri
             Err(problem) => problems.push(problem),
             Ok((server, color)) => {
                 let path = entry.path.unwrap_or_default();
+                // One that would open too much is left out, as if it had never been allowed.
+                let folders = entry.agent_folders.iter().map(|f| expand_home(f)).filter(|f| folder_refused(f).is_none()).collect();
                 found.push(Found { at, path: path.to_string_lossy().into_owned(), connection: Connection { id, name, kind, path: folder.join(path), server,
-                    production: entry.production, color, autocommit: entry.auto_commit } });
+                    production: entry.production, color, autocommit: entry.auto_commit, agents: Agents { rows: entry.agent_rows, folders } } });
             }
         }
     }
@@ -335,6 +371,8 @@ pub struct Written {
     pub color: Option<Color>,
     /// Written only when true.
     pub autocommit: bool,
+    /// The rows switch is written only when it says other than the Production tag does; the folders only when there are some.
+    pub agents: Agents,
 }
 
 /// Sets a server's keys on `table`, each only when it differs from `old` (the entry as loaded from `folder`): other
@@ -376,6 +414,34 @@ fn put_common(table: &mut toml_edit::Table, entry: &Written) {
     }
     if entry.autocommit { if table.get("auto_commit").and_then(toml_edit::Item::as_bool) != Some(true) { table.insert("auto_commit", toml_edit::value(true)); } }
     else { table.remove("auto_commit"); }
+    match entry.agents.rows.filter(|rows| *rows == entry.production) {
+        Some(rows) => if table.get("agent_rows").and_then(toml_edit::Item::as_bool) != Some(rows) { table.insert("agent_rows", toml_edit::value(rows)); },
+        None => { table.remove("agent_rows"); }
+    }
+    put_folders(table, &entry.agents.folders);
+}
+
+/// Writes the folders an agent's queries may read, unless the list has them already.
+fn put_folders(table: &mut toml_edit::Table, folders: &[PathBuf]) {
+    if folders.is_empty() { table.remove("agent_folders"); return; }
+    let now: Vec<PathBuf> = table.get("agent_folders").and_then(toml_edit::Item::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str()).map(|f| expand_home(Path::new(f))).collect()).unwrap_or_default();
+    if now != folders { table.insert("agent_folders", toml_edit::value(folders.iter().map(|f| f.to_string_lossy().into_owned()).collect::<toml_edit::Array>())); }
+}
+
+/// Changes only what an agent may do on connection `id`.
+pub fn set_agents(list: &Path, id: &str, agents: &Agents) -> Result<(), String> {
+    change(list, |doc, found| {
+        let at = found.iter().find(|f| f.connection.id == id).ok_or(GONE)?;
+        let production = at.connection.production;
+        let table = tables(doc, false)?.get_mut(at.at).ok_or(GONE)?;
+        match agents.rows.filter(|rows| *rows == production) {
+            Some(rows) => { table.insert("agent_rows", toml_edit::value(rows)); }
+            None => { table.remove("agent_rows"); }
+        }
+        put_folders(table, &agents.folders);
+        Ok(Some(at.at))
+    })
 }
 
 /// Adds `entry` at the end of the list at `list`, creating the list when there is none.
@@ -522,8 +588,8 @@ mod tests {
         std::fs::write(&list, "[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"orders.db\"\n\n[[connection]]\nname = \"Abs\"\nkind = \"sqlite\"\npath = \"/data/a.db\"\n\n[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"x.db\"\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n").unwrap();
         let (found, problems) = load(Some(&list)).unwrap();
         assert_eq!(found, [
-            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None, production: false, color: None, autocommit: false },
-            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None, production: false, color: None, autocommit: false },
+            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None, production: false, color: None, autocommit: false, agents: Default::default() },
+            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None, production: false, color: None, autocommit: false, agents: Default::default() },
         ]);
         assert_eq!(problems, ["Orders: the name is used twice", "Pg: a PostgreSQL connection needs a host"]);
         std::fs::write(&list, "[[connection]]\nid = \"../up\"\nname = \"A\"\nkind = \"sqlite\"\npath = \"a.db\"\n\n[[connection]]\nname = \"up\"\nkind = \"sqlite\"\npath = \"b.db\"\n\n[[connection]]\nid = \"..\"\nname = \"C\"\nkind = \"sqlite\"\npath = \"c.db\"\n").unwrap();
@@ -556,7 +622,7 @@ mod tests {
 
     const COMMENTED: &str = "# My databases.\n\n# The shop.\n[[connection]]\nname = \"Orders\"  # the live copy\nkind = \"sqlite\"\npath = \"orders.db\"\ncolour = \"red\"  # not Lenz SQL's\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n# The end.\n";
 
-    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None, server: None, production: false, color: None, autocommit: false } }
+    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None, server: None, production: false, color: None, autocommit: false, agents: Default::default() } }
 
     #[test]
     fn writes_keep_comments_order_and_unknown_keys() {
@@ -625,7 +691,7 @@ mod tests {
         let w = &found[0];
         assert_eq!((w.color, w.autocommit), (Some(Color::Green), true));
         assert_eq!(w.server.as_ref().unwrap().ssh, Some(crate::ssh::Ssh { host: "b".into(), port: 2222, user: "me".into(), key: None }));
-        let mut written = Written { name: "W".into(), kind: Kind::Postgresql, path: String::new(), id: None, server: w.server.clone(), production: false, color: None, autocommit: false };
+        let mut written = Written { name: "W".into(), kind: Kind::Postgresql, path: String::new(), id: None, server: w.server.clone(), production: false, color: None, autocommit: false, agents: Default::default() };
         if let Some(s) = &mut written.server { s.ssh = None; }
         edit(&list, "W", &written).unwrap();
         let text = std::fs::read_to_string(&list).unwrap();

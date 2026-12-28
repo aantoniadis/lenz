@@ -51,6 +51,8 @@ pub enum Event {
     Exported { connection: u64, export: u64, outcome: Result<usize, String> },
     /// The rows of [`Db::read`]'s queries, numbered `request`, each value as text; or the first failure.
     Read { connection: u64, request: u64, tables: Result<Vec<Table>, String> },
+    /// Time passed that nobody waits on: the core looks for sessions to close.
+    Woke,
     /// A writable connection's transaction is now `tx`: sent before the Page or Failed of the statement that changed
     /// it, and with `done` set after a Commit or Rollback.
     Transaction { connection: u64, tx: Tx, done: Option<Done> },
@@ -99,6 +101,21 @@ impl Db {
             Some(server) => {
                 let password = crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned());
                 Postgres::open(server.clone(), password, serial, writes, connection.kind == Kind::Redshift, events).map(Db::Postgres)
+            }
+        }
+    }
+
+    /// Opens a second, read-only session on `connection` for SQL an agent wrote, apart from the user's: DuckDB reads
+    /// only the files in the folders the user allowed, and a server's session keeps nothing from one statement to the
+    /// next.
+    #[cfg(all(feature = "ai", unix))]
+    pub fn open_for_agent(connection: &Connection, serial: u64, secrets: &Path, duckdb: Result<PathBuf, String>, events: async_channel::Sender<Event>) -> Result<Self, String> {
+        match &connection.server {
+            None if connection.kind == Kind::Duckdb => Duckdb::open_only(duckdb?, &connection.path, serial, connection.agents.folders.clone(), events).map(Db::Duckdb),
+            None => Self::open(connection, serial, secrets, duckdb, false, events),
+            Some(server) => {
+                let password = crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned());
+                Postgres::open_clean(server.clone(), password, serial, connection.kind == Kind::Redshift, events).map(Db::Postgres)
             }
         }
     }

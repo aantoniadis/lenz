@@ -1,9 +1,9 @@
 //! Claude Code and pi beside Lenz. A `claude` the user runs in Lenz's terminal finds this listener by that terminal's
 //! variables. One address on loopback takes everything it says: the editor connection (a WebSocket), its reports of
-//! what happens (HTTP hooks) and Lenz's one tool (MCP over HTTP). pi, started with Lenz's extension, says all of it over the
-//! editor connection. Each becomes an [`Event`], and those that wait for an answer carry a [`Reply`]; a Lenz that is busy
-//! costs the agent a short wait and never an error. Nothing here knows a
-//! session, and nothing reads or changes a file of the project.
+//! what happens (HTTP hooks) and Lenz's tools (MCP over HTTP), which the app names ([`Offer`]). pi, started with Lenz's
+//! extension, says all of it over the editor connection. Each becomes an [`Event`], and those that wait for an answer
+//! carry a [`Reply`]; a Lenz that is busy costs the agent a short wait and never an error. Nothing here knows a session,
+//! and nothing reads or changes a file of the project.
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -17,12 +17,14 @@ use serde_json::Value;
 
 mod claude;
 mod files;
+mod offer;
 mod pi;
 #[cfg(any(test, feature = "test-support"))]
 pub mod stand_in;
 mod wire;
 
 pub use files::folders;
+pub use offer::{Offer, Skill, Tool};
 
 /// Connections at a time. Each Claude keeps one; a report and a call of the tool take one for a moment.
 const CONNECTIONS: usize = 16;
@@ -61,9 +63,9 @@ pub enum Event {
     Working(Agent, String),
     Rested(Agent, String),
     /// What Lenz adds to the prompt just sent.
-    Prompt(Reply<String>),
-    /// The tool's arguments, as given. An error tells Claude what to do instead.
-    Show(Agent, Value, Reply<Result<String, String>>),
+    Prompt(Agent, Reply<String>),
+    /// A call of one of the app's tools, with its arguments as given. An error tells the agent what to do instead.
+    Call { agent: Agent, tool: &'static str, given: Value, reply: Reply<Result<String, String>> },
     /// The errors of one file, or of every file.
     Problems(Option<PathBuf>, Reply<Vec<FileProblems>>),
 }
@@ -107,6 +109,7 @@ pub struct Listener { shared: Arc<Shared>, files: files::Files }
 struct Shared {
     port: u16,
     token: String,
+    offer: Offer,
     events: Box<dyn Fn(Event) + Send + Sync>,
     closed: AtomicBool,
     open: Mutex<Vec<Open>>,
@@ -120,11 +123,11 @@ static IDS: AtomicU64 = AtomicU64::new(1);
 impl Listener {
     /// Listens on a free port of this computer and writes the files a `claude` finds it by. `events` is called from the
     /// connections' threads.
-    pub fn open(folders: &Folders, events: impl Fn(Event) + Send + Sync + 'static) -> io::Result<Listener> {
+    pub fn open(folders: &Folders, offer: Offer, events: impl Fn(Event) + Send + Sync + 'static) -> io::Result<Listener> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let (port, token) = (listener.local_addr()?.port(), files::random_hex(32)?);
-        let files = files::Files::write(folders, port)?;
-        let shared = Arc::new(Shared { port, token, events: Box::new(events), closed: AtomicBool::new(false), open: Mutex::default() });
+        let files = files::Files::write(folders, &offer, port)?;
+        let shared = Arc::new(Shared { port, token, offer, events: Box::new(events), closed: AtomicBool::new(false), open: Mutex::default() });
         let accepting = shared.clone();
         thread::Builder::new().name("lenz-claude".into()).spawn(move || accept(&accepting, &listener))?;
         Ok(Listener { shared, files })
@@ -237,7 +240,16 @@ fn editor(shared: &Arc<Shared>, stream: &TcpStream, reader: BufReader<&TcpStream
     let mut messages = wire::Messages::new(reader);
     let ended = loop {
         match messages.next() {
-            Ok(wire::Message::Text(text)) => if let Some(answer) = claude::editor(shared, id, agent, &text) { outbox.put(Out::Text(answer)); },
+            Ok(wire::Message::Text(text)) => match claude::editor(shared, id, agent, &text) {
+                claude::Said::Nothing => {}
+                claude::Said::Answer(answer) => outbox.put(Out::Text(answer)),
+                // A query may take a while: pi's other words are heard meanwhile.
+                claude::Said::Call(call) => {
+                    let (shared, outbox) = (shared.clone(), outbox.clone());
+                    // Without a thread for it, pi goes on without an answer.
+                    let _ = thread::Builder::new().name("lenz-claude-call".into()).spawn(move || outbox.put(Out::Text(call.run(&shared, agent))));
+                }
+            },
             Ok(wire::Message::Ping(data)) => outbox.put(Out::Pong(data)),
             Ok(wire::Message::Close) => break Ok(()),
             Err(e) => break Err(e),

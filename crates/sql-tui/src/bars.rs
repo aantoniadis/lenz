@@ -180,7 +180,7 @@ impl App {
     pub(crate) fn starting(&self) -> bool { self.sql.connections().is_empty() && self.editor.session().state().active().is_none() }
 
     /// The start screen has the keyboard: nothing is open over it.
-    fn start_live(&self) -> bool { self.starting() && self.sql.dialog().is_none() && !self.editor.0.modal() && self.sql.area() == Area::Editor }
+    fn start_live(&self) -> bool { self.starting() && !self.editor.session().state().terminal().focused() && self.sql.dialog().is_none() && !self.editor.0.modal() && self.sql.area() == Area::Editor }
 
     /// The start screen on a page of `area`'s size, and its rows there.
     fn start_page(&self, area: Rect, p: &Palette) -> (Buffer, Vec<Rect>) {
@@ -274,12 +274,13 @@ impl App {
     }
 
     /// Under a dialog of Lenz Code's, the rest of the window is as dark as its page.
-    pub(crate) fn dim_around(&self, buf: &mut Buffer, code: Rect, p: &Palette) {
+    pub(crate) fn dim_around(&self, buf: &mut Buffer, code: Rect, own: Rect, p: &Palette) {
         if !self.editor.0.dims() { return; }
         let full = buf.area;
         frame::dim(buf, Rect { height: code.y - full.y, ..full }, p);
         frame::dim(buf, Rect { y: code.bottom(), height: full.bottom() - code.bottom(), ..full }, p);
         frame::dim(buf, Rect { x: code.right(), width: full.right() - code.right(), ..code }, p);
+        frame::dim(buf, own, p);
     }
 }
 

@@ -146,6 +146,12 @@ impl Claude {
 
     /// Calls Lenz's tool, and returns the text of the answer and whether it is a refusal.
     pub fn show(&self, arguments: &Value) -> io::Result<(String, bool)> { show(self.port, &self.token, arguments) }
+
+    /// The same for a tool of another app.
+    pub fn tool(&self, name: &str, arguments: &Value) -> io::Result<(String, bool)> { tool(self.port, &self.token, name, arguments) }
+
+    /// Where Lenz listens, and its token: to call from another thread.
+    pub fn address(&self) -> (u16, String) { (self.port, self.token.clone()) }
 }
 
 pub fn report(port: u16, token: &str, event: &str, more: Value) -> io::Result<Value> {
@@ -156,8 +162,10 @@ pub fn report(port: u16, token: &str, event: &str, more: Value) -> io::Result<Va
     serde_json::from_str(&answer).map_err(io::Error::other)
 }
 
-pub fn show(port: u16, token: &str, arguments: &Value) -> io::Result<(String, bool)> {
-    let call = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "show", "arguments": arguments } });
+pub fn show(port: u16, token: &str, arguments: &Value) -> io::Result<(String, bool)> { tool(port, token, "show", arguments) }
+
+pub fn tool(port: u16, token: &str, name: &str, arguments: &Value) -> io::Result<(String, bool)> {
+    let call = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
     let (_, answer) = request(port, &format!("POST /mcp HTTP/1.1\r\nAuthorization: Bearer {token}"), &call.to_string())?;
     let answer: Value = serde_json::from_str(&answer).map_err(io::Error::other)?;
     Ok((answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned(), answer["result"]["isError"] == true))

@@ -14,8 +14,10 @@ use crate::app::{App, Prompt};
 pub struct Parts {
     /// Buttons for the end of the tabs.
     pub tools: Vec<(String, Style)>,
-    /// A page of the view's size over its files, under its dialogs: the host's start screen.
+    /// A page over the view's files, of their size, under its dialogs: the host's start screen.
     pub page: Option<Buffer>,
+    /// The rows at the bottom that the host draws itself, but beside an agents' panel at a side, which goes down to the end.
+    pub under: u16,
 }
 
 pub struct Editor {
@@ -67,6 +69,9 @@ impl Editor {
 
     /// Starts the theme work a drawn view needs (as Lenz Code's runtime does after each draw).
     pub fn start_themes(&mut self) { self.app.session.start_themes(); }
+
+    /// What an agents' panel at a side leaves of `area`: the view's files and, below them, the host's own rows share it.
+    pub fn beside_agents(&mut self, area: Rect) -> Rect { if area.is_empty() { area } else { self.app.place_agents(area).1 } }
 
     /// Draws the view into `area` of `frame`; with `focused`, its cursor too. Returns where the host's buttons
     /// went, none where the tabs need the room.
@@ -156,7 +161,7 @@ mod tests {
     use crate::app::tests::{config, settle};
 
     fn sql_host() -> Host {
-        Host { hidden_groups: vec![CommandGroup::Git, CommandGroup::Metadata, CommandGroup::Dialect, CommandGroup::Terminal], hidden: vec![CommandId::About], plain: true, panel: false }
+        Host { hidden_groups: vec![CommandGroup::Git, CommandGroup::Metadata, CommandGroup::Dialect, CommandGroup::Terminal], hidden: vec![CommandId::About], plain: true, panel: false, ..Default::default() }
     }
 
     #[test]
@@ -174,7 +179,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         let mut tools = Vec::new();
         terminal.draw(|frame| {
-            let parts = Parts { tools: vec![(" Stop ".into(), Style::default()), (" Run ".into(), Style::default())], page: None };
+            let parts = Parts { tools: vec![(" Stop ".into(), Style::default()), (" Run ".into(), Style::default())], ..Default::default() };
             tools = editor.draw(frame, area, true, parts);
         }).unwrap();
         let buffer = terminal.backend().buffer().clone();

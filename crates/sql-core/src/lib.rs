@@ -17,6 +17,11 @@ pub mod compare;
 pub mod connections;
 pub mod consoles;
 pub mod dates;
+#[cfg(all(feature = "ai", unix))]
+pub mod agent;
+#[cfg(not(all(feature = "ai", unix)))]
+#[path = "agent_none.rs"]
+mod agent;
 pub mod db;
 pub mod duckdb;
 pub mod export;
@@ -78,13 +83,13 @@ impl Editor for Session {
 }
 
 /// What Lenz SQL keeps of Lenz Code's view: editing, find, files, tabs, splits, themes, keymaps, Vim and completion.
-/// Version control, language servers, Lenz Code's own SQL dialect and metadata, its terminal, tests, project tabs,
-/// CSV and Markdown tools and its About are hidden from both menus and keys, as are its status items. So are the AI
-/// features and their setting: they ask about a project folder, and Lenz SQL opens none.
+/// Version control, language servers, Lenz Code's own SQL dialect and metadata, the user's shells, tests, project
+/// tabs, CSV and Markdown tools and its About are hidden from both menus and keys, as are its status items. The agents'
+/// panel stays, with tools of Lenz SQL's own ([`agent`]).
 pub fn host() -> code_core::host::Host {
     use code_core::actions::CommandGroup as G;
     let mut host = code_core::host::Host {
-        hidden_groups: vec![G::Terminal, G::Git, G::Run, G::Debug, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
+        hidden_groups: vec![G::Git, G::Run, G::Debug, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
             G::Annotations, G::Branches, G::GitCompare, G::Changes, G::Projects, G::CodeNavigation],
         hidden: vec![CommandId::About, CommandId::OpenFolder, CommandId::OpenRecent, CommandId::OpenFolderInProjectTab, CommandId::CloseProjectTab,
             CommandId::NewWindow, CommandId::FolderTrust, CommandId::TrustProjectTools, CommandId::UntrustProjectTools, CommandId::MarkdownSource,
@@ -97,8 +102,22 @@ pub fn host() -> code_core::host::Host {
             CommandId::CompareSelected, CommandId::FoldersFirst, CommandId::AlwaysSelectOpenedFile, CommandId::AllByName, CommandId::RunExplorerTests],
         plain: true,
         panel: true,
+        ..Default::default()
     };
-    host.hidden.extend(CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures));
+    #[cfg(all(feature = "ai", unix))]
+    {
+        use CommandId as C;
+        // Its panel and the commands that start an agent; canvases and walkthroughs are of code.
+        let kept = [C::StartClaudeCode, C::StartPi, C::StartAgent, C::ShowAgentPanel, C::MoveAgentPanel, C::AgentPanelLeft, C::AgentPanelRight, C::AgentPanelBottom,
+            C::WidenAgentPanel, C::NarrowAgentPanel, C::FocusAgent];
+        host.hidden.extend(CommandId::ALL.into_iter().filter(|id| id.is_ai() && !kept.contains(id)));
+        host.agents = Some(agent::offered());
+    }
+    #[cfg(not(all(feature = "ai", unix)))]
+    {
+        host.hidden_groups.push(G::Terminal);
+        host.hidden.extend(CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures));
+    }
     host
 }
 
@@ -132,6 +151,9 @@ pub struct Config {
     pub compare: PathBuf,
     /// This executable, beside which Lenz Diff is found; the terminal app opens Lenz Diff's terminal app.
     pub exe: Option<PathBuf>,
+    /// For adapter tests: a folder to keep AI Features' files in, which turns them on, and Claude Code's program there.
+    #[cfg(all(feature = "test-support", feature = "ai", unix))]
+    pub claude: Option<(PathBuf, PathBuf)>,
     pub terminal: bool,
 }
 
@@ -170,6 +192,8 @@ impl Config {
             snippets: config.as_ref().map(|d| d.join("snippets.json")),
             compare: at(&cache, "compare"),
             exe: std::env::current_exe().and_then(std::fs::canonicalize).ok(),
+            #[cfg(all(feature = "test-support", feature = "ai", unix))]
+            claude: None,
             terminal: false,
         }
     }
@@ -452,6 +476,12 @@ pub enum Command {
     KeepResult,
     /// Show page `i` of the open paged dialog (Object Details, a plan, pending changes).
     ShowPage(usize),
+    /// Stop the queries agents run, and the ones that wait.
+    StopAgentQuery,
+    /// Let agents read the files of the folder one asked for last.
+    AllowFolder,
+    /// Show the target connection's rows to agents, or keep them.
+    AgentRows,
     /// Collapse every node of the Database panel but the connections.
     CollapseAll,
     /// A new row in the shown result's table, its values typed then inserted on Apply.
@@ -540,6 +570,9 @@ pub const MENU: &[Command] = &[
     Command::About, Command::Quit,
 ];
 
+/// The commands about agents, before [`MENU`]'s last group while AI Features are on.
+pub const AGENT_MENU: &[Command] = &[Command::StopAgentQuery, Command::AgentRows, Command::AllowFolder];
+
 /// The heading [`MENU`]'s commands are grouped under, in the menu's order.
 pub fn menu_group(command: &Command) -> &'static str {
     match command {
@@ -554,6 +587,7 @@ pub fn menu_group(command: &Command) -> &'static str {
             | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
         Command::History | Command::Snippets | Command::SaveSnippet => "Library",
+        Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
     }
@@ -701,6 +735,9 @@ impl Command {
             Command::MoveMark { .. } => "Move Chart Mark",
             Command::ShowTheseRows => "Show These Rows",
             Command::KeepResult => "Keep / Let Go of Result",
+            Command::StopAgentQuery => "Stop Agent Query",
+            Command::AllowFolder => "Allow This Folder",
+            Command::AgentRows => "Show / Hide Rows from Agents",
             Command::ShowPage(_) => "Show Page",
             Command::CollapseAll => "Collapse All",
             Command::InsertRow => "Insert Row",
@@ -732,6 +769,10 @@ impl Command {
             _ => None,
         }
     }
+
+    /// Whether its key is Lenz SQL's too while an agent's terminal has the keys; the run keys are the agent's then, where
+    /// Ctrl+Enter may be a new line.
+    pub fn from_terminal(&self) -> bool { !matches!(self, Command::Run | Command::RunFile) }
 
     /// The key that runs it where it applies, the results grid or the Database panel, as the menus show it beside
     /// the label; [`Command::key`]'s keys work everywhere.
@@ -1247,6 +1288,13 @@ pub struct Sql {
     applying: Option<work::Applying>,
     /// A CSV import on its way.
     importing: Option<tools::Importing>,
+    /// Whether AI Features are on, as of the last sync.
+    ai: bool,
+    /// Whether a terminal had the keys at the last sync: one that takes them brings them back to Lenz Code's view.
+    terminal: bool,
+    /// The agents' sessions and what they asked.
+    #[cfg(all(feature = "ai", unix))]
+    desk: agent::Desk,
     snippets: snippets::Snippets,
     /// The values last typed for bind parameters, by name.
     params: HashMap<String, String>,
@@ -1317,12 +1365,19 @@ impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, snippets, compare, exe, terminal } = config;
+        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, snippets, compare, exe, terminal,
+            #[cfg(all(feature = "test-support", feature = "ai", unix))]
+            claude } = config;
         let config = Settings { connections: list, history, clock, trash, exports, editor: editor.settings.clone(), compare, exe, terminal };
         let (connections, mut problems) = connections::load(config.connections.as_deref()).unwrap_or_else(|e| (Vec::new(), vec![e]));
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
         editor.dispatch(Code::SetHost(Some(host())));
+        #[cfg(all(feature = "test-support", feature = "ai", unix))]
+        if let Some((runtime, program)) = claude {
+            editor.set_claude_folders(code_core::session::ClaudeFolders { claude: None, runtime });
+            editor.set_claude_program(program);
+        }
         let (outbox, inbox) = async_channel::unbounded();
         let notice = problems.first().map(|p| format!("connections: {p}"));
         let sql = Self {
@@ -1330,7 +1385,9 @@ impl Sql {
             links: Vec::new(), failed: HashMap::new(), disconnected: HashSet::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), layout: layout::Layout::default(), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
-            comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None,
+            comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None, ai: false, terminal: false,
+            #[cfg(all(feature = "ai", unix))]
+            desk: agent::Desk::default(),
             snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None,
         };
         let mut sql = sql;
@@ -1484,13 +1541,13 @@ impl Sql {
         self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none() || l.ending.is_some())
             || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
             || !self.reads.is_empty() || self.applying.is_some() || self.importing.is_some() || self.pending_run.is_some()
-            || self.diagramming.is_some() || self.data_compare.is_some()
+            || self.diagramming.is_some() || self.data_compare.is_some() || self.agent_busy()
     }
 
     /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
     /// connection and its state.
     pub fn status(&self, editor: &Session) -> String {
-        if let Some(running) = self.running_status() { return running; }
+        if let Some(running) = self.running_status().or_else(|| self.agent_status()) { return running; }
         let Some(file) = active_file(editor) else { return String::new() };
         if !is_sql(&file) { return String::new(); }
         let Some(c) = self.connection_of(&file) else { return "No connection".to_owned() };
@@ -1823,6 +1880,7 @@ impl Sql {
             Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
                 || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
             Command::Stop => Err("Nothing is running"),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows => self.agent_ready(command, editor),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
                 Some(s) if s.rows.more && self.result_link(editor).is_some() => Ok(()),
@@ -2017,7 +2075,8 @@ impl Sql {
                 let to = match command { Command::EditConnection => Choose::Edit, Command::DeleteConnection => Choose::Delete, _ => Choose::File(file) };
                 self.dialog = Some(Dialog::Connections { selected, to });
             }
-            Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add())),
+            Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add().with_agents(self.ai))),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows => self.agent_run(&command, editor.session()),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) => {
                 let Some(Dialog::Form(form)) = &mut self.dialog else { return Effect::None };
                 match command {
@@ -2167,7 +2226,7 @@ impl Sql {
                             Choose::Edit => {
                                 let path = self.config.connections.as_deref().and_then(|list| connections::written_path(list, &connection.id));
                                 let path = path.unwrap_or_else(|| connection.path.to_string_lossy().into_owned());
-                                self.dialog = Some(Dialog::Form(Form::edit(&connection, &path)));
+                                self.dialog = Some(Dialog::Form(Form::edit(&connection, &path).with_agents(self.ai)));
                             }
                             Choose::Delete => self.dialog = Some(Dialog::Delete { selected: 0, id: connection.id, name: connection.name }),
                         }
@@ -2535,6 +2594,10 @@ impl Sql {
             editor.dispatch(Code::SetHostWarn(warn.clone()));
             self.told.warn = warn;
         }
+        let terminal = editor.session().state().terminal().focused();
+        if terminal && !self.terminal && self.dialog.is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+        self.terminal = terminal;
+        self.agent_sync(editor);
         self.tell(editor);
     }
 
@@ -2653,10 +2716,13 @@ impl Sql {
             Err(e) => { self.problems = vec![e]; return Vec::new(); }
         };
         problems.extend(consoles::ensure(&self.consoles, &connections));
-        let lost = self.links.iter().filter(|l| l.tx != Tx::None && !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
+        // What an agent may do is not the user's session's business.
+        let stays = |l: &Link| connections.iter().any(|c| c.same_session(&l.connection));
+        let lost = self.links.iter().filter(|l| l.tx != Tx::None && !stays(l)).map(|l| l.connection.name.clone()).collect();
         // A link whose connection changed or went away closes; a failed one may open now.
-        let gone: Vec<String> = self.links.iter().filter(|l| !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
-        self.links.retain(|l| connections.contains(&l.connection));
+        let gone: Vec<String> = self.links.iter().filter(|l| !stays(l)).map(|l| l.connection.name.clone()).collect();
+        self.links.retain(stays);
+        for l in &mut self.links { if let Some(c) = connections.iter().find(|c| c.id == l.connection.id) { l.connection = c.clone(); } }
         self.link_closed(&gone);
         self.failed.clear();
         self.disconnected.retain(|id| connections.iter().any(|c| c.id == *id));
@@ -2850,20 +2916,23 @@ impl Sql {
     pub fn menu(&self, editor: &Session) -> Vec<(Command, Ready)> {
         let filter = match &self.dialog { Some(Dialog::Commands { filter, .. }) => filter.to_lowercase(), _ => String::new() };
         let words: Vec<&str> = filter.split_whitespace().collect();
-        MENU.iter().filter(|c| { let label = c.label().to_lowercase(); words.iter().all(|w| label.contains(w)) })
+        let (first, last) = MENU.split_at(MENU.iter().position(|c| *c == Command::About).unwrap_or(MENU.len()));
+        let agents = if self.ai { AGENT_MENU } else { &[] };
+        first.iter().chain(agents).chain(last).filter(|c| { let label = c.label().to_lowercase(); words.iter().all(|w| label.contains(w)) })
             .map(|c| (c.clone(), self.ready(c, editor))).collect()
     }
 
     /// The selected panel row's menu: a table's or view's own commands first, then its connection's.
     pub fn row_commands(&self) -> Vec<Command> {
         use table::Generate as G;
+        let agents: &[Command] = if self.ai { &[Command::AgentRows] } else { &[] };
         let own: &[Command] = match self.panel.selected_row().map(|r| &r.item) {
             Some(panel::Item::Relation(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Insert),
                 Command::GenerateSql(G::Update), Command::GenerateSql(G::Delete), Command::GenerateSql(G::Ddl), Command::ImportCsv],
             Some(panel::Item::View(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Ddl)],
-            _ => return PANEL_MENU.iter().chain(&[Command::ImportCsvTable]).cloned().collect(),
+            _ => return PANEL_MENU.iter().chain(&[Command::ImportCsvTable]).chain(agents).cloned().collect(),
         };
-        own.iter().chain(PANEL_MENU).cloned().collect()
+        own.iter().chain(PANEL_MENU).chain(agents).cloned().collect()
     }
 
     /// Delete Connection's choices, each with why it cannot be chosen.
@@ -2928,6 +2997,7 @@ impl Sql {
     fn reopen(&mut self, c: &Connection, writes: bool) {
         // Dropped first: a DuckDB file is free again for the new process.
         self.links.retain(|l| l.connection.id != c.id);
+        if writes { self.agent_leaves(&c.id); }
         self.end_cursors(&c.name);
         self.failed.remove(&c.id);
         self.open_with(&c.id, writes);
@@ -3538,6 +3608,7 @@ impl Sql {
     }
 
     fn apply_event(&mut self, event: Event) {
+        let Some(event) = self.agent_event(event) else { return };
         let serial = match &event {
             Event::Opened { connection, .. } | Event::Page { connection, .. } | Event::Failed { connection, .. }
                 | Event::Catalog { connection, .. } | Event::Transaction { connection, .. } => *connection,
@@ -3565,6 +3636,7 @@ impl Sql {
                 });
                 return;
             }
+            Event::Woke => return,
             Event::Tested { .. } => {
                 let Event::Tested { test, outcome, databases } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
@@ -3651,13 +3723,13 @@ impl Sql {
                 if !keep { s.fetch_all = false; }
                 // A result past its bound, or one Stop already closed, ends its cursor.
                 if more && !keep { self.links[at].db.close(statement); }
-                if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
+                if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done, None); }
                 // Its table, described once, makes it editable.
                 if first { self.describe_result(at, statement); }
                 if all { self.fetch_next(at, statement); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } => {}
+            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke => {}
             Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);
@@ -3681,7 +3753,7 @@ impl Sql {
                 let sql = s.sql.clone();
                 // A run stops at its first failure.
                 if let Some(run) = &mut self.run { run.failed |= !stopping; }
-                self.remember(at, sql, elapsed, None, if stopping { history::Outcome::Stopped } else { history::Outcome::Failed });
+                self.remember(at, sql, elapsed, None, if stopping { history::Outcome::Stopped } else { history::Outcome::Failed }, None);
                 self.statement_ended();
             }
         }
@@ -3696,10 +3768,10 @@ impl Sql {
         self.results.values_mut().flat_map(|r| r.statements.iter_mut()).find(|s| s.id == statement)
     }
 
-    fn remember(&mut self, link: usize, sql: String, elapsed: Duration, rows: Option<u64>, outcome: history::Outcome) {
+    fn remember(&mut self, link: usize, sql: String, elapsed: Duration, rows: Option<u64>, outcome: history::Outcome, by: Option<&str>) {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        if let Err(e) = self.links[link].history.add(history::Entry { at, sql, millis, rows, outcome }) {
+        if let Err(e) = self.links[link].history.add(history::Entry { at, sql, millis, rows, outcome, by: by.map(str::to_owned) }) {
             self.notice = Some(format!("History not saved: {e}"));
         }
     }

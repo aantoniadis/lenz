@@ -135,12 +135,19 @@ impl Postgres {
     /// Connects on a new thread, read-only unless `writes`, to PostgreSQL or `redshift`; [`Event::Opened`] says how
     /// that went.
     pub fn open(server: Server, password: Password, connection: u64, writes: bool, redshift: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
-        Self::start(server, password, connection, writes, redshift.then_some(TERMINATE_AFTER), events)
+        Self::start(server, password, connection, writes, redshift.then_some(TERMINATE_AFTER), false, events)
+    }
+
+    /// As [`Postgres::open`], read-only, for SQL an agent wrote: no setting, lock or temporary table outlasts a
+    /// statement.
+    #[cfg(all(feature = "ai", unix))]
+    pub fn open_clean(server: Server, password: Password, connection: u64, redshift: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
+        Self::start(server, password, connection, false, redshift.then_some(TERMINATE_AFTER), true, events)
     }
 
     /// As [`Postgres::open`]; Redshift when `terminate` is set: the cancel requests sent before a second session ends
     /// the first.
-    pub(crate) fn start(server: Server, password: Password, connection: u64, writes: bool, terminate: Option<u32>, events: async_channel::Sender<Event>) -> Result<Self, String> {
+    pub(crate) fn start(server: Server, password: Password, connection: u64, writes: bool, terminate: Option<u32>, clean: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
         let redshift = terminate.is_some();
         let (requests, mut rx) = mpsc::unbounded_channel();
         let (cancel, mut cancels) = mpsc::unbounded_channel::<u64>();
@@ -170,7 +177,7 @@ impl Postgres {
                 let link = Arc::new(Mutex::new((client.cancel_token(), if redshift { backend(&client).await } else { 0 })));
                 let terminated = Arc::new(AtomicBool::new(false));
                 let session = Session { client, events: events.clone(), connection, stop: window, halt: halted, current: running.clone(), open: None, writes, tx: Tx::None,
-                    redshift, server: server.clone(), password: password.clone(), link: link.clone(), terminated: terminated.clone() };
+                    redshift, clean, server: server.clone(), password: password.clone(), link: link.clone(), terminated: terminated.clone() };
                 tokio::spawn(async move {
                     while let Some(id) = cancels.recv().await {
                         // A request that reaches the server before the statement does is lost: send it again.
@@ -404,6 +411,8 @@ struct Session {
     /// The write transaction, as last told to the core.
     tx: Tx,
     redshift: bool,
+    /// Leaves nothing of a statement behind for the next.
+    clean: bool,
     /// How to connect again after Redshift's session is ended.
     server: Server,
     password: Option<String>,
@@ -578,6 +587,18 @@ impl Session {
             Tx::Aborted | Tx::None => return,
         };
         let _ = self.client().batch_execute(&sql).await;
+        self.wash().await;
+    }
+
+    /// Ends what a statement left in the session: settings, advisory locks, prepared statements and temporary tables.
+    async fn wash(&self) {
+        if !self.clean || self.open.is_some() { return; }
+        // Redshift has no DISCARD; what an agent may send it leaves settings at most.
+        let sql = if self.redshift { "RESET ALL" } else { "DISCARD ALL" };
+        let _ = self.client().batch_execute(sql).await;
+        if let Some(timeout) = self.server.statement_timeout.as_ref().filter(|_| self.redshift) {
+            let _ = self.client().batch_execute(&format!("SET statement_timeout TO {timeout}")).await;
+        }
     }
 
     /// In write mode after a server error: the transaction is aborted until Rollback.
@@ -605,7 +626,7 @@ impl Session {
         self.current.store(0, Ordering::SeqCst);
         match outcome {
             Ok((columns, types, rows, more, changes)) => {
-                if more { self.open = Some((statement, types)); } else if !self.writes { let _ = self.client().batch_execute("COMMIT").await; }
+                if more { self.open = Some((statement, types)); } else if !self.writes { let _ = self.client().batch_execute("COMMIT").await; self.wash().await; }
                 self.send(Event::Page { connection: self.connection, statement, columns: Some(columns), rows, more, changes, elapsed: started.elapsed() }).await;
             }
             Err(e) if self.writes => {
@@ -614,6 +635,7 @@ impl Session {
             }
             Err(e) => {
                 let _ = self.client().batch_execute("ROLLBACK").await;
+                self.wash().await;
                 self.fail(statement, e, started).await;
             }
         }
@@ -705,6 +727,7 @@ impl Session {
             Err(e) => {
                 self.open = None;
                 let _ = self.client().batch_execute("ROLLBACK").await;
+                self.wash().await;
                 self.fail(statement, e, started).await;
             }
         }

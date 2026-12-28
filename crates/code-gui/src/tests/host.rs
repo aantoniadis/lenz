@@ -19,7 +19,7 @@ fn gui_a_hosts_hidden_commands_leave_the_toolbar_and_its_status_bar_is_plain(cx:
 
     let kept = all[0];
     let hidden: Vec<CommandId> = all[1..].to_vec();
-    let host = code_core::host::Host { hidden_groups: vec![CommandGroup::LanguageServers, CommandGroup::Dialect, CommandGroup::Sql], hidden: hidden.clone(), plain: true, panel: false };
+    let host = code_core::host::Host { hidden_groups: vec![CommandGroup::LanguageServers, CommandGroup::Dialect, CommandGroup::Sql], hidden: hidden.clone(), plain: true, panel: false, ..Default::default() };
     f.view.update(&mut v, |r, cx| {
         r.dispatch(Command::SetHost(Some(host)), cx);
         r.dispatch(Command::SetHostStatus("Numbers · SQLite".into()), cx);
@@ -43,7 +43,7 @@ fn gui_a_host_with_its_own_bars_gets_the_text_alone(cx: &mut TestAppContext) {
     settle(cx, &f, |v| v.session().state().active().is_some_and(|t| t.loaded()));
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1200.0), px(500.0)));
-    f.view.update(&mut v, |r, _| r.host_frame(Bounds { origin: point(px(0.0), px(40.0)), size: size(px(1000.0), px(300.0)) }, 200.0));
+    f.view.update_in(&mut v, |r, window, _| { r.host_frame(Bounds { origin: point(px(0.0), px(40.0)), size: size(px(1000.0), px(300.0)) }, 0.0, window); r.host_tabs(200.0); });
     draw(&mut v);
     f.view.read_with(&v, |r, _| {
         assert!(r.status_items().is_empty() && r.nav_buttons().is_empty() && r.commands_button().is_none(), "the host draws the bars");

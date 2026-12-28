@@ -8,12 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Folders, claude, pi};
+use super::{Folders, Offer, pi};
 
-const NAME: &str = "Lenz Code";
 const PREFIX: &str = "lenz-claude-";
-/// The skills both agents get: one function with the values of one case, and a change before it is made.
-const SKILLS: [(&str, &str); 3] = [("skills/lenz-sketch", include_str!("lenz-sketch.md")), ("skills/lenz-plan", include_str!("lenz-plan.md")), ("skills/lenz-change", include_str!("lenz-change.md"))];
 /// Seconds Claude Code waits for an answer to a report; Lenz answers within less.
 const PATIENCE: u32 = 2;
 
@@ -35,26 +32,27 @@ pub(super) fn random_hex(bytes: usize) -> io::Result<String> {
 fn private_folder(folder: &Path) -> io::Result<()> { std::fs::DirBuilder::new().mode(0o700).create(folder) }
 fn private_file(file: &Path) -> io::Result<std::fs::File> { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file) }
 
-pub(super) struct Files { folder: PathBuf, claude: Option<PathBuf>, lock: std::sync::Mutex<Option<PathBuf>> }
+pub(super) struct Files { app: &'static str, folder: PathBuf, claude: Option<PathBuf>, lock: std::sync::Mutex<Option<PathBuf>> }
 
 impl Files {
-    pub fn write(folders: &Folders, port: u16) -> io::Result<Files> {
-        clean(folders);
+    pub fn write(folders: &Folders, offer: &Offer, port: u16) -> io::Result<Files> {
+        clean(folders, offer.app);
         let folder = folders.runtime.join(format!("{PREFIX}{}-{}", std::process::id(), random_hex(4)?));
         private_folder(&folder)?;
         // From here on dropping it removes the folder.
-        let files = Files { folder, claude: folders.claude.clone(), lock: Default::default() };
+        let files = Files { app: offer.app, folder, claude: folders.claude.clone(), lock: Default::default() };
         let plugin = files.plugin();
-        for new in ["", ".claude-plugin", "hooks", "skills", "skills/show"].into_iter().chain(SKILLS.map(|(folder, _)| folder)) { private_folder(&plugin.join(new))?; }
+        for new in ["", ".claude-plugin", "hooks", "skills"] { private_folder(&plugin.join(new))?; }
         let write = |name: &str, text: String| private_file(&plugin.join(name)).and_then(|mut f| f.write_all(text.as_bytes()));
-        write(".claude-plugin/plugin.json", json!({ "name": "lenz", "version": env!("CARGO_PKG_VERSION"), "description": "Shows code in Lenz Code" }).to_string())?;
+        write(".claude-plugin/plugin.json", json!({ "name": "lenz", "version": env!("CARGO_PKG_VERSION"), "description": offer.about }).to_string())?;
         write(".mcp.json", json!({ "mcpServers": { "lenz": { "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": "Bearer ${LENZ_TOKEN}" } } } }).to_string())?;
         write("hooks/hooks.json", hooks(port).to_string())?;
-        // A JSON string is a YAML one too.
-        write("skills/show/SKILL.md", format!("---\nname: show\ndescription: {}\n---\n\nAnswer with the tool `{}` of the server `lenz`. Its description says how.\n", json!(claude::WHEN), claude::TOOL))?;
-        for (folder, text) in SKILLS { write(&format!("{folder}/SKILL.md"), text.into())?; }
-        // Not the skill `show`: its words are about Claude Code's tool, and pi has no names by plugin.
-        private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port, &SKILLS.map(|(folder, _)| plugin.join(folder))).as_bytes()))?;
+        for skill in &offer.skills {
+            private_folder(&plugin.join("skills").join(skill.name))?;
+            write(&format!("skills/{}/SKILL.md", skill.name), skill.text.clone())?;
+        }
+        let skills: Vec<PathBuf> = offer.skills.iter().filter(|s| s.pi).map(|s| plugin.join("skills").join(s.name)).collect();
+        private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port, offer, &skills).as_bytes()))?;
         Ok(files)
     }
 
@@ -84,7 +82,7 @@ impl Files {
         let ide = claude.join("ide");
         if !ide.is_dir() { private_folder(&ide)?; }
         let (file, new) = (ide.join(format!("{port}.lock")), ide.join(format!("{port}.lock.{}", random_hex(4)?)));
-        let text = json!({ "pid": std::process::id(), "workspaceFolders": [root.to_string_lossy()], "ideName": NAME, "transport": "ws", "authToken": token }).to_string();
+        let text = json!({ "pid": std::process::id(), "workspaceFolders": [root.to_string_lossy()], "ideName": self.app, "transport": "ws", "authToken": token }).to_string();
         private_file(&new).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|()| std::fs::rename(&new, &file)).inspect_err(|_| { let _ = std::fs::remove_file(&new); })?;
         *lock = Some(file);
         Ok(())
@@ -123,7 +121,7 @@ fn hooks(port: u16) -> Value {
 }
 
 /// Removes what a Lenz that was killed left behind, and nothing of any other program.
-fn clean(folders: &Folders) {
+fn clean(folders: &Folders, app: &str) {
     let entries = |folder: &Path| folder.read_dir().into_iter().flatten().flatten();
     for entry in entries(&folders.runtime) {
         let name = entry.file_name();
@@ -133,7 +131,7 @@ fn clean(folders: &Folders) {
     let Some(claude) = &folders.claude else { return };
     for entry in entries(&claude.join("ide")).filter(|e| e.path().extension().is_some_and(|x| x == "lock")) {
         let Some(lock) = std::fs::read(entry.path()).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()) else { continue };
-        if lock["ideName"] == NAME && lock["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).is_some_and(dead) { let _ = std::fs::remove_file(entry.path()); }
+        if lock["ideName"] == app && lock["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).is_some_and(dead) { let _ = std::fs::remove_file(entry.path()); }
     }
 }
 

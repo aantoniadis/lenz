@@ -32,6 +32,7 @@ gpui_platform = { workspace = true, features = ["font-kit"] }
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
+sql-core = { path = "../sql-core", default-features = false, features = ["test-support"] }
 lenz-gpui = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 code-gui = { path = "../code-gui", default-features = false, features = ["test-support"] }

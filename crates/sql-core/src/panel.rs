@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn a_servers_tables_sit_under_their_schemas() {
         let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None, ssh: None };
-        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false }];
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false, agents: Default::default() }];
         let relation = |name: &str| Relation { name: name.into(), columns: vec![Column { name: "id".into(), data_type: "integer".into() }], view: name.ends_with('u') };
         let catalog = Catalog { relations: vec![relation("\"a.b\".t"), relation("public.t"), relation("public.u")], functions: Vec::new(), file: None };
         let mut panel = Panel::load(None);
@@ -570,7 +570,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("panel.json");
         let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None, ssh: None };
-        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false }];
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false, agents: Default::default() }];
         let relation = |name: &str| Relation { name: name.into(), columns: Vec::new(), view: false };
         let catalog = Catalog { relations: vec![relation("audit.log"), relation("public.t"), relation("public.u"), relation("stage.x")], functions: Vec::new(), file: None };
         assert_eq!(schemas(&catalog), ["audit", "public", "stage"]);
@@ -642,7 +642,7 @@ mod tests {
     #[test]
     #[ignore]
     fn filter_latency() {
-        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Sqlite, path: PathBuf::new(), server: None, production: false, color: None, autocommit: false }];
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Sqlite, path: PathBuf::new(), server: None, production: false, color: None, autocommit: false, agents: Default::default() }];
         let relations = (0..500).map(|t| Relation { name: format!("table_{t:03}"), view: false,
             columns: (0..100).map(|c| Column { name: format!("column_{t:03}_{c:02}"), data_type: "integer".into() }).collect() }).collect();
         let catalog = Catalog { relations, functions: Vec::new(), file: None };

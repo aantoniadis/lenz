@@ -67,7 +67,7 @@ impl Session {
             CommandId::WidenAgentPanel | CommandId::NarrowAgentPanel => match self.state.agent_dock() {
                 Some(_) => None,
                 None if !self.state.terminal.view(Panel::Agents).shown() => Some("The agent panel is hidden"),
-                None if self.state.settings.layout.agent_side == Side::Bottom => Some("The agent panel is at the bottom"),
+                None if self.state.agent_side() == Side::Bottom => Some("The agent panel is at the bottom"),
                 None => Some("The window is too narrow for a panel at its side"),
             },
             CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::ShowAgentPanel | CommandId::MoveAgentPanel
@@ -418,8 +418,8 @@ impl Session {
             }
             T::Dock(_) if !self.state.ai_on() => {}
             T::Dock(side) => {
-                if self.state.settings.layout.agent_side != side {
-                    self.state.settings.layout.agent_side = side;
+                if self.state.agent_side() != side {
+                    self.state.settings.layout.agent_side = Some(side);
                     self.save_settings();
                 }
                 let effect = self.terminal_command(T::Show(Panel::Agents));
@@ -1328,7 +1328,7 @@ mod tests {
         let run = |s: &mut Session, id| match s.terminal_action(id) { CatalogAction::Command(command) => { s.dispatch(command); } _ => panic!("{id:?}") };
         let room = |s: &mut Session, columns| { s.dispatch(Command::Terminal(T::Room(columns))); s.state.agent_dock() };
         s.dispatch(Command::Terminal(T::Dock(Side::Left)));
-        assert!(!s.state.terminal.any_shown() && s.state.settings.layout.agent_side == Side::Right, "there is none while AI Features are off");
+        assert!(!s.state.terminal.any_shown() && s.state.agent_side() == Side::Right, "there is none while AI Features are off");
         s.state.settings.ai_features = true;
         assert_eq!(room(&mut s, 180), None);
         assert_eq!(s.disabled(CommandId::WidenAgentPanel), Some("The agent panel is hidden"));
@@ -1382,7 +1382,7 @@ mod tests {
         assert_eq!(s.agent_side_menu().len(), 3);
         // Sizes remembered before there was a side.
         let old: crate::session::Layout = serde_json::from_str(r#"{"terminal_permille":400}"#).unwrap();
-        assert_eq!((old.agent_side, old.agent_permille, old.terminal_permille), (Side::Right, None, Some(400)));
+        assert_eq!((old.agent_side, old.agent_permille, old.terminal_permille), (None, None, Some(400)));
     }
 
     #[cfg(feature = "ai")]

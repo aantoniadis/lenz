@@ -12,7 +12,7 @@ impl App {
         let Some(Modal { kind: Prompt::RunDialog { focus, adding, member, top }, editors, .. }) = self.modal.as_ref() else { return };
         let (focus, adding, member, top, cursor) = (*focus, *adding, *member, *top, editors[0]);
         let Some(d) = self.session.state().run_dialog() else { return };
-        let screen = frame.area();
+        let screen = self.room;
         let area = centered(screen, screen.width.saturating_sub(2).min(120), screen.height.saturating_sub(2).min(34));
         geometry.modal = area;
         let mut g = RunGeometry::default();
