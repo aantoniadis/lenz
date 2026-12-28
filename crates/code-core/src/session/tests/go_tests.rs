@@ -180,9 +180,22 @@ pub(super) fn marks(s: &Session) -> Vec<(usize, char)> {
     s.state().test_controls(tab, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
 }
 
+/// The results of every file: a test with its own tests goes by them, a failure has its message and the places it came from.
 fn listed(s: &mut Session) -> Vec<String> {
-    s.dispatch(Command::ShowTestResults);
-    s.state().results().unwrap().hits().iter().map(|h| h.text.to_string()).collect()
+    let results = s.state().test_results();
+    let mut files: Vec<&Path> = results.files().collect();
+    files.sort();
+    let mut all = Vec::new();
+    for file in files {
+        let mut entries: Vec<_> = results.entries(file).iter().filter(|e| e.extent != crate::test_results::Extent::Outer).collect();
+        entries.sort_by_key(|e| e.line);
+        for e in entries {
+            let message = e.message.as_deref().and_then(|m| m.lines().find(|l| !l.trim().is_empty())).map(|m| format!(" — {}", m.trim())).unwrap_or_default();
+            all.push(format!("{} {}{message}", crate::test_results::Mark::Ended(e.outcome).glyph(), e.name));
+            all.extend(e.frames.iter().filter(|f| e.outcome.failed() && (f.file != file || f.line != e.line)).map(|f| format!("  ↳ {} in {}", f.line, f.label)));
+        }
+    }
+    all
 }
 
 const STORE_FAILS: &str = ">=== RUN   TestTotal
@@ -211,7 +224,7 @@ fn go_results_mark_their_tests_and_lead_to_the_failure() {
     ran(&mut s, &root, Command::RunTests(RunScope::Explorer));
     assert!(s.state().messages.iter().any(|m| m == "go test: api (3 files): 4 passed, 1 failed"), "a test with its own tests counts as them: {:?}", s.state().messages);
     assert_eq!(marks(&s), [(2, '✗'), (3, '✗'), (5, '✓'), (9, '✓')]);
-    assert_eq!(listed(&mut s), ["✓ TestRate", "✗ TestTotal/two_prices — got 1, want 3", "  ↳ 5 in TestTotal/two_prices (from “TestTotal/two_prices”)", "✓ TestTotal/(a.b)", "✓ TestTotal/in_a_loop", "✓ TestTax"]);
+    assert_eq!(listed(&mut s), ["✓ TestRate", "✗ TestTotal/two_prices — got 1, want 3", "  ↳ 5 in TestTotal/two_prices", "✓ TestTotal/(a.b)", "✓ TestTotal/in_a_loop", "✓ TestTax"]);
     s.dispatch(Command::StepTestFailure { forward: true });
     assert_eq!(s.caret_line(s.state().active().unwrap()), Some(4));
     assert_eq!(s.state().messages.last().map(String::as_str), Some("Failure 1 of 1"));

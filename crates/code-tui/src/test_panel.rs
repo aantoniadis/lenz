@@ -44,9 +44,8 @@ struct Wrapped {
 /// Where the results were drawn, for keys and clicks.
 #[derive(Default, Debug)]
 pub(crate) struct TestPanelGeometry {
-    /// All that is theirs: beside a program's own text the row of tabs alone.
+    /// All that is theirs, the row of tabs first: beside a program's own text that alone.
     pub area: Rect,
-    pub tab_row: Rect,
     /// None in the Debug window, whose own tabs name them.
     pub tabs: Vec<(Rect, TestTab)>,
     pub buttons: Vec<(Rect, CommandId)>,
@@ -72,7 +71,7 @@ impl App {
         let tabs = if hosted { Vec::new() } else { state.test_tabs(two) };
         let bar = Rect { height: area.height.min(1), ..area };
         let body = Rect { y: bar.bottom(), height: area.height - bar.height, ..area };
-        let mut g = TestPanelGeometry { area: if front == TestTab::Output { bar } else { area }, tab_row: bar, ..Default::default() };
+        let mut g = TestPanelGeometry { area: if front == TestTab::Output { bar } else { area }, ..Default::default() };
         self.draw_test_heading(frame.buffer_mut(), &mut g, bar, &tabs, if two && front == TestTab::Details { TestTab::Tests } else { front }, p);
         if front != TestTab::Output {
             let share = self.list_share(body.width);

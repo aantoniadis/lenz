@@ -423,7 +423,7 @@ impl Session {
                 .or_else(|| self.state.test_results.failures().next().is_none().then_some("No failed tests in the last run")),
             CommandId::StopTestRun => (!self.state.test_results.running()).then_some("No test run is in progress"),
             CommandId::ShowTestDifference => self.difference_target().is_none().then_some("No failed comparison to show"),
-            CommandId::ShowTestResults => (self.test_runs.last.is_none() && self.state.test_results.files().next().is_none()).then_some("No test run yet"),
+            CommandId::ShowTestResults => self.tests_gone(),
             CommandId::NextTestFailure | CommandId::PreviousTestFailure => self.state.test_results.failures().next().is_none().then_some("No test failures"),
             CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => {
                 self.run_blocked().or_else(|| self.state.project.is_none().then_some("No folder is open"))
@@ -1001,49 +1001,6 @@ impl Session {
         self.state.messages.push(what);
         if difference.truncated { self.state.messages.push("The values were cut at 8 MiB; the difference may continue".into()); }
         Ok(launch)
-    }
-
-    pub(super) fn show_test_results(&mut self) -> Effect {
-        self.search_seq += 1;
-        let root = self.state.project.as_ref().map(|p| (p.root().to_path_buf(), p.generation()));
-        let mut results = self.new_results(self.search_seq, ResultsKind::Tests, String::new(), Scope::Project, root, 0, false);
-        let project_root = self.state.project.as_ref().map(|p| p.root().to_path_buf());
-        let shown = |path: &Path| -> Arc<str> {
-            project_root.as_deref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path).to_string_lossy().into_owned().into()
-        };
-        let mut files: Vec<&Path> = self.state.test_results.files().collect();
-        files.sort();
-        let mut counts = crate::test_results::Summary::default();
-        for file in files {
-            let path = shown(file);
-            let stale = if self.state.test_results.stale(file) { " [file changed since]" } else { "" };
-            let mut entries: Vec<&Entry> = self.state.test_results.entries(file).iter().collect();
-            entries.sort_by_key(|e| e.line);
-            for e in entries {
-                if e.extent == Extent::Outer { continue }
-                counts.add(e.outcome);
-                let mark = crate::test_results::Mark::Ended(e.outcome).glyph();
-                let message = e.message.as_deref().and_then(|m| m.lines().find(|l| !l.trim().is_empty())).map(|m| format!(" — {}", m.trim())).unwrap_or_default();
-                let line = (e.line as usize).saturating_sub(1);
-                results.hits.push(search::Hit { path: path.clone(), line, range: 0..0, text: format!("{mark} {}{message}{stale}", e.name).into(), decl: None, origin: None });
-                if e.outcome.failed() {
-                    for f in e.frames.iter().filter(|f| f.file != file || f.line != e.line) {
-                        let label = if f.label.is_empty() { String::new() } else { format!(" in {}", f.label) };
-                        results.hits.push(search::Hit { path: shown(&f.file), line: (f.line as usize).saturating_sub(1), range: 0..0,
-                            text: format!("  ↳ {}{label} (from “{}”)", f.line, e.name).into(), decl: None, origin: None });
-                    }
-                }
-            }
-        }
-        results.provider = Some(match (&self.test_runs.run, self.state.test_results.running()) {
-            (Some(run), true) => format!("{}: running; {counts} so far", run.label()),
-            (Some(run), false) => format!("{}: {counts}", run.label()),
-            (None, _) => counts.to_string(),
-        });
-        results.done = true;
-        results.rebuild_rows();
-        self.replace_results(results);
-        Effect { repaint: true, ..Effect::default() }
     }
 
     /// Go to Test's equally good candidates for `rel`, listed to choose among.

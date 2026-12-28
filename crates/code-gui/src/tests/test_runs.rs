@@ -189,12 +189,16 @@ fn gui_the_menu_and_keys_run_tests_and_show_their_results(cx: &mut TestAppContex
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && running(r)));
     settle(cx, &f, |r| !running(r));
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
-    // Test Results: the panel lists the outcomes with their marks.
+    // Test Results: the Run window lists the outcomes with their marks, and has the keys.
     f.view.update(&mut v, |r, cx| r.dispatch(Command::ShowTestResults, cx));
     draw(&mut v);
-    let texts = f.view.read_with(&v, |r, _| r.session().state().results().map(|res| res.hits().iter().map(|h| h.text.to_string()).collect::<Vec<_>>()).unwrap_or_default());
-    assert!(texts.first().is_some_and(|t| t.starts_with("✗ Api matches")) && texts.iter().any(|t| t == "✓ Api passes"), "{texts:?}");
-    assert!(f.view.read_with(&v, |r, _| r.panel_top) < 500.0, "the results panel is drawn");
+    let rows = f.view.read_with(&v, |r, _| {
+        let state = r.session().state();
+        r.test_panel_layout().unwrap().rows.iter().map(|(_, i)| &state.test_rows()[*i]).map(|row| format!("{} {}", row.mark.unwrap().glyph(), row.name)).collect::<Vec<_>>()
+    });
+    assert!(rows.contains(&"✗ matches".to_owned()), "{rows:?}");
+    assert!(f.view.read_with(&v, |r, _| r.session().test_view_has_keys()));
+    v.simulate_keystrokes("escape");
     // The IntelliJ keys: Ctrl+Shift+F10 runs the test at the caret, Shift+F10 reruns it.
     std::fs::remove_file(root.join("args")).unwrap();
     f.view.update(&mut v, |r, cx| {

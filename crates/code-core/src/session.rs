@@ -6708,7 +6708,7 @@ impl Session {
                 None => Effect::default(),
             },
             Command::ColourResults(wanted) => {
-                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Debug)) { return Effect::default(); }
+                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Debug)) { return Effect::default(); }
                 let Some(r) = self.state.results.as_mut() else { return Effect::default() };
                 if r.spans_asked.len() > search::SPANS_KEPT {
                     r.spans.clear();
@@ -6912,7 +6912,6 @@ impl Session {
             }
             Command::RerunSearch => match self.state.results.as_ref().map(|r| (r.kind, r.query.clone(), r.scope.clone())) {
                 Some((ResultsKind::Problems, _, _)) => self.show_problems(),
-                Some((ResultsKind::Tests, _, _)) => self.show_test_results(),
                 Some((ResultsKind::Debug, _, _)) => self.show_debug_view(),
                 Some((ResultsKind::Counterparts, _, _)) => Effect::default(),
                 Some((ResultsKind::ProjectSyntax, _, _)) => self.check_project_syntax(),

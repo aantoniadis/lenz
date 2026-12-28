@@ -44,11 +44,10 @@ fn tests(s: &mut Session, c: TestCommand) -> Effect {
     s.dispatch(Command::Tests(c))
 }
 
-/// Starts `command`'s tests with their list in front.
+/// Starts `command`'s tests, and gives their list the keys.
 fn begins(s: &mut Session, command: Command) {
     s.dispatch(command);
     assert!(s.state().test_results().running(), "{:?}", s.state().messages);
-    s.state.tests_view.tab = TestTab::Tests;
     s.dispatch(Command::Terminal(T::Show(Panel::Run)));
 }
 
@@ -197,7 +196,6 @@ fn a_run_without_results_goes_to_output() {
     let root = d.path().canonicalize().unwrap();
     let mut s = cart(&root);
     begins(&mut s, Command::RunTests(RunScope::File));
-    assert_eq!(s.state().test_tab(), TestTab::Tests);
     ends(&mut s, &root);
     assert_eq!(s.state().test_tab(), TestTab::Output, "only the runner's text says why");
     tests(&mut s, TestCommand::Tab(TestTab::Tests));
@@ -212,7 +210,6 @@ fn the_output_tab_chosen_in_a_run_stays_for_it_and_not_for_the_next() {
     let root = d.path().canonicalize().unwrap();
     let mut s = cart(&root);
     begins(&mut s, Command::RunTests(RunScope::File));
-    let begun = s.state().test_tab();
     tests(&mut s, TestCommand::Tab(TestTab::Output));
     assert!(!s.state().test_view_shown());
     says(&root, 1, &[example(&root, "spec/cart_spec.rb", 4, "Cart adds both prices", "failed", "")]);
@@ -223,7 +220,7 @@ fn the_output_tab_chosen_in_a_run_stays_for_it_and_not_for_the_next() {
     assert_eq!(shown(&s)[2], "    >✗ adds both prices");
     tests(&mut s, TestCommand::Tab(TestTab::Output));
     begins(&mut s, Command::RerunTests { failed: false });
-    assert_eq!(s.state().test_tab(), begun);
+    assert_eq!(s.state().test_tab(), TestTab::Tests);
     ends(&mut s, &root);
 }
 
@@ -264,7 +261,6 @@ fn debugging_a_row_debugs_that_test_again_on_rerun() {
     let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
     ruby_provider_env(&mut s, &root, serde_json::json!({"PATH": path}));
     s.dispatch(Command::RunTests(RunScope::File));
-    s.state.tests_view.tab = TestTab::Tests;
     test_run_over(&mut s);
     select(&mut s, "matches");
     let args = |s: &Session| s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).filter(|a| !a.contains(".sock")).collect::<Vec<_>>();
@@ -576,6 +572,11 @@ fn a_debugged_run_has_its_tests_in_the_debug_window_and_ends_there() {
     assert!(!s.test_view_has_keys());
     s.set_debug_keys(true);
     assert!(s.test_view_has_keys());
+    // Show Test Results goes there, with the keys.
+    s.set_debug_keys(false);
+    s.dispatch(Command::Debug(DebugCommand::Tab(DebugTab::Console)));
+    s.dispatch(Command::ShowTestResults);
+    assert_eq!((tab(&s), s.test_view_has_keys()), (DebugTab::Tests, true));
     // Its program had the keys when the list came to the front: they are the list's.
     s.set_debug_keys(false);
     s.dispatch(Command::Terminal(T::Show(Panel::Run)));
@@ -684,4 +685,70 @@ fn the_heading_counts_beside_the_output_too() {
     ends(&mut s, &root);
     assert!(s.state().test_heading().1.starts_with("1 passed · "), "{:?}", s.state().test_heading());
     assert!(!s.state().test_clock_runs());
+}
+
+#[test]
+fn a_run_begins_on_its_tests_and_leaves_the_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = cart(&root);
+    s.dispatch(Command::RunTests(RunScope::File));
+    assert_eq!((s.state().test_tab(), s.state().test_view_shown()), (TestTab::Tests, true));
+    assert!(!s.state().terminal().focused() && !s.test_view_has_keys());
+    says(&root, 1, &[example(&root, "spec/cart_spec.rb", 4, "Cart adds both prices", "failed", "")]);
+    ends(&mut s, &root);
+    assert_eq!((s.state().test_tab(), shown(&s)[2].as_str()), (TestTab::Tests, "    >✗ adds both prices"));
+    assert!(!s.state().terminal().focused() && s.state().results().is_none(), "and no list of its own beside it");
+}
+
+#[test]
+fn show_test_results_brings_the_list_back() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join(".lenz")).unwrap();
+    std::fs::write(root.join(".lenz/run.toml"), "[[configuration]]\nname = \"Say\"\nkind = \"command\"\nprogram = \"true\"\n").unwrap();
+    let mut s = cart(&root);
+    begins(&mut s, Command::RunTests(RunScope::File));
+    says(&root, 1, &[example(&root, "spec/cart_spec.rb", 4, "Cart adds both prices", "failed", "")]);
+    ends(&mut s, &root);
+    let back = |s: &mut Session, from: &str| {
+        assert!(!s.test_view_has_keys(), "{from}");
+        s.dispatch(Command::ShowTestResults);
+        assert!(s.test_view_has_keys() && s.state().tests_in_run_window(), "{from}");
+        assert_eq!(shown(s).len(), 3, "{from}");
+    };
+    s.dispatch(Command::Terminal(T::Focus(false)));
+    back(&mut s, "the editor");
+    tests(&mut s, TestCommand::Tab(TestTab::Output));
+    back(&mut s, "its output");
+    s.dispatch(Command::Terminal(T::Hide(Panel::Run)));
+    back(&mut s, "a hidden window");
+    s.dispatch(Command::Terminal(T::New));
+    back(&mut s, "a shell");
+    // Another program's tab in the Run window.
+    settle(&mut s, |s| s.state().run_selected() == Some("Say"));
+    s.dispatch(Command::Launch { name: "Say".into(), debug: false });
+    settle(&mut s, |s| s.state().terminal().view(Panel::Run).active().is_some_and(|t| t.label() == "Say" && !t.running()));
+    s.dispatch(Command::Terminal(T::Focus(false)));
+    back(&mut s, "another program");
+}
+
+#[test]
+fn without_the_runs_tab_there_is_no_list() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = cart(&root);
+    assert_eq!(s.disabled(CommandId::ShowTestResults), Some("No test run yet"));
+    begins(&mut s, Command::RunTests(RunScope::File));
+    says(&root, 1, &[example(&root, "spec/cart_spec.rb", 4, "Cart adds both prices", "failed", "")]);
+    ends(&mut s, &root);
+    assert_eq!(s.disabled(CommandId::ShowTestResults), None);
+    s.dispatch(Command::Terminal(T::Close));
+    assert_eq!(run_tabs(&s).len(), 0);
+    assert_eq!(s.disabled(CommandId::ShowTestResults), Some("The last run's tab was closed: run the tests again"));
+    s.dispatch(Command::ShowTestResults);
+    assert_eq!(said(&s), "Show Test Results: The last run's tab was closed: run the tests again");
+    let tab = s.state().active().unwrap().id();
+    assert!(s.state().test_controls(tab, 0..100).iter().any(|c| c.mark.glyph() == '✗'), "the marks stay");
+    assert_eq!(s.disabled(CommandId::RerunTests), None, "and it can run again");
 }

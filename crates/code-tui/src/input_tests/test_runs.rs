@@ -124,17 +124,13 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
     let (x, y) = (a.layout.panes[0].run_x.unwrap(), a.layout.panes[0].runs[2].0);
     assert_eq!(buf[(x, y)].fg, crate::render::color(lenz_content::branches::FileStatus::Added.color(&palette)));
 
-    // Test Results lists outcomes and the failure's frames; Enter on a frame opens its line.
+    // Test Results lists the outcomes and the failure's frames; Enter on a frame opens its line.
     a.run(CommandId::ShowTestResults);
-    let screen = draw_screen(&mut a, 100, 30);
-    assert!(screen.contains("✗ Api matches — expected: 2"), "{screen}");
-    assert!(screen.contains("↳ 5 in block (2 levels)") && screen.contains("✓ Api passes"), "{screen}");
-    a.focus = Focus::Results;
-    let frame = {
-        let results = a.session.state().results().unwrap();
-        results.rows().iter().position(|row| matches!(row, code_core::search::Row::Hit(h) if results.hits()[*h].text.contains("↳ 5 in block"))).unwrap()
-    };
-    a.results_at = frame;
+    let screen = draw_screen(&mut a, 100, 50);
+    assert!(screen.contains("✗ matches") && screen.contains("✓ passes") && screen.contains("expected: 2"), "{screen}");
+    assert!(screen.contains("block (2 levels)"), "{screen}");
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    key(&mut a, KeyCode::End, KeyModifiers::NONE);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     let line = |a: &App| a.session.state().selection().and_then(|s| Some(a.session.state().current_source()?.line_of(s.head)));
     settle(&mut a, |a| line(a) == Some(4));

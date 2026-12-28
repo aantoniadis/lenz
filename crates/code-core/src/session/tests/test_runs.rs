@@ -91,12 +91,11 @@ fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
     assert_eq!(s.state().active().map(|t| t.source.clone()), Some(root.join("spec/api_spec.rb")));
     assert_eq!(s.caret_line(s.state().active().unwrap()), Some(4), "the backtrace's line in the test file");
     s.dispatch(Command::ShowTestResults);
-    let results = s.state().results().unwrap();
-    assert_eq!(results.results_kind(), ResultsKind::Tests);
-    let texts: Vec<&str> = results.hits().iter().map(|h| &*h.text).collect();
-    assert!(texts[0].starts_with("✗ Api matches — expected:"), "{texts:?}");
-    assert!(texts.iter().any(|t| t.starts_with("  ↳ 5 in block (2 levels)")), "{texts:?}");
-    assert!(texts.contains(&"✓ Api passes"), "{texts:?}");
+    let rows: Vec<String> = s.state().test_rows().iter().map(|r| format!("{} {}", r.mark.unwrap().glyph(), r.name)).collect();
+    assert_eq!(rows, ["✗ spec/api_spec.rb", "✗ Api", "✗ matches", "✓ passes"]);
+    let details = s.state().test_details();
+    assert!(details.iter().any(|d| matches!(d, crate::session::Detail::Message(m) if m.starts_with("expected:"))), "{details:?}");
+    assert!(details.iter().any(|d| matches!(d, crate::session::Detail::Frame { line: 5, text, .. } if text.contains("block (2 levels)"))), "{details:?}");
 
     // Rerun Failed runs exactly the failed test; the passing one keeps its mark.
     std::fs::remove_file(root.join("args")).unwrap();
@@ -413,7 +412,7 @@ fn a_folder_with_two_frameworks_runs_both_in_turn_as_one_list() {
     test_run_over(&mut s);
     assert_eq!(run_tabs(&s), tabs);
     s.dispatch(Command::ShowTestResults);
-    assert!(s.state().results().unwrap().provider.as_deref().is_some_and(|p| p == "Tests (2 groups): 3 passed, 2 failed"), "{:?}", s.state().results().unwrap().provider);
+    assert!(s.state().test_heading().1.starts_with("2 failed · 3 passed · "), "{:?}", s.state().test_heading());
 }
 
 #[test]

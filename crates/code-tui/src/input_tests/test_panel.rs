@@ -36,13 +36,12 @@ fn project(dir: &Path, message: &str, waits: bool) -> (App, std::path::PathBuf) 
     (a, root)
 }
 
-/// The project with a run of its spec begun (and, unless it waits, over), its tests in front.
+/// The project with a run of its spec begun (and, unless it waits, over).
 fn tested(dir: &Path, message: &str, waits: bool) -> (App, std::path::PathBuf) {
     let (mut a, root) = project(dir, message, waits);
     a.dispatch(Command::RunTests(RunScope::File));
     assert!(a.session.state().test_results().running(), "{:?}", a.session.state().notices());
     if waits { settle(&mut a, |a| a.session.state().test_results().last_summary().passed == 1) } else { ended(&mut a) }
-    tab(&mut a, TestTab::Tests);
     (a, root)
 }
 
@@ -58,6 +57,9 @@ fn sized(a: &mut App, w: u16, h: u16) -> (&TestPanelGeometry, String) {
     let screen = draw_screen(a, w, h);
     (&a.layout.test_panel, screen)
 }
+
+/// Their first row: the tabs, the counts and the buttons.
+fn tab_row(g: &TestPanelGeometry) -> Rect { Rect { height: 1, ..g.area } }
 
 /// The cells of `r` on a screen `w` wide.
 fn within(screen: &str, w: u16, r: Rect) -> String {
@@ -95,7 +97,7 @@ fn the_run_window_lists_tests_and_shows_a_failure() {
         ["▾ ✗ spec/api_spec.rb 14 ms", "▾ ✗ Api 14 ms", "✗ matches 12 ms", "✓ passes 2 ms"], "{drawn:#?}");
     let details: Vec<String> = (side.y..side.bottom()).map(|y| within(&screen, 120, Rect::new(side.x, y, side.width - 1, 1)).trim().to_owned()).take_while(|l| !l.contains("api_spec.rb:4")).collect();
     assert_eq!(details, ["Api matches", "failed · 12 ms", "spec/api_spec.rb:2", "", "expected: 2", "got: 1", "", "Show Difference", ""]);
-    assert!(within(&screen, 120, g.tab_row).contains("✗ 1 failed · 1 passed"), "{}", within(&screen, 120, g.tab_row));
+    assert!(within(&screen, 120, tab_row(g)).contains("✗ 1 failed · 1 passed"), "{}", within(&screen, 120, tab_row(g)));
     assert_eq!(chosen(&a), "matches", "the first failure");
     assert!(!has_keys(&a), "a run leaves the keys in the editor");
 
@@ -131,7 +133,6 @@ fn the_run_window_lists_tests_and_shows_a_failure() {
     ended(&mut a);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap().lines().last().unwrap().split(' ').next_back(), Some("spec/api_spec.rb:2"));
     // And its tabs.
-    tab(&mut a, TestTab::Tests);
     let output = sized(&mut a, 120, 50).0.tabs[1].0;
     press_at(&mut a, output);
     let (g, screen) = sized(&mut a, 120, 50);
@@ -243,7 +244,7 @@ fn changing_the_test_tab_keeps_the_program_s_size() {
     let cells = |a: &App| a.session.state().terminal().view(Panel::Run).active().unwrap().frame().map(|f| (f.columns, f.rows));
     // Its size is the one it has in Output, below the tabs, whichever tab is in front. A frame drawn after its first text says so.
     settle(&mut a, |a| cells(a).is_some());
-    let row = sized(&mut a, 120, 40).0.tab_row;
+    let row = tab_row(sized(&mut a, 120, 40).0);
     let below = usize::from(a.layout.run.area.bottom() - row.bottom());
     settle(&mut a, |a| cells(a) == Some((120 - usize::from(a.layout.run.area.x), below)));
     let before = cells(&a);
@@ -287,8 +288,8 @@ fn the_test_view_in_tiny_terminals() {
     assert!(!g.rows.is_empty() && !g.details.is_empty());
     // Where there is no room the counts stay longest.
     let (g, screen) = sized(&mut a, 60, 20);
-    assert_eq!(g.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [], "{}", within(&screen, 60, g.tab_row));
-    assert!(within(&screen, 60, g.tab_row).contains("1 failed"));
+    assert_eq!(g.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [], "{}", within(&screen, 60, tab_row(g)));
+    assert!(within(&screen, 60, tab_row(g)).contains("1 failed"));
 }
 
 #[test]
@@ -335,7 +336,7 @@ fn the_debug_window_has_the_tests_of_a_debugged_run() {
     let (g, screen) = sized(&mut a, 120, 40);
     assert!(g.tabs.is_empty(), "the window's own tabs name it");
     assert_eq!((g.rows.len(), g.side.width > 0), (4, true));
-    assert!(within(&screen, 120, g.tab_row).contains("1 failed"));
+    assert!(within(&screen, 120, tab_row(g)).contains("1 failed"));
     let passes = row(&a, "passes");
     press_at(&mut a, passes);
     assert_eq!((chosen(&a).as_str(), has_keys(&a)), ("passes", true));

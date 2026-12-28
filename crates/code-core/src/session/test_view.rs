@@ -137,7 +137,7 @@ pub(super) struct TestView {
 impl Default for TestView {
     fn default() -> Self {
         TestView {
-            run: Arc::default(), tabs: Vec::new(), tab: TestTab::Output, chosen: false, rows: Vec::new(), counts: Summary::default(), counted: None, built: None, folds: Folds::default(), opened: HashSet::new(),
+            run: Arc::default(), tabs: Vec::new(), tab: TestTab::Tests, chosen: false, rows: Vec::new(), counts: Summary::default(), counted: None, built: None, folds: Folds::default(), opened: HashSet::new(),
             selected: None, at: None, by_user: false, detail: None, tests: HashMap::new(), asked: HashSet::new(), started: Instant::now(), took: None,
         }
     }
@@ -337,6 +337,30 @@ impl Session {
         *v = TestView { run: v.run.clone(), folds, ..TestView::default() };
         // The debugger's window of an earlier run has none of it.
         for d in self.state.debug.iter_mut().filter(|d| matches!(d.tab, DebugTab::Tests | DebugTab::TestDetails)) { d.tab = DebugTab::Output }
+    }
+
+    /// Why the last run's list cannot be shown.
+    pub(super) fn tests_gone(&self) -> Option<&'static str> {
+        if !self.state.tests_view.ran() { return Some("No test run yet") }
+        self.last_tests_tab().is_none().then_some("The last run's tab was closed: run the tests again")
+    }
+
+    /// A tab of the last test run: the one in front of the Run window, where it is one of them.
+    fn last_tests_tab(&self) -> Option<Id> {
+        let terminal = &self.state.terminal;
+        let ours = |t: &&crate::terminal::Tab| self.state.tests_view.tabs.contains(&(t.id(), t.generation()));
+        terminal.view(Panel::Run).active().filter(ours).or_else(|| terminal.tabs.iter().find(ours)).map(|t| t.id())
+    }
+
+    /// Show Test Results: the last run's tab on its tests, with the keys there; a debugged run's in the Debug window.
+    pub(super) fn show_test_results(&mut self) -> Effect {
+        if let Some(why) = self.disabled(CommandId::ShowTestResults) { return self.command(Command::Notice(format!("{}: {why}", CommandId::ShowTestResults.label()))) }
+        let Some(tab) = self.last_tests_tab() else { return Effect::default() };
+        self.terminal_command(T::Activate(tab));
+        self.terminal_command(T::Show(Panel::Run));
+        if self.state.run_hosted() { if let Some(d) = self.state.debug_mut() { d.tab = DebugTab::Tests } }
+        else { self.test_view_command(TestCommand::Tab(TestTab::Tests)); }
+        Effect { repaint: true, ..Effect::default() }
     }
 
     /// After each input: makes the rows again when the results or the view changed, while it shows. Returns whether it did.

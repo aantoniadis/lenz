@@ -8,12 +8,11 @@ use code_core::terminal::{Command as Terminal, Panel};
 const SPEC: &str = "RSpec.describe \"Api\" do\n  it \"matches\" do\n    n = 1\n    expect(n).to eq 2\n  end\n\n  it \"passes\" do\n    expect(1).to eq 1\n  end\nend\n";
 
 /// A project whose `bin/rspec` reports a failure with `message` and a pass, and with `waits` then runs until `go` exists; the spec
-/// is open, and a run of it has begun with its tests in front.
+/// is open, and a run of it has begun.
 fn tested(cx: &mut TestAppContext, message: &str, waits: bool) -> (Fixture, PathBuf) {
     let (f, root) = project(cx, message, waits);
     run(cx, &f, Command::RunTests(RunScope::File));
     if waits { settle(cx, &f, |r| r.session().state().test_results().last_summary().passed == 1) } else { settle(cx, &f, |r| !r.session().state().test_results().running()) }
-    f.view.update(cx, |r, cx| r.dispatch(Command::Tests(TestCommand::Tab(TestTab::Tests)), cx));
     (f, root)
 }
 
