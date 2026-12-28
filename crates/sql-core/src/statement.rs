@@ -1,9 +1,14 @@
 //! One statement of a run and what came of it: its state, typed rows, the grid's view and timing.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
 use crate::{chart::{Chart, Plot}, export, result::{Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
+
+/// Why a result kept through a run of its file cannot reach its table or fetch.
+pub(crate) const EARLIER: &str = "Kept from an earlier run";
+/// The memory a window's kept results take together at most.
+pub(crate) const MAX_KEPT: usize = 256 << 20;
 
 /// The most values the selection's numbers are summed over ([`Statement::selection_stats`]).
 pub const STATS_CELLS: usize = 250_000;
@@ -51,6 +56,12 @@ pub struct Statement {
     pub total: Option<Result<u64, String>>,
     /// Fetch All: each page asks for the next until the result ends or reaches its bound.
     pub fetch_all: bool,
+    /// Kept through later runs of its file (Keep Result).
+    pub kept: bool,
+    /// Its file ran again since: nothing ties it to the file's text any more.
+    pub earlier: bool,
+    /// When it was run.
+    pub at: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,9 +76,21 @@ pub enum State {
 }
 
 impl Statement {
-    pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String) -> Self {
+    pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String, at: Instant) -> Self {
         Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false }
+            chart: None, plot: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at }
+    }
+
+    /// Its file runs again while it is kept: its rows, view and chart stay, and nothing reaches its table any more.
+    pub(crate) fn outlive(&mut self) {
+        self.earlier = true;
+        self.rows.end();
+        (self.fetching, self.fetch_all) = (false, false);
+        (self.edit, self.edit_error) = (None, Some(EARLIER));
+        if !self.edits.is_empty() || self.edits.typing.is_some() {
+            self.edits = Edits::default();
+            self.reorder();
+        }
     }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
@@ -153,6 +176,7 @@ impl Statement {
     /// Why its rows do not edit their table, or `None` when they do.
     pub fn read_only(&self) -> Option<&'static str> {
         match (&self.source, &self.edit) {
+            _ if self.earlier => Some(EARLIER),
             (_, Some(e)) => e.key.as_ref().err().copied(),
             (Some(_), None) => Some(self.edit_error.unwrap_or("Its table is being described")),
             (None, None) => Some(crate::table::NO_SOURCE),
@@ -184,6 +208,12 @@ impl Statement {
         names.into_iter().chain(lines).collect::<Vec<_>>().join("\n")
     }
 
+    /// The line beside the tabs: the chart's or the table's, after how long ago a kept one ran.
+    pub fn line(&self) -> String {
+        let kept = if self.kept { format!("Kept, ran {} · ", crate::history::ago(self.at.elapsed().as_secs())) } else { String::new() };
+        kept + &self.plot.as_ref().map_or_else(|| self.summary(), |plot| plot.summary())
+    }
+
     /// The line under the result: rows, its client time, and later fetches.
     pub fn summary(&self) -> String {
         let time = self.elapsed.map(seconds).unwrap_or_default();
@@ -200,7 +230,7 @@ impl Statement {
             },
             State::Done => {
                 let rows = self.rows.len();
-                let more = if self.rows.truncated { " (truncated at the result bound)" } else if self.rows.more { "+" } else { "" };
+                let more = if self.rows.truncated { " (truncated at the result bound)" } else if self.rows.more { "+" } else if self.rows.cut { " (the first ones)" } else { "" };
                 let of = match &self.total { Some(Ok(n)) => format!(" of {n}"), Some(Err(_)) => " of ?".to_owned(), None => String::new() };
                 let added = self.edits.added.len();
                 let edits = match self.edits.count() - added { 0 => String::new(), 1 => " · 1 row edited".to_owned(), n => format!(" · {n} rows edited") };

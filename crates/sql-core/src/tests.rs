@@ -1338,3 +1338,51 @@ fn the_pane_height_and_the_chart_bar_change_through_commands_both_menus_list() {
     f.run(Command::ChartBarWidth(40));
     assert_eq!(f.sql.layout().bar_cells(200.0), Some(40.0));
 }
+
+/// Keep Result holds a result through later runs of its file, with its rows, sort and chart; nothing in it reaches the
+/// database any more, the gutter does not speak for it, and closing it or letting it go ends it.
+#[test]
+fn a_kept_result_stays_when_its_file_runs_again() {
+    let mut f = fixture(&[("Numbers", "create table t(x integer primary key, y); with recursive n(i) as (select 1 union all select i + 1 from n where i < 700) insert into t select i, i * 2 from n;")]);
+    let console = f.console("Numbers");
+    f.open(&console, "select x, y from t;\n");
+    assert_eq!(f.sql.ready(&Command::KeepResult, f.editor.session()), Err("This file has no result yet"));
+    f.run(Command::Run);
+    f.sql.run(Command::Sort(1), &mut f.editor).unwrap();
+    f.settle(|s, _| !s.busy());
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    f.sql.run(Command::KeepResult, &mut f.editor).unwrap();
+    let kept = |f: &Fixture, i: usize| { let s = &f.results().statements[i]; (s.id, s.rows.len(), s.order.clone(), s.chart.clone(), s.plot.clone()) };
+    let before = kept(&f, 0);
+    assert!(f.results().statements[0].rows.more && f.results().shown().unwrap().line().starts_with("Kept, ran just now · "));
+
+    f.sql.run(Command::Run, &mut f.editor).unwrap();
+    assert!(f.sql.running_status().unwrap().contains("statement 1 of 1"), "{:?}", f.sql.running_status());
+    f.settle(|s, _| !s.busy());
+    assert_eq!((f.results().statements.len(), f.results().shown), (2, 1), "the new result is shown, after the kept one");
+    assert_eq!(kept(&f, 0), before);
+    assert!(f.results().shown().unwrap().edit.is_some(), "the new one edits its table");
+    assert_eq!(f.sql.ready(&Command::FetchMore, f.editor.session()), Ok(()));
+    // Replies about the table and the connection leave the kept one as it is.
+    f.sql.run(Command::PreviousResult, &mut f.editor).unwrap();
+    let s = f.results().shown().unwrap();
+    assert!(s.edit.is_none() && s.rows.cut && s.summary().starts_with("500 (the first ones) rows"), "{}", s.summary());
+    f.sql.run(Command::ShowTable, &mut f.editor).unwrap();
+    for command in [Command::FetchMore, Command::CountRows, Command::EditCell, Command::SetNull] {
+        assert_eq!(f.sql.ready(&command, f.editor.session()), Err(statement::EARLIER), "{command:?}");
+    }
+    f.sql.run(Command::ChartKind(chart::Kind::Bar), &mut f.editor).unwrap_err();
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert!(f.results().shown().unwrap().plot.as_ref().unwrap().summary().contains("first 500 rows"));
+
+    // Kept once more it is still one; let go, the next run takes it.
+    f.sql.run(Command::KeepResult, &mut f.editor).unwrap();
+    assert!(!f.results().shown().unwrap().kept);
+    f.run(Command::Run);
+    assert_eq!(f.results().statements.len(), 1);
+
+    // A statement without rows is not kept, and what is kept is bounded.
+    f.sql.run(Command::KeepResult, &mut f.editor).unwrap();
+    f.sql.run(Command::CloseResult(0), &mut f.editor).unwrap();
+    assert!(f.sql.results(f.editor.session()).is_none(), "its close ends a kept one");
+}

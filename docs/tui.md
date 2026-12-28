@@ -195,6 +195,10 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
   64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
   as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
+- **Keep / Let Go of Result** (F7, `k` in the grid, or the pin on the tab: a pin icon in the GUI, ◇ and ◆ in the terminal)
+  holds the shown result through later runs of its file, before the new tabs; its line says how long ago it ran. After
+  such a run, Fetch More, Count Rows, whole-result export and editing are refused as "Kept from an earlier run", and the
+  run gutter speaks for the new results alone.
 - Export: **Export Result…** (F7, `e` in the grid, or the results heading's **Export** button; CSV and its path chosen, so
   Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers, booleans and NULL typed; exact numbers as
   strings, so no digit is lost), JSON

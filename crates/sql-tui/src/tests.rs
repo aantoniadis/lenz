@@ -110,7 +110,7 @@ fn f9_runs_the_statement_at_the_caret_and_the_pane_shows_its_result() {
     settle(&mut app);
     assert_eq!(sqls(&app), ["select x, label from t order by x"]);
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, " ✓ t × ") && shows(&rows, "3 rows · "), "the tab has its table's name and a ×: {rows:#?}");
+    assert!(shows(&rows, " ✓ t ◇ × ") && shows(&rows, "3 rows · "), "the tab has its table's name, a pin and a ×: {rows:#?}");
     assert!(shows(&rows, "x INTEGER") && shows(&rows, "NULL"), "{rows:#?}");
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "running changes no file bytes");

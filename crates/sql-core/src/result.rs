@@ -197,6 +197,8 @@ pub struct Rows {
     pub more: bool,
     /// The bound stopped fetching: the rest of the result is not kept.
     pub truncated: bool,
+    /// Its cursor ended while the database had further rows.
+    pub cut: bool,
 }
 
 impl Rows {
@@ -208,6 +210,15 @@ impl Rows {
     pub fn rows(&self) -> &[Vec<Value>] { &self.rows }
     pub fn len(&self) -> usize { self.rows.len() }
     pub fn is_empty(&self) -> bool { self.rows.is_empty() }
+
+    /// Its cursor ended: the rows fetched stay, and no more come.
+    pub fn end(&mut self) {
+        self.cut |= self.more;
+        self.more = false;
+    }
+
+    /// The memory its rows take, about.
+    pub fn held(&self) -> usize { self.bytes + self.rows.len() * (size_of::<Vec<Value>>() + self.columns.len() * size_of::<Value>()) }
 
     /// Adds a fetched page; `more`: the database has further rows. Past a bound the rest is dropped and the result
     /// says it is truncated. Returns whether the result can fetch again.

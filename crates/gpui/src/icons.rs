@@ -72,6 +72,8 @@ icons! {
     OPEN_PREVIEW = '\u{eb28}',
     OUTPUT = '\u{eb9d}',
     PASS = '\u{eba4}',
+    PIN = '\u{eb2b}',
+    PINNED = '\u{eba0}',
     PLAY = '\u{eb2c}',
     QUESTION = '\u{eb32}',
     REDO = '\u{ebb0}',

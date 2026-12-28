@@ -420,7 +420,12 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("exporting CSV", Step::Keys("enter", vec![key(KeyCode::Enter)])),
         ("the export dialog, JSON", Step::Keys("e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)])),
         ("exporting", Step::Keys("down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)])),
+        ("keeping it by its pin", Step::Click("keep-result-0", Command::KeepResult)),
+        ("running again beside it", Step::Keys("escape ctrl-enter", vec![key(KeyCode::Esc), key(KeyCode::F(9))])),
+        ("the kept one, let go by its key", Step::Keys("f6 [ k", vec![key(KeyCode::F(6)), key(KeyCode::Char('[')), key(KeyCode::Char('k'))])),
+        ("running a third time", Step::Keys("escape ctrl-enter", vec![key(KeyCode::Esc), key(KeyCode::F(9))])),
     ];
+    let kept = |app: &App| -> Vec<(bool, bool)> { app.sql.results(app.editor.session()).map_or(Vec::new(), |r| r.statements.iter().map(|s| (s.kept, s.earlier)).collect()) };
     for (step, action) in steps {
         match action {
             Step::Keys(keys, terminal) => {
@@ -459,6 +464,10 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
             "a number" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Number(_))), "{step}"),
             "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
             "exporting CSV" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.csv")),
+            "keeping it by its pin" => assert_eq!(kept(&tui), [(true, false)], "{step}"),
+            "running again beside it" => assert_eq!(kept(&tui), [(true, true), (false, false)], "{step}"),
+            "the kept one, let go by its key" => assert_eq!(kept(&tui), [(false, true), (false, false)], "{step}"),
+            "running a third time" => assert_eq!(kept(&tui), [(false, false)], "{step}"),
             "exporting" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.json")),
             _ => {}
         }

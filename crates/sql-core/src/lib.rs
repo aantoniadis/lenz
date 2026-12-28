@@ -441,6 +441,8 @@ pub enum Command {
     GridMenu { row: usize, column: usize },
     /// Close the active file's result tab at this index.
     CloseResult(usize),
+    /// Keep the shown result through later runs of its file, or let it go.
+    KeepResult,
     /// Show page `i` of the open paged dialog (Object Details, a plan, pending changes).
     ShowPage(usize),
     /// Collapse every node of the Database panel but the connections.
@@ -519,7 +521,7 @@ pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
     Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ShowTable,
-    Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
+    Command::KeepResult, Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows, Command::RevertEdits,
     Command::PreviewChanges, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
     Command::OpenTable, Command::ObjectDetails, Command::FindObject, Command::SchemaDiagram, Command::CompareData, Command::Sessions,
@@ -554,7 +556,7 @@ pub fn menu_group(command: &Command) -> &'static str {
 pub const GRID_MENU: &[Command] = &[
     Command::Copy, Command::CopyWithHeaders, Command::CopyAs, Command::ViewValue, Command::FilterByValue, Command::FilterColumn,
     Command::ClearColumnFilters, Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows,
-    Command::RevertEdits, Command::FollowReference, Command::ExportResult,
+    Command::RevertEdits, Command::FollowReference, Command::KeepResult, Command::ExportResult,
 ];
 
 impl Command {
@@ -687,6 +689,7 @@ impl Command {
             Command::PromptFocus(_) => "Focus Field",
             Command::GridMenu { .. } => "Grid Menu",
             Command::CloseResult(_) => "Close Result",
+            Command::KeepResult => "Keep / Let Go of Result",
             Command::ShowPage(_) => "Show Page",
             Command::CollapseAll => "Collapse All",
             Command::InsertRow => "Insert Row",
@@ -739,6 +742,7 @@ impl Command {
             Command::PreviewChanges => Some("P in the grid"),
             Command::ObjectDetails => Some("F3 in the panel"),
             Command::FilterColumn => Some("F in the grid"),
+            Command::KeepResult => Some("k in the grid"),
             _ => None,
         }
     }
@@ -770,6 +774,7 @@ impl Command {
             Command::RevertEdits => Some("u"),
             Command::FollowReference => Some("g"),
             Command::ExportResult => Some("e"),
+            Command::KeepResult => Some("k"),
             Command::PreviewChanges => Some("P"),
             _ => None,
         }
@@ -1103,6 +1108,8 @@ pub struct Results {
 impl Results {
     pub fn shown(&self) -> Option<&Statement> { self.statements.get(self.shown) }
     fn shown_mut(&mut self) -> Option<&mut Statement> { self.statements.get_mut(self.shown) }
+    /// The last run's own, without those kept from earlier ones.
+    fn run(&self) -> impl Iterator<Item = &Statement> { self.statements.iter().filter(|s| !s.earlier) }
 }
 
 /// A run in progress.
@@ -1496,7 +1503,7 @@ impl Sql {
     pub fn running_status(&self) -> Option<String> {
         let run = self.run.as_ref()?;
         let now = (self.config.clock)();
-        let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.statements.len(), r.statements.iter().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
+        let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.run().count(), r.run().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
         let time = run.sent.map_or(Duration::ZERO, |(_, at)| now.saturating_duration_since(at));
         Some(format!("{} statement {k} of {n} · {}", if run.stopping { "Stopping" } else { "Running" }, statement::seconds(time)))
     }
@@ -1599,7 +1606,9 @@ impl Sql {
     /// The open link the active file's results came from: its pages and a whole export are its, also after Choose
     /// Connection gave the file another.
     fn result_link(&self, editor: &Session) -> Option<&Link> {
-        let name = &self.results(editor)?.connection;
+        let results = self.results(editor)?;
+        if results.shown().is_some_and(|s| s.earlier) { return None; }
+        let name = &results.connection;
         self.links.iter().find(|l| &l.connection.name == name)
     }
 
@@ -1804,6 +1813,8 @@ impl Sql {
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
                 Some(s) if s.rows.more && self.result_link(editor).is_some() => Ok(()),
+                Some(s) if s.earlier && s.rows.cut => Err(statement::EARLIER),
+                Some(s) if s.rows.cut => Err("The database stopped reading this result: run it again"),
                 Some(s) if s.rows.truncated => Err("This result reached its bound of 200,000 rows or 64 MiB"),
                 _ => Err("This result has no more rows"),
             },
@@ -1929,6 +1940,15 @@ impl Sql {
                 Some(_) if self.run.as_ref().is_some_and(|run| Some(&run.file) == active_file(editor).as_ref()) => Err(RUNNING),
                 Some(_) if self.applying.is_some() => Err(work::APPLYING),
                 Some(_) => Ok(()),
+            },
+            Command::KeepResult => match shown {
+                None => Err("This file has no result yet"),
+                Some(s) if s.kept => Ok(()),
+                Some(s) if s.rows.columns().is_empty() || s.state != State::Done => Err("Only a result with rows is kept"),
+                Some(s) => {
+                    let kept: usize = self.results.values().flat_map(|r| &r.statements).filter(|s| s.kept).map(|s| s.rows.held()).sum();
+                    if kept + s.rows.held() > statement::MAX_KEPT { Err("Kept results may take 256 MiB: close one first") } else { Ok(()) }
+                }
             },
             Command::CollapseAll => if self.panel.shown { Ok(()) } else { Err(PANEL_HIDDEN) },
             Command::InsertRow | Command::DuplicateRow | Command::PreviewChanges | Command::FilterColumn | Command::FilterByValue
@@ -2400,6 +2420,11 @@ impl Sql {
                 let inside = self.results(editor.session()).and_then(Results::shown).is_some_and(|s| s.selected(row, column));
                 if !inside { self.with_shown(editor.session(), |s| (s.cursor, s.anchor) = ((row, column), None)); }
                 self.dialog = Some(Dialog::GridMenu { selected: 0 });
+            }
+            Command::KeepResult => {
+                self.with_shown(editor.session(), |s| s.kept = !s.kept);
+                let kept = self.results(editor.session()).and_then(Results::shown).is_some_and(|s| s.kept);
+                self.notice = Some(if kept { "Kept: it stays when this file runs again" } else { "Not kept: the next run of this file replaces it" }.to_owned());
             }
             Command::CloseResult(i) => {
                 let Some(file) = active_file(editor.session()) else { return Effect::None };
@@ -2902,7 +2927,7 @@ impl Sql {
     /// The results run on connection `name` fetch no more: their cursors ended, the rows fetched stay.
     fn end_cursors(&mut self, name: &str) {
         for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()) {
-            s.rows.more = false;
+            s.rows.end();
             s.fetching = false;
         }
     }
@@ -2946,6 +2971,7 @@ impl Sql {
                 let whole = if self.result_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
                     else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
                 let go = target.and_then(|()| if !e.whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
+                    else if s.earlier { Err(statement::EARLIER) }
                     else if self.result_link(editor).is_none() { Err("The result's connection is closed: run it again") }
                     else if self.result_link(editor).is_some_and(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
                 let file = Path::new(&e.path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -3360,13 +3386,24 @@ impl Sql {
         let sort = self.next_sort.take().filter(|(f, ..)| *f == waiting.file).map(|(_, c, asc)| (c, asc));
         let statements = waiting.statements.into_iter().enumerate().map(|(i, (range, sql))| {
             self.serial += 1;
-            let mut s = Statement::new(self.serial, range, sql);
+            let mut s = Statement::new(self.serial, range, sql, now);
             s.source = table::source_of(&s.sql, kind);
             if i == 0 { s.view.sort = sort; }
             s
-        }).collect();
+        });
+        let new: Vec<Statement> = statements.collect();
         let file = waiting.file;
-        if let Some(old) = self.results.insert(file.clone(), Results { statements, shown: 0, connection: name, total: None }) { self.close(&old); }
+        // Kept results stay before the new ones.
+        let mut statements = Vec::new();
+        if let Some(mut old) = self.results.remove(&file) {
+            self.close(&old);
+            old.statements.retain(|s| s.kept);
+            old.statements.iter_mut().for_each(Statement::outlive);
+            statements = old.statements;
+        }
+        let shown = statements.len();
+        statements.extend(new);
+        self.results.insert(file.clone(), Results { statements, shown, connection: name, total: None });
         self.mark = Some((file.clone(), 0..0, waiting.key));
         self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0, restarted: None });
         self.send_next();
@@ -3601,7 +3638,7 @@ impl Sql {
                     // A fetch that failed or was stopped: the rows fetched stay.
                     s.fetching = false;
                     s.fetch_all = false;
-                    s.rows.more = false;
+                    s.rows.end();
                     self.notice = Some(match restarted(&error) {
                         Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
                         None if error.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),

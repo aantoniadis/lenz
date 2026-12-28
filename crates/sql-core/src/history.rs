@@ -35,17 +35,21 @@ pub struct Row {
 impl Entry {
     /// Its row, `now` in seconds since the Unix epoch, for a statement run `runs` times.
     pub fn row(&self, now: u64, runs: usize) -> Row {
-        let age = now.saturating_sub(self.at);
-        let when = match age {
-            0..60 => "just now".to_owned(),
-            60..3600 => format!("{} min ago", age / 60),
-            3600..86400 => format!("{} h ago", age / 3600),
-            _ => format!("{} d ago", age / 86400),
-        };
+        let when = ago(now.saturating_sub(self.at));
         let rows = self.rows.map_or(String::new(), |n| format!(" · {n} {}", if n == 1 { "row" } else { "rows" }));
         let outcome = match self.outcome { Outcome::Done => "done", Outcome::Failed => "failed", Outcome::Stopped => "stopped" };
         let runs = if runs > 1 { format!(" · run {runs} times") } else { String::new() };
         Row { sql: self.sql.split_whitespace().collect::<Vec<_>>().join(" "), detail: format!("{when} · {} ms{rows} · {outcome}{runs}", self.millis), failed: self.outcome == Outcome::Failed }
+    }
+}
+
+/// How long ago `age` seconds were, in words.
+pub(crate) fn ago(age: u64) -> String {
+    match age {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", age / 60),
+        3600..86400 => format!("{} h ago", age / 3600),
+        _ => format!("{} d ago", age / 86400),
     }
 }
 

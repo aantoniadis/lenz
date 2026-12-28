@@ -577,6 +577,7 @@ impl App {
             KeyCode::Char('c') if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ShowTable,
             KeyCode::Char('c') => Command::ShowChart,
             KeyCode::Char('e') => Command::ExportResult,
+            KeyCode::Char('k') => Command::KeepResult,
             KeyCode::Char('f') => Command::FetchMore,
             KeyCode::Char('/') => Command::EditFilter,
             KeyCode::Char('[') => Command::PreviousResult,
@@ -1184,9 +1185,11 @@ impl App {
         let many = results.statements.len() > 3;
         let labels: Vec<_> = results.statements.iter().enumerate().map(|(n, r)| {
             let mark = match &r.state { State::Done => "✓", State::Failed(_) => "✗", State::Running => "…", State::Stopped => "■", State::Queued | State::Skipped => "–" };
-            format!(" {mark} {} ", clip(&r.title(), if many && n != results.shown { 10 } else { 18 }))
+            // A kept one is marked; the shown one's mark is a control after its label.
+            format!(" {mark}{} {} ", if r.kept && n != results.shown { "◆" } else { "" }, clip(&r.title(), if many && n != results.shown { 10 } else { 18 }))
         }).collect();
-        let tab_w = |n: usize| labels.get(n).map_or(0, |l| l.width() as u16) + if n == results.shown { 3 } else { 1 };
+        let keeps = s.kept || !s.rows.columns().is_empty();
+        let tab_w = |n: usize| labels.get(n).map_or(0, |l| l.width() as u16) + if n == results.shown { 3 + if keeps { 2 } else { 0 } } else { 1 };
         let edits = self.edit_buttons(s, p);
         let edits_w = edits.iter().map(|(label, ..)| label.width() as u16 + 1).sum::<u16>();
         let views_w = if s.rows.columns().is_empty() { 0 } else { chart::CONTROLS + 1 };
@@ -1214,13 +1217,19 @@ impl App {
             let shown = n == results.shown;
             let Some(label) = labels.get(n) else { break };
             let w = label.width() as u16;
-            if x.saturating_add(w + if shown { 2 } else { 0 }) > end { break; }
+            if x.saturating_add(tab_w(n) - 1) > end { break; }
             let st = if shown { style(p.fg, p.bg).add_modifier(Modifier::BOLD) } else { style(p.dim, p.header_bg) };
             let tone = match &r.state { State::Failed(_) => p.error, _ => if shown { p.fg } else { p.dim } };
             put(buf, Rect { x, width: w, ..head }, label, st.fg(Color::from_u32(tone)));
             tabs_at.push((x..x + w, n));
             x += w;
             if shown {
+                // ◆ kept when its file runs again, ◇ not.
+                if keeps {
+                    put(buf, Rect { x, width: 2, ..head }, if s.kept { "◆ " } else { "◇ " }, style(if s.kept { p.accent } else { p.dim }, p.bg));
+                    controls_at.push((Rect { x, width: 1, ..head }, Command::KeepResult));
+                    x += 2;
+                }
                 put(buf, Rect { x, width: 2, ..head }, "× ", style(p.dim, p.bg));
                 controls_at.push((Rect { x, width: 1, ..head }, Command::CloseResult(n)));
                 x += 2;
@@ -1230,7 +1239,7 @@ impl App {
         // Its rows and time beside them where they fit; else, and for a chart, whose line follows the pointer, and for a
         // filter, on a line of their own at the bottom.
         let typing = self.sql.filtering(self.editor.session()).is_some();
-        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| chart::readout(plot, self.hover).unwrap_or_else(|| plot.summary()));
+        let summary = s.plot.as_ref().and_then(|plot| chart::readout(plot, self.hover)).unwrap_or_else(|| s.line());
         let room = end.saturating_sub(x + 2);
         let foot = area.height >= 2 && (s.plot.is_some() || typing || !s.view.filter.is_empty() || summary.width() > usize::from(room));
         const DRAG: &str = "↕ drag · double-click: reset";

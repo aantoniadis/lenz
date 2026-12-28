@@ -115,6 +115,11 @@ below zero where they cannot be shown, and say why.
 A chart reads the fetched rows only: while the result has more, the line under it says how many it has read, and
 **Fetch All** gets the rest.
 
+**Keep Result** (`k`, or the pin on the result's tab) holds a result when its file runs again: it stays before the new
+tabs with its rows, sort, filter and chart, so an earlier answer can be looked at beside a later one. After that run it
+fetches no more rows and its cells are not edited. The same command lets it go; its × or closing the file ends it. Kept
+results take 256 MiB together at most, and nothing of them is written to disk.
+
 **Export Result…**, or the heading's **Export** button, writes CSV,
 TSV, JSON, JSON Lines, Markdown, HTML, SQL INSERT statements or Excel (XLSX), either the fetched rows or the whole
 result read again; **Copy As…** copies the selected values in the same text formats. **Fetch All** (`A`) and **Count

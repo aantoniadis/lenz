@@ -224,6 +224,7 @@ impl Sql {
             Command::DiscardEdits => shown.filter(|s| !s.edits.is_empty() || s.edits.typing.is_some()).map(|_| ()).ok_or(NO_EDITS),
             Command::CountRows => {
                 let s = shown.filter(|s| !s.rows.columns().is_empty()).ok_or("No result to count")?;
+                if s.earlier { return Err(crate::statement::EARLIER); }
                 if !export::plain_read(&s.sql) { return Err("Only a plain read (SELECT, VALUES) is counted"); }
                 if self.reads.values().any(|r| matches!(r, Reading::Count { statement } if *statement == s.id)) { return Err("Counting…"); }
                 match self.result_link(editor) {
@@ -583,7 +584,7 @@ impl Sql {
         let name = l.connection.name.clone();
         for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()) {
             let Some(source) = s.source.as_ref().filter(|src| src.table.sql == table.sql) else { continue };
-            if s.edit.is_some() || s.rows.columns().is_empty() { continue; }
+            if s.edit.is_some() || s.earlier || s.rows.columns().is_empty() { continue; }
             match &info {
                 Some(info) => match table::Editable::new(source, info.clone(), s.rows.columns()) {
                     Some(e) => s.edit = Some(e),

@@ -792,6 +792,7 @@ impl SqlWindow {
             (_, Some("c")) if self.sql.ready(&Command::ShowTable, self.session(cx)).is_ok() => Command::ShowTable,
             (_, Some("c")) => Command::ShowChart,
             (_, Some("e")) => Command::ExportResult,
+            (_, Some("k")) => Command::KeepResult,
             (_, Some("f")) => Command::FetchMore,
             (_, Some("/")) => Command::EditFilter,
             (_, Some("[")) => Command::PreviousResult,
@@ -1683,6 +1684,21 @@ impl SqlWindow {
                 .when(!shown, |t| t.text_color(color(chrome.ink.secondary)).hover(move |t| t.bg(color(chrome.hover)).text_color(color(chrome.ink.normal))))
                 .child(ui::glyph(&self.ui, k, icon, 14.0).text_color(color(tone)))
                 .child(label)
+                // Its pin keeps it when the file runs again: on the shown tab, and on every kept one.
+                .children((s.kept || shown && !s.rows.columns().is_empty()).then(|| ui::glyph(&self.ui, k, if s.kept { glyphs::PINNED } else { glyphs::PIN }, 14.0)
+                    .id(("keep-result", n))
+                    .debug_selector(move || format!("keep-result-{n}"))
+                    .p(px(2.0 * k))
+                    .rounded(px(4.0))
+                    .text_color(color(if s.kept { palette.accent } else { chrome.ink.secondary }))
+                    .hover(move |d| d.bg(color(chrome.on)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .tooltip(tip_view(format!("{}  k", if s.kept { "Let go: the next run of this file replaces it" } else { "Keep Result when this file runs again" }), palette))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if !shown { this.command(Command::ShowResult(n), window, cx); }
+                        this.command(Command::KeepResult, window, cx);
+                    }))))
                 // Its close button: on the shown tab, and on another under the pointer.
                 .child(ui::glyph(&self.ui, k, glyphs::CLOSE, 14.0)
                     .id(("close-result", n))
@@ -1705,7 +1721,7 @@ impl SqlWindow {
         // What it is: its rows and time, or the chart's; a kept filter is named.
         let summary = shown.map(|s| {
             let filter = if filtering.is_none() && !s.view.filter.is_empty() { format!(" · filter: {}", s.view.filter) } else { String::new() };
-            format!("{}{filter}", s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary()))
+            format!("{}{filter}", s.line())
         });
         // A narrow pane keeps the icons and drops the words; every button names itself and its key under the pointer.
         let words = pane_w >= 720.0 * k;

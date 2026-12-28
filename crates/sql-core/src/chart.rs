@@ -819,7 +819,7 @@ impl Chart {
             Kind::Bar | Kind::HorizontalBar | Kind::Line | Kind::Area | Kind::BarLine | Kind::Scatter | Kind::Histogram => Shape::Axes,
         };
         let axis = if one { Axis::Number } else if categorical || period.is_some() { Axis::Labels(names) } else { read };
-        let partial = if rows.truncated { Some(Partial::Bound(rows.len())) } else if rows.more { Some(Partial::Fetched(rows.len())) } else { None };
+        let partial = if rows.truncated { Some(Partial::Bound(rows.len())) } else if rows.more || rows.cut { Some(Partial::Fetched(rows.len())) } else { None };
         Plot {
             kind: self.kind, shape, series, axis, x, y: if percent { (0.0, 100.0) } else { nice(pad(y), 5) }, second, percent, plotted, more,
             more_series: parts.more, value: grouping.then_some(how), period, dates, times, titles: (titles.0, titles.1), partial, shift: shift.unwrap_or(0.0), problem,

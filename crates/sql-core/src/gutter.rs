@@ -51,7 +51,7 @@ impl Gutter {
         let ran = results.map_or(&[][..], |r| &r.statements[..]);
         let mut next = 0;
         (self.runs, self.shown) = self.statements.iter().map(|p| {
-            let found = ran[next.min(ran.len())..].iter().position(|s| s.sql == p.sql).map(|i| next + i);
+            let found = ran[next.min(ran.len())..].iter().position(|s| !s.earlier && s.sql == p.sql).map(|i| next + i);
             if let Some(i) = found { next = i + 1; }
             let shown = found.filter(|&i| ran[i].state != State::Queued);
             let run = match shown.map(|i| &ran[i]) {
@@ -73,7 +73,7 @@ impl Gutter {
 pub(crate) fn signature(results: Option<&Results>) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     for s in results.map_or(&[][..], |r| &r.statements[..]) {
-        (s.id, std::mem::discriminant(&s.state)).hash(&mut h);
+        (s.id, s.earlier, std::mem::discriminant(&s.state)).hash(&mut h);
     }
     h.finish()
 }

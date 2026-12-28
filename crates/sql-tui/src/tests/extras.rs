@@ -155,7 +155,7 @@ fn the_diagram_lists_tables_with_keys_and_references_and_a_double_click_opens_on
     assert!(app.editor.session().state().active().unwrap().source().ends_with(".tables/o.sql"));
     // The result's tab is titled by its table, and its × closes it.
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, " ✓ o × "), "{rows:#?}");
+    assert!(shows(&rows, " ✓ o ◇ × "), "{rows:#?}");
     click_control(&mut app, &Command::CloseResult(0));
     assert!(app.sql.results(app.editor.session()).is_none_or(|r| r.statements.is_empty()));
 }
