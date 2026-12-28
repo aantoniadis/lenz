@@ -296,7 +296,7 @@ impl State {
 
     /// Whether to open Lenz Diff by itself for a run's first value mismatch.
     pub fn open_diff_on_mismatch(&self) -> bool {
-        self.settings.open_diff_on_mismatch
+        self.settings.open_test_difference
     }
 }
 
@@ -825,7 +825,7 @@ impl Session {
         let Some(entry) = (if stopped { interrupted(entry) } else { Some(entry) }) else { return };
         if let Some(run) = self.test_runs.run.as_mut() {
             if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
-            if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_diff_on_mismatch {
+            if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_test_difference {
                 run.auto_opened = true;
                 self.test_runs.difference = Some((file.clone(), entry.name.clone()));
             }

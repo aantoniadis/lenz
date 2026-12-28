@@ -66,7 +66,7 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | Next / Previous Test Failure | | Opens the failing line of the next or previous failure |
 | Run Tests for Local Changes | | Runs the changed tests, and the tests of changed source files |
 | Run Tests for Branch Changes | | The same, including what the branch changed since its base branch |
-| Open Lenz Diff on Test Value Mismatch | | Setting, on by default: opens Lenz Diff once per run, for its first mismatch |
+| Open Lenz Diff on Test Value Mismatch | | Setting, off by default: opens Lenz Diff once per run, for its first mismatch |
 
 Tests run from the saved file. A file with unsaved edits is refused with “Save the file first” rather than being
 saved for you. One run happens at a time.
@@ -191,9 +191,9 @@ status; it loads no gem or library into the tests; and it does nothing in proces
 It records each test's outcome, message, the project frames of its backtrace (at most 50), and, when an RSpec
 matcher or `assert_equal` compared two values, both values. A project helper that replaces Minitest's `diff` on its
 test class (one that opens an external diff tool through `DIFF_COMMAND`, say) still runs; the values come from the
-failed `assert_equal` itself. Lenz Diff opens by itself once per run, for its first mismatch (turn **Open Lenz Diff on
-Test Value Mismatch** off to stop that), and whenever you choose **Show Test Difference**; an external tool such a
-helper starts opens as well.
+failed `assert_equal` itself. Lenz Diff opens when you choose **Show Test Difference**, and with **Open Lenz Diff on Test
+Value Mismatch** turned on also by itself, once per run, for its first mismatch; an external tool such a helper starts
+opens as well.
 
 **Show Test Difference** writes the expected and actual values to a private folder (removed when Lenz exits) and
 opens Lenz Diff on them, the window app from the desktop editor and the terminal app from the terminal editor.

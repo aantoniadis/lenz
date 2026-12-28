@@ -121,8 +121,7 @@ fn the_setting_opens_lenz_diff_once_for_a_runs_first_mismatch() {
     std::fs::create_dir_all(&root).unwrap();
     fake_rspec(&root);
     let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
-    assert_eq!(s.state().setting(CommandId::OpenDiffOnMismatch), Some(true), "on by default");
-    s.dispatch(Command::SetOpenDiffOnMismatch(false));
+    assert_eq!(s.state().setting(CommandId::OpenDiffOnMismatch), Some(false), "off by default");
     s.dispatch(Command::RunTests(RunScope::File));
     settle(&mut s, |s| !s.state().test_results().running());
     assert!(!s.test_difference_pending(), "off: only Show Test Difference opens it");

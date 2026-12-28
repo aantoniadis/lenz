@@ -3839,7 +3839,7 @@ impl State {
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
             CommandId::NameLetterSearch => Some(self.settings.name_letter_search),
-            CommandId::OpenDiffOnMismatch => Some(self.settings.open_diff_on_mismatch),
+            CommandId::OpenDiffOnMismatch => Some(self.settings.open_test_difference),
             CommandId::StopOnExceptions => Some(self.settings.debug_exceptions),
             CommandId::InlineValues => Some(self.settings.inline_values),
             CommandId::FocusOnBreakpoint => Some(self.settings.focus_on_breakpoint),
@@ -7557,7 +7557,7 @@ impl Session {
             Command::StepTestFailure { forward } => self.step_failure(forward),
             Command::RunChangedTests { branch } => self.run_changed_tests(branch),
             Command::SetOpenDiffOnMismatch(on) => {
-                self.state.settings.open_diff_on_mismatch = on;
+                self.state.settings.open_test_difference = on;
                 self.save_settings();
                 Effect { repaint: true, ..Effect::default() }
             }
@@ -13391,8 +13391,9 @@ struct Settings {
     name_letter_search: bool,
     /// Search Everywhere ranks files near the open and recent ones higher.
     rank_nearby_files: bool,
-    /// A test run opens Lenz Diff by itself for its first value mismatch.
-    open_diff_on_mismatch: bool,
+    /// A test run opens Lenz Diff by itself for its first value mismatch. (`open_diff_on_mismatch` was on unless turned off:
+    /// what a file says of it is no choice.)
+    open_test_difference: bool,
     /// The debugger stops on every exception raised.
     debug_exceptions: bool,
     /// While stopped, the frame's values show beside the lines that name them.
@@ -13442,7 +13443,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, tool_window_bar: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_test_difference: false, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, tool_window_bar: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 
