@@ -418,3 +418,51 @@ fn the_run_s_time_moves_only_while_it_shows() {
     sized(&mut a, 120, 40);
     assert_eq!(a.next_deadline(), None);
 }
+
+/// A frame of the terminal with 10,000 results in 200 files, all of them open, as Down goes through the list.
+/// Run with `LENZ_PERF_JSON=1 cargo test --release -p code-tui --lib test_panel_perf -- --ignored --nocapture`.
+#[test]
+#[ignore = "release-mode performance probe; LENZ_PERF_JSON=1 prints its samples"]
+fn test_panel_perf() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, root) = project(d.path(), "expected: 2", true);
+    many_results(&root);
+    a.dispatch(Command::RunTests(RunScope::Directory));
+    settle(&mut a, |a| a.session.state().test_results().last_summary().total() == 10_000);
+    show(&mut a);
+    sized(&mut a, 160, 48);
+    for file in 0..200 {
+        let name = format!("spec/part{file:03}_spec.rb");
+        let rows = a.session.state().test_rows();
+        let at = rows.iter().position(|r| r.name == name).unwrap();
+        if rows[at].open == Some(false) { a.dispatch(Command::Tests(TestCommand::Fold(at, true))) }
+    }
+    settle(&mut a, |a| a.session.state().test_rows().iter().filter(|r| r.name.starts_with("does thing")).count() == 10_000);
+    a.dispatch(Command::Tests(TestCommand::Select(0)));
+    let mut frames: Vec<f64> = (0..400).map(|_| {
+        let started = std::time::Instant::now();
+        key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+        draw_screen(&mut a, 160, 48);
+        started.elapsed().as_secs_f64() * 1000.0
+    }).collect();
+    assert_eq!(a.session.state().test_row(), Some(400));
+    frames.sort_by(f64::total_cmp);
+    if std::env::var_os("LENZ_PERF_JSON").is_some() { println!("{}", serde_json::json!({ "schema": 1, "probe": "tui_test_panel", "tests": 10_000, "down_frame_median_ms": frames[200], "down_frame_p95_ms": frames[380] })) }
+    std::fs::write(root.join("go"), "").unwrap();
+}
+
+/// Has the stand-in runner report 200 files of 50 tests, each hundredth of which fails.
+fn many_results(root: &Path) {
+    let mut report = String::new();
+    for file in 0..200 {
+        let path = root.join(format!("spec/part{file:03}_spec.rb"));
+        let tests: String = (0..50).map(|t| format!("  it 'does thing {t}' do\n  end\n")).collect();
+        std::fs::write(&path, format!("RSpec.describe 'Part {file}' do\n{tests}end\n")).unwrap();
+        for t in 0..50 {
+            let failed = (file * 50 + t) % 100 == 0;
+            let event = serde_json::json!({"event": "example", "file": path, "line": t * 2 + 2, "name": format!("Part {file} does thing {t}"), "status": if failed { "failed" } else { "passed" }, "duration": 0.002, "message": failed.then_some("expected: 2")});
+            report.push_str(&format!("{event}\n"));
+        }
+    }
+    std::fs::write(root.join("report"), report).unwrap();
+}

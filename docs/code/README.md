@@ -189,7 +189,7 @@ errored (the error colour), `○` skipped, dimmed once the file changed on disk 
 are drawn, in either split pane and beside sticky lines. Other files get no column, so their text never moves; a
 pane too narrow to keep 40 px of text drops it. A click runs that test or group (focusing its pane first), a right-click offers Run and Debug; the
 pointer shows the control's tooltip (`Run “saves” (failed)`); an open dialog takes the click instead. The **Run**
-commands (Run Test at Caret, Debug Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show Test Difference, Show Test Results,
+commands (Run Test at Caret, Debug Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show Test Difference, Show Test Results and those of its selected test,
 Next/Previous Test Failure) are in the command menu and Find Action, with Ctrl+Shift+F10, Ctrl+Shift+F9, Shift+F10 and Ctrl+F2 in
 the IntelliJ preset. Runners, results and limits are described in [Running tests](testing.md).
 

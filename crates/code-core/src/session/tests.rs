@@ -4,6 +4,7 @@ mod test_items;
 #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 mod test_runs;
 mod test_view;
+mod test_view_perf;
 #[cfg(unix)]
 mod go_tests;
 #[cfg(unix)]

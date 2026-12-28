@@ -859,6 +859,9 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   edge, clicked as in the window (or Ctrl+Shift+F2 on the highlighted row). The Debug window's program picker is the first
   cell of its heading, cut with `…` in a narrow terminal; **Choose Debugged Program…** in the menu opens the same list.
   A Compound's configurations are ticked as `[x]`, without their frameworks' icons.
+- Lenz Code's [test results](code/testing.md#test-results) show the details beside the list from 64 columns on, and as the tab
+  **Details** below that. A narrow heading leaves out the tabs' Alt+1 hints first, then Failed only, then Rerun Failed; both
+  are in the Run menu. Lenz Diff's terminal app covers the editor while Show Difference is open.
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.

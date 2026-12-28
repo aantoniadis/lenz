@@ -33,7 +33,7 @@ The top bar holds a **run widget**, as RubyMine's: the chosen configuration's na
 configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run** and
 **Debug**. While the chosen one's own program runs, a mark before the name says so, and the buttons are **Rerun**,
 **Debug** and **■ Stop**. The first configuration is chosen when a project opens, and whatever is started from anywhere
-becomes the choice; **Choose Run Configuration…**, **Run Selected Configuration** and **Debug Selected Configuration**
+becomes the choice; the last run of tests is in the list too, marked `last test run`; **Choose Run Configuration…**, **Run Selected Configuration** and **Debug Selected Configuration**
 are the same in the Run menu. It gives way first in a narrow window or terminal.
 
 **Run → Edit Run Configurations…** opens the Run/Debug Configurations dialog, laid out as RubyMine's: the project's
@@ -222,7 +222,7 @@ its project. When none are, it runs with the environment its language server's s
 TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; C's and C++'s: `providers.cpp`; Blood's: `providers.blood`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
-show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
+show [in that tab](testing.md#test-results) and beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
 beside programs.
 
 ### Several programs at once

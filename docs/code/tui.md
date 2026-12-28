@@ -402,7 +402,8 @@ the draft has unsaved edits the run is refused with the reason, and a click unde
 caret on a test's line and nothing more specific to report, the status bar says what its control runs and its last
 result (the desktop shows the same text as a pointer tooltip). The **Run** menu in F10 holds Run Test at Caret, Debug
 Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show Difference, Test Results, Next / Previous Failure and Open Lenz Diff on
-Test Value Mismatch; there is no separate gutter key. Show Difference runs Lenz Diff's terminal app in this terminal
+Test Value Mismatch; there is no separate gutter key. The Run window lists the [results](testing.md#test-results), as in the window: Tests and
+Output are tabs in its second row, with the details beside the list from 64 columns on and as a tab of their own below that. Show Difference runs Lenz Diff's terminal app in this terminal
 until it quits. See [Running tests](testing.md) for runners, results and limits.
 
 ## Breakpoints and debugging

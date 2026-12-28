@@ -340,3 +340,52 @@ fn gui_the_debug_window_has_the_tests_of_a_debugged_run(cx: &mut TestAppContext)
     let l = drawn(&mut v, &f).unwrap();
     assert!(l.rows.is_empty() && !l.details.is_empty());
 }
+
+/// A frame of the window with 10,000 results in 200 files, all of them open, as Down goes through the list.
+/// Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support --lib test_panel_perf -- --ignored --nocapture`.
+#[gpui::test]
+#[ignore = "release-mode performance probe; LENZ_PERF_JSON=1 prints its samples"]
+fn test_panel_perf(cx: &mut TestAppContext) {
+    let (f, root) = project(cx, "expected: 2", true);
+    many_results(&root);
+    run(cx, &f, Command::RunTests(RunScope::Directory));
+    settle(cx, &f, |r| r.session().state().test_results().last_summary().total() == 10_000);
+    let mut v = visual(cx, &f);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Terminal(Terminal::Show(Panel::Run)), cx));
+    sized(&mut v, &f, 1440.0, 900.0);
+    f.view.update(&mut v, |r, cx| for file in 0..200 {
+        let name = format!("spec/part{file:03}_spec.rb");
+        let s = r.session().state();
+        let at = s.test_rows().iter().position(|r| r.name == name).unwrap();
+        if s.test_rows()[at].open == Some(false) { r.dispatch(Command::Tests(TestCommand::Fold(at, true)), cx) }
+    });
+    settle(&mut v, &f, |r| r.session().state().test_rows().iter().filter(|r| r.name.starts_with("does thing")).count() == 10_000);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Tests(TestCommand::Select(0)), cx));
+    draw(&mut v);
+    let mut frames: Vec<f64> = (0..400).map(|_| {
+        let started = std::time::Instant::now();
+        v.simulate_keystrokes("down");
+        draw(&mut v);
+        started.elapsed().as_secs_f64() * 1000.0
+    }).collect();
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().test_row()), Some(400));
+    frames.sort_by(f64::total_cmp);
+    if std::env::var_os("LENZ_PERF_JSON").is_some() { println!("{}", serde_json::json!({ "schema": 1, "probe": "gui_test_panel", "tests": 10_000, "down_frame_median_ms": frames[200], "down_frame_p95_ms": frames[380] })) }
+    std::fs::write(root.join("go"), "").unwrap();
+}
+
+/// Has the stand-in runner report 200 files of 50 tests, each hundredth of which fails.
+fn many_results(root: &Path) {
+    let mut report = String::new();
+    for file in 0..200 {
+        let path = root.join(format!("spec/part{file:03}_spec.rb"));
+        let tests: String = (0..50).map(|t| format!("  it 'does thing {t}' do\n  end\n")).collect();
+        std::fs::write(&path, format!("RSpec.describe 'Part {file}' do\n{tests}end\n")).unwrap();
+        for t in 0..50 {
+            let failed = (file * 50 + t) % 100 == 0;
+            let event = serde_json::json!({"event": "example", "file": path, "line": t * 2 + 2, "name": format!("Part {file} does thing {t}"), "status": if failed { "failed" } else { "passed" }, "duration": 0.002, "message": failed.then_some("expected: 2")});
+            report.push_str(&format!("{event}\n"));
+        }
+    }
+    std::fs::write(root.join("report"), report).unwrap();
+}
