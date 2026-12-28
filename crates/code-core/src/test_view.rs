@@ -262,6 +262,13 @@ impl<'t> Placed<'t> {
     }
 }
 
+/// The one of `tests`, which `file` had, that `entry` is a result of: itself, else the one that it is a case of.
+pub(crate) fn test_of(file: &Path, tests: &TabTests, entry: &Entry) -> Option<usize> {
+    let placed = Placed::new(file, Some(tests), &[Leaf::ended(entry)]);
+    let holds = |below: &Vec<Below>| below.iter().any(|b| matches!(b, Below::Leaf(_)));
+    placed.own.iter().position(|own| !own.is_empty()).or_else(|| placed.below.iter().position(holds))
+}
+
 /// One open file while its rows are made.
 struct File<'a> {
     file: &'a Path,

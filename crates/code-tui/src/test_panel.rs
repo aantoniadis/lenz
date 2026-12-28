@@ -261,7 +261,7 @@ impl App {
         self.take_test_keys();
         if let Some((r, i)) = row {
             self.test_panel.in_details = false;
-            let fold = self.session.state().test_rows().get(i).and_then(|row| Some((row.open?, r.x + 1 + 2 * row.depth as u16)));
+            let fold = self.session.state().test_rows().get(i).and_then(|row| Some((row.open?, r.x + 1 + 2 * row.depth)));
             if right {
                 self.tests(TestCommand::Select(i));
                 let entries = self.session.state().test_row_menu();
@@ -386,8 +386,8 @@ fn draw_row(buf: &mut Buffer, r: Rect, row: &Row, selected: Option<bool>, p: &Pa
     x += 2;
     let end = row.time.map(shown_time).unwrap_or_else(|| if row.mark.is_none() { row.note.to_owned() } else { String::new() });
     // The last cell is the scrollbar's.
-    let (mut right, name) = (r.right().saturating_sub(2), row.name.width() as u16);
-    if !end.is_empty() && x + name + 2 + end.width() as u16 <= right {
+    let mut right = r.right().saturating_sub(2);
+    if !end.is_empty() && usize::from(x) + row.name.width() + 2 + end.width() <= usize::from(right) {
         right -= end.width() as u16;
         text(buf, right, r.y, r.right(), &end, style(p.dim, bg));
     }

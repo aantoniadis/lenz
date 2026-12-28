@@ -256,6 +256,20 @@ fn changing_the_test_tab_keeps_the_program_s_size() {
     ended(&mut a);
 }
 
+/// A width is counted in more than a screen has.
+#[test]
+fn a_name_as_long_as_can_be_is_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = project(dir.path(), "no", false);
+    let report = std::fs::read_to_string(root.join("report")).unwrap();
+    std::fs::write(root.join("report"), report.replace("Api passes", &format!("Api {}", "x".repeat(usize::from(u16::MAX) - 5)))).unwrap();
+    a.dispatch(Command::RunTests(RunScope::File));
+    ended(&mut a);
+    show(&mut a);
+    let (_, screen) = sized(&mut a, 120, 40);
+    assert!(screen.contains("xxx…"), "{screen}");
+}
+
 #[test]
 fn the_test_view_in_tiny_terminals() {
     let dir = tempfile::tempdir().unwrap();

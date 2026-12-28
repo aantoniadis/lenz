@@ -435,6 +435,128 @@ fn go_to_failure_follows_an_edit_above_the_test() {
     assert_eq!(args(&root).last().unwrap(), "spec/cart_spec.rb:4");
 }
 
+/// Shows the list of a run that is over, and selects the row of the test `name`.
+fn listed(s: &mut Session, name: &str) {
+    s.dispatch(Command::Terminal(T::Show(Panel::Run)));
+    let at = |s: &Session| s.state().test_rows().iter().position(|r| r.key.name.as_deref() == Some(name));
+    settle(s, |s| at(s).is_some());
+    let at = at(s).unwrap();
+    tests(s, TestCommand::Select(at));
+}
+
+/// Writes `lines` above all else in the open file, where `test` (0-based) then starts one.
+fn write_above(s: &mut Session, lines: &str, test: usize) {
+    s.enable_text_input_for_test();
+    caret_to(s, 0);
+    s.dispatch(Command::InsertText { text: lines.into(), kind: crate::text::EditKind::Paste });
+    settle(s, |s| s.state().active().unwrap().tests.as_ref().is_some_and(|t| t.starting(test).is_some()));
+}
+
+/// The line that each of the selected row's ways into its file leads to: Go to Test, Go to Failure and the failure's frame.
+fn ways(s: &mut Session) -> [usize; 3] {
+    let frame = s.state().test_details().iter().position(|d| matches!(d, Detail::Frame { .. })).unwrap();
+    [TestCommand::GoToTest, TestCommand::GoToFailure, TestCommand::OpenDetail(frame)].map(|c| { tests(s, c); place(s).1 })
+}
+
+/// pytest says of a decorated test the line of its first decorator, and a case has no test of its name in the file.
+#[test]
+fn rows_of_pytest_lead_to_their_lines_before_and_after_an_edit() {
+    let failed = |name: &str| format!("{{\"event\":\"example\",\"file\":\"tests/shop/test_cart.py\",\"line\":3,\"name\":\"{name}\",\"status\":\"failed\",\"message\":\"no\",\"backtrace\":[{{\"file\":\"tests/shop/test_cart.py\",\"line\":5,\"label\":\"test_prices\"}}]}}\n");
+    for (name, before, after) in [("test_prices", [4, 5, 5], [6, 7, 7]), ("test_prices[2]", [3, 5, 5], [5, 7, 7])] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let mut s = super::python_tests::python_project(&root, &[]);
+        std::fs::write(root.join("out"), failed(name)).unwrap();
+        super::python_tests::ran(&mut s, &root, Command::RunTests(RunScope::File));
+        listed(&mut s, name);
+        assert_eq!(ways(&mut s), before, "{name}");
+        write_above(&mut s, "#\n#\n", 5);
+        assert_eq!(ways(&mut s), after, "{name}");
+    }
+}
+
+#[test]
+fn a_row_of_a_go_subtest_follows_an_edit_above_its_test() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = super::go_tests::go_project(&root, &[]);
+    super::go_tests::go_says(&root, ">=== RUN   TestTax\n>=== RUN   TestTax/one\n    cart_test.go:10: no\n>--- FAIL: TestTax/one (0.00s)\n>--- FAIL: TestTax (0.00s)\n>=== NAME  \n");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    listed(&mut s, "TestTax/one");
+    tests(&mut s, TestCommand::GoToFailure);
+    assert_eq!(place(&s), ("cart_test.go".into(), 10));
+    write_above(&mut s, "//\n//\n", 11);
+    for way in [TestCommand::GoToFailure, TestCommand::GoToTest] {
+        tests(&mut s, way);
+        assert_eq!(place(&s), ("cart_test.go".into(), 12));
+    }
+}
+
+/// An example that a loop writes has no name in the file, and two examples may have one: a row runs and shows its own.
+#[test]
+fn a_moved_example_runs_from_its_row_where_it_is_now() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = cart(&root);
+    let spec = "RSpec.describe 'Api' do\n  [1, 2].each do |n|\n    it \"adds #{n}\" do\n    end\n  end\n  it 'works' do\n  end\n  it 'works' do\n  end\nend\n";
+    std::fs::write(root.join("spec/tax_spec.rb"), spec).unwrap();
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("spec/tax_spec.rb".into()), top: None }));
+    for (name, line) in [("Api adds 1", 3), ("Api works", 8)] {
+        begins(&mut s, Command::RunTests(RunScope::Explorer));
+        says(&root, 1, &[example(&root, "spec/tax_spec.rb", line, name, "failed", FAILED)]);
+        ends(&mut s, &root);
+        listed(&mut s, name);
+        settle(&mut s, |s| s.state.tests_view.tests.values().any(|t| t.starting(2).is_some()));
+        std::fs::write(root.join("spec/tax_spec.rb"), format!("#\n#\n#\n{spec}")).unwrap();
+        s.tests_changed(&[root.join("spec/tax_spec.rb")].into(), false);
+        tests(&mut s, TestCommand::FailedOnly(false));
+        settle(&mut s, |s| s.state.tests_view.tests.values().any(|t| t.starting(3).is_some()));
+        listed(&mut s, name);
+        begins(&mut s, Command::Tests(TestCommand::Run { debug: false }));
+        ends(&mut s, &root);
+        assert_eq!(args(&root).last().unwrap(), &format!("spec/tax_spec.rb:{}", line + 3), "{name}");
+        std::fs::write(root.join("spec/tax_spec.rb"), spec).unwrap();
+    }
+}
+
+/// Of two failures with one name the selected one's values are compared.
+#[test]
+fn show_difference_takes_its_row_of_two_with_one_name() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = cart(&root);
+    std::fs::write(root.join("spec/cart_spec.rb"), CART.replace("adds both prices", "starts empty")).unwrap();
+    begins(&mut s, Command::RunTests(RunScope::File));
+    let values = |a: &str| format!(",\"kind\":\"text\",\"expected\":\"30\",\"actual\":\"{a}\"");
+    says(&root, 1, &[example(&root, "spec/cart_spec.rb", 2, "Cart starts empty", "failed", &values("1")), example(&root, "spec/cart_spec.rb", 4, "Cart starts empty", "failed", &values("2"))]);
+    ends(&mut s, &root);
+    let at = |s: &Session| s.state().test_rows().iter().position(|r| r.key.line == 4);
+    settle(&mut s, |s| at(s).is_some());
+    let at = at(&s).unwrap();
+    tests(&mut s, TestCommand::Select(at));
+    let difference = s.state().test_details().iter().position(|d| *d == Detail::Difference).unwrap();
+    tests(&mut s, TestCommand::OpenDetail(difference));
+    let bin = d.path().join("lenz");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("lenz-diff-tui"), b"").unwrap();
+    let launch = s.take_test_difference(&bin.join("lenz-code"), true).unwrap().unwrap();
+    let actual = launch.args.iter().find(|a| a.ends_with("actual.txt")).unwrap();
+    assert_eq!(std::fs::read_to_string(actual).unwrap(), "2\n");
+}
+
+/// The rows may be fewer when a click on one arrives.
+#[test]
+fn opening_a_row_that_is_gone_opens_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = cart(&root);
+    with_failure(&root, &mut s);
+    let before = place(&s);
+    tests(&mut s, TestCommand::Open(99));
+    assert_eq!((place(&s), s.test_view_has_keys()), (before, true));
+}
+
 #[test]
 fn tests_read_for_an_older_run_are_dropped() {
     let d = tempfile::tempdir().unwrap();

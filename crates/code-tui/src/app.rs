@@ -1811,8 +1811,7 @@ impl App {
                         self.dispatch(Command::TrustFocus(code_core::session::FocusMove::Reset));
                     }
                     self.edit_prompt(&text, false);
-                } else if self.tests_have_keys() {
-                } else if self.debug_evaluate_edit(lenz_content::field_edit::Command::Insert(text.clone())) {
+                } else if self.tests_have_keys() || self.debug_evaluate_edit(lenz_content::field_edit::Command::Insert(text.clone())) {
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
                 } else if self.session.state().active().and_then(|tab| self.session.state().csv(tab.id())).is_some() {

@@ -29,8 +29,8 @@ pub(super) struct TestRuns {
     /// The last tests that ran without a configuration: an entry of the run lists, as IntelliJ's temporary configuration.
     pub(super) listed: Option<Listed>,
     dir: Option<PrivateDir>,
-    /// Lenz Diff opens for this failure (file, name) when the adapter next asks.
-    pub(super) difference: Option<(PathBuf, String)>,
+    /// Lenz Diff opens for this failure (file, name, line) when the adapter next asks.
+    pub(super) difference: Option<(PathBuf, String, u32)>,
     /// The failure Next / Previous Failure last showed (an index into the last run's failures).
     failure: Option<usize>,
     /// The Run Tests for Changes request whose files are awaited.
@@ -916,7 +916,7 @@ impl Session {
             if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
             if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_test_difference {
                 run.auto_opened = true;
-                self.test_runs.difference = Some((file.clone(), entry.name.clone()));
+                self.test_runs.difference = Some((file.clone(), entry.name.clone(), entry.line));
             }
         }
         self.state.test_results.record(file, entry);
@@ -1026,8 +1026,8 @@ impl Session {
 
     /// The Lenz Diff a run asked to open by itself (Open Lenz Diff on Test Value Mismatch), once.
     pub fn take_test_difference(&mut self, exe: &Path, terminal: bool) -> Option<Result<lenz_content::open::Launch, String>> {
-        let (file, name) = self.test_runs.difference.take()?;
-        let entry = self.state.test_results.entries(&file).iter().find(|e| e.name == name && e.difference.is_some())?.clone();
+        let (file, name, line) = self.test_runs.difference.take()?;
+        let entry = self.state.test_results.entries(&file).iter().find(|e| e.name == name && e.line == line && e.difference.is_some())?.clone();
         Some(self.difference_launch_for(&entry, exe, terminal))
     }
 

@@ -96,7 +96,7 @@ pub fn detail_lines(details: &[Detail], columns: usize) -> Vec<DetailLine> {
             let (starts, indent) = (lenz_content::wrap::wrap_starts(&line, columns), lenz_content::wrap::continuation_indent(&line, columns));
             let mut from = 0;
             for to in starts.into_iter().chain([line.len()]) {
-                let part = line[from..to].trim_end();
+                let part = line.get(from..to).unwrap_or_default().trim_end();
                 lines.push(DetailLine { detail: Some(i), text: if from == 0 { part.to_owned() } else { " ".repeat(indent) + part } });
                 from = to;
             }
@@ -129,6 +129,8 @@ pub(super) struct TestView {
     detail: Option<usize>,
     /// The tests of the files that are open in the list, and those files that were read for them.
     pub(super) tests: HashMap<PathBuf, TabTests>,
+    /// Those as they were when they ran: the lines that the results tell are of these.
+    ran_tests: HashMap<PathBuf, TabTests>,
     asked: HashSet<PathBuf>,
     started: Instant,
     took: Option<Duration>,
@@ -138,7 +140,7 @@ impl Default for TestView {
     fn default() -> Self {
         TestView {
             run: Arc::default(), tabs: Vec::new(), tab: TestTab::Tests, chosen: false, rows: Vec::new(), counts: Summary::default(), counted: None, built: None, folds: Folds::default(), opened: HashSet::new(),
-            selected: None, at: None, by_user: false, detail: None, tests: HashMap::new(), asked: HashSet::new(), started: Instant::now(), took: None,
+            selected: None, at: None, by_user: false, detail: None, tests: HashMap::new(), ran_tests: HashMap::new(), asked: HashSet::new(), started: Instant::now(), took: None,
         }
     }
 }
@@ -146,6 +148,12 @@ impl Default for TestView {
 impl TestView {
     fn ran(&self) -> bool {
         self.run.load(Ordering::Relaxed) != 0
+    }
+
+    /// `tests` are those of `file` now; `ran`: it has not changed since it ran.
+    fn found(&mut self, file: PathBuf, tests: TabTests, ran: bool) {
+        if ran { self.ran_tests.entry(file.clone()).or_insert_with(|| tests.clone()); }
+        self.tests.insert(file, tests);
     }
 
     fn select(&mut self, key: RowKey) {
@@ -275,18 +283,34 @@ impl State {
         self.test_entry(&row.key).filter(|e| e.outcome.failed()).map(|e| (row.key.file.as_path(), e))
     }
 
-    /// The test called `name` as `file` has it now, with all of the file's: the one on 1-based `line`, else the first.
-    fn test_now(&self, file: &Path, name: &str, line: u32) -> Option<(&TabTests, Test<'_>)> {
-        let open = self.tabs.iter().find(|t| t.source == file).and_then(Tab::runnable_tests);
-        let tests = open.or_else(|| self.tests_view.tests.get(file))?;
-        let named = || tests.iter().filter(|t| t.item.name == name);
-        named().find(|t| t.first_line as u32 + 1 == line).or_else(|| named().next()).map(|t| (tests, t))
+    /// The test of `key`'s row, or the one that it is a case of, as its file has it now: with all of the file's, and the lines
+    /// that it has moved by.
+    fn test_now(&self, key: &RowKey) -> Option<(&TabTests, Test<'_>, i64)> {
+        let (v, file, entry) = (&self.tests_view, &key.file, self.test_entry(key));
+        let open = self.tabs.iter().find(|t| t.source == *file).and_then(Tab::runnable_tests);
+        let now = open.or_else(|| v.tests.get(file))?;
+        // A row without a result has its line from the tests that were read last.
+        let Some(before) = (if entry.is_some() { &v.ran_tests } else { &v.tests }).get(file) else {
+            // It changed before it was read: the reported line is all that is known.
+            let name = entry.and_then(|e| e.of.as_ref()).or(key.name.as_ref())?;
+            let named = || now.iter().filter(|t| t.item.name == *name);
+            let test = named().find(|t| t.first_line as u32 + 1 == key.line).or_else(|| named().next())?;
+            return Some((now, test, test.first_line as i64 + 1 - i64::from(key.line)));
+        };
+        let test = match entry {
+            Some(e) => before.get(crate::test_view::test_of(file, before, e)?)?,
+            None => before.iter().find(|t| Some(&t.item.name) == key.name.as_ref() && t.first_line as u32 + 1 == key.line)?,
+        };
+        // Of several with one name, the one in the same place among them.
+        let nth = before.iter().take(test.index).filter(|t| t.item.name == test.item.name).count();
+        let named = || now.iter().filter(|t| t.item.name == test.item.name);
+        let found = named().nth(nth).or_else(|| named().last())?;
+        Some((now, found, found.first_line as i64 - test.first_line as i64))
     }
 
-    /// Where 1-based `line` of `file` is now, by how far the test of `entry` moved.
-    fn moved(&self, file: &Path, entry: &Entry, line: u32) -> u32 {
-        let now = self.test_now(file, entry.of.as_deref().unwrap_or(&entry.name), entry.line);
-        now.map_or(line, |(_, t)| (t.first_line as u32 + 1 + line).saturating_sub(entry.line).max(1))
+    /// Where 1-based `line` of the file of `key`'s row is now, by how far the row's test moved.
+    fn moved(&self, key: &RowKey, line: u32) -> u32 {
+        self.test_now(key).map_or(line, |(.., by)| (i64::from(line) + by).clamp(1, u32::MAX.into()) as u32)
     }
 
     /// A place in the project's files, as the details show it: `spec/cart_spec.rb:12`.
@@ -415,7 +439,7 @@ impl Session {
         let open = self.state.tabs.iter().find(|t| t.source == file && !self.state.view(t.id).is_none_or(|v| v.dirty())).and_then(Tab::runnable_tests).cloned();
         let v = &mut self.state.tests_view;
         v.asked.insert(file.clone());
-        if let Some(tests) = open { v.tests.insert(file, tests); return }
+        if let Some(tests) = open { let ran = !self.state.test_results.stale(&file); v.found(file, tests, ran); return }
         let (tx, live) = (self.tx.clone(), v.run.clone());
         let run = live.load(Ordering::Relaxed);
         self.jobs.submit(Priority::Visible, move || {
@@ -428,7 +452,7 @@ impl Session {
     pub(super) fn tests_read(&mut self, run: u64, file: PathBuf, tests: Option<TabTests>) -> Effect {
         let v = &mut self.state.tests_view;
         if v.run.load(Ordering::Relaxed) == run {
-            match tests { Some(tests) => { v.tests.insert(file, tests); } None => { v.tests.remove(&file); } }
+            match tests { Some(tests) => { let ran = !self.state.test_results.stale(&file); v.found(file, tests, ran) } None => { v.tests.remove(&file); } }
             v.built = None;
         }
         Effect::default()
@@ -503,6 +527,7 @@ impl Session {
                 repaint
             }
             TestCommand::Open(at) => {
+                if v.rows.get(at).is_none() { return Effect::default() }
                 self.test_view_command(TestCommand::Select(at));
                 self.go_to_selected_test(true)
             }
@@ -542,26 +567,26 @@ impl Session {
             let effect = self.command(Command::Open(file));
             return self.with_keys_in_editor(effect);
         };
-        let line = match self.state.test_entry(key) {
-            Some(e) if failure && e.outcome.failed() => self.state.moved(&file, e, e.failure_line(&file)),
-            Some(e) => self.state.moved(&file, e, e.line),
-            None => self.state.test_now(&file, name, key.line).map_or(key.line, |(_, t)| t.first_line as u32 + 1),
+        let line = match (self.state.test_entry(key), self.state.test_now(key)) {
+            (Some(e), _) if failure && e.outcome.failed() => self.state.moved(key, e.failure_line(&file)),
+            (_, Some((_, test, _))) if test.item.name == *name => test.first_line as u32 + 1,
+            (e, _) => self.state.moved(key, e.map_or(key.line, |e| e.line)),
         };
         self.go_to_line_of(file, line)
     }
 
     fn open_detail(&mut self, at: usize) -> Effect {
         let Some(row) = self.state.selected_test() else { return Effect::default() };
-        let entry = self.state.test_entry(&row.key);
+        let (key, entry) = (&row.key, self.state.test_entry(&row.key));
         let (file, line) = match self.state.test_details().into_iter().nth(at) {
             Some(Detail::Place { .. }) => return self.go_to_selected_test(false),
             Some(Detail::Frame { file, line, .. }) => {
-                let line = entry.filter(|_| file == row.key.file).map_or(line, |e| self.state.moved(&file, e, line));
+                let line = if file == key.file { self.state.moved(key, line) } else { line };
                 (file, line)
             }
             Some(Detail::Difference) => {
                 // The editor asks for it, as for one that opens by itself.
-                self.test_runs.difference = entry.map(|e| (row.key.file.clone(), e.name.clone()));
+                self.test_runs.difference = entry.map(|e| (key.file.clone(), e.name.clone(), e.line));
                 return Effect { repaint: true, ..Effect::default() };
             }
             _ => return Effect::default(),
@@ -589,12 +614,12 @@ impl Session {
                 None => return self.run_refused(test_runs::NO_RUNNER),
             },
             (Some(_), Some(e)) if e.extent == Extent::Package => self.groups_for(vec![(key.file, e)]),
-            (Some(name), entry) => match (self.state.test_now(&key.file, name, key.line), entry) {
-                (Some((tests, test)), _) => match self.target_at(&key.file, tests, &test) {
+            (Some(name), entry) => match (self.state.test_now(&key).filter(|(_, test, _)| test.item.name == *name), entry) {
+                (Some((tests, test, _)), _) => match self.target_at(&key.file, tests, &test) {
                     Ok(target) => { let name = target.line.map(|_| name.clone()); vec![test_runs::TestGroup::of(target, Some(name))] }
                     Err(why) => return self.run_refused(why),
                 },
-                (None, Some(e)) => self.groups_for(vec![(key.file, e)]),
+                (None, Some(e)) => { let line = self.state.moved(&key, e.line); self.groups_for(vec![(key.file, Entry { line, ..e })]) }
                 (None, None) => return self.run_refused(UNSELECTED),
             },
         };

@@ -478,6 +478,7 @@ pub(super) struct TestPaint {
 }
 
 impl TestPaint {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics, p: &lenz_content::theme::Palette, x0: f32, y0: f32, bars: &frame::Bars) {
         let at = |b: Bounds<Pixels>| Bounds { origin: b.origin + gpui::point(px(x0), px(y0)), size: b.size };
         let (l, k, ui) = (&self.layout, ui_scale(1.0), &bars.ui);
