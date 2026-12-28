@@ -4,6 +4,29 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Lenz SQL: charts that group rows — 2026-12-28
+
+Computing a chart's points, before and after rows are grouped, in release builds of `sql-core`'s ignored `plot_bench`: three
+runs of each build in alternation, 15 plots a case, the median of the three medians. One Linux container (Xeon with AVX-512,
+4 cores). Both builds draw the same points, checked by a digest of all 15 cases. Raw output in the ignored `perf-results/`.
+
+| Rows that share no place | 1,000 rows | 50,000 rows | 200,000 rows |
+| --- | ---: | ---: | ---: |
+| Line over dates | 0.33 → 0.12 ms | 12.0 → 7.0 ms | 48.9 → 36.9 ms |
+| Line over numbers | 0.13 → 0.01 ms | 5.9 → 1.6 ms | 24.3 → 12.6 ms |
+| Scatter | 0.13 → 0.01 ms | 5.9 → 1.5 ms | 24.0 → 6.2 ms |
+| Bars over distinct labels | 0.37 → 0.12 ms | 15.7 → 5.3 ms | 90.2 → 50.6 ms |
+| Histogram | 0.23 → 0.07 ms | 9.0 → 4.0 ms | 37.0 → 20.8 ms |
+
+- **Much of the gain belongs to this processor.** The old loop compared each row's series name with the known ones, two empty
+  strings without a series column. Comparing two `String`s that never allocated takes 94 ns here, against 2 ns for
+  allocated or longer ones. Series are now numbered, so no names are compared. Another processor may gain little.
+- **Grouping 200,000 rows** (`group_bench`, one run of 9, medians): by day 68 ms, 12 categories 52 ms, 50,000 categories
+  19 ms, their greatest ten 72 ms, 12 categories by 50,000 series 103 ms. It happens once for each change of the chart, on the UI
+  thread as before, where bars over distinct labels took 90 ms. Kept there: a worker would need its own copy of the rows or a lock
+  on them.
+- **Not measured:** painting, the whole window's start and memory, a GPU, native macOS.
+
 ## Running and debugging in eleven languages — 2026-12-27
 
 Ruby's part was measured against 0.0.36 ([report](research/ruby-debugger-performance.md)). Each step after it was measured
