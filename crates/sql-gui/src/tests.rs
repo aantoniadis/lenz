@@ -8,6 +8,7 @@ use sql_core::{Area, Command, Config, Dialog, MENU, Results, State};
 
 use crate::{SqlWindow, open_window};
 
+mod chart_bench;
 mod extras;
 mod fields;
 mod resize;
@@ -892,7 +893,7 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     draw(&mut f.v);
     let hovered = read(&mut f, |w, _| w.chart_hover).expect("a hovered day");
     let p = plot(&mut f).unwrap();
-    assert!(p.series[0].points.iter().any(|q| q.0 == hovered), "snapped to a point");
+    assert!(p.series[0].points.iter().any(|q| sql_core::chart::Spot::X(q.0) == hovered), "snapped to a point");
     let away = f.v.debug_bounds("view-table").unwrap().center();
     f.v.simulate_mouse_move(away, None, Modifiers::none());
     draw(&mut f.v);
@@ -901,6 +902,10 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     f.v.simulate_keystrokes("enter");
     assert_eq!(dialog(&mut f), Some(Dialog::Chart { selected: 0 }));
     f.v.simulate_keystrokes("right");
+    assert_eq!(plot(&mut f).unwrap().kind, sql_core::chart::Kind::Area);
+    // Enter on the kind lists them all, and comes back.
+    f.v.simulate_keystrokes("enter s c a t enter");
+    assert_eq!(dialog(&mut f), Some(Dialog::Chart { selected: 0 }));
     assert_eq!(plot(&mut f).unwrap().kind, sql_core::chart::Kind::Scatter);
     f.v.simulate_keystrokes("escape");
     assert_eq!(dialog(&mut f), None);
@@ -938,6 +943,72 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     let written = std::fs::read_to_string(dir.join("console-1.txt")).unwrap();
     assert!(written.starts_with("day\ttotal\tcity\n2026-01-01\t0.0\tOslo\n"), "{written}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select day, total, city from d;", "the keys typed in the dialog reached no file");
+}
+
+/// Every kind from its icon in the side bar, drawn wide and narrow; what each draws is under the pointer, and a chart
+/// read down scrolls by the wheel and the keys.
+#[gpui::test]
+fn every_kind_of_chart_draws_and_is_pointed_at(cx: &mut TestAppContext) {
+    use sql_core::chart::{Kind, Spot};
+    let mut f = fixture(cx, Some(SALES));
+    console(&mut f, "select total, city, cast(total as integer) % 7 as step, day from d;", 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    f.v.simulate_resize(size(px(1000.0), px(1100.0)));
+    click(&mut f, "view-chart");
+    draw(&mut f.v);
+    let plot = |f: &mut Fixture| read(f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).and_then(|s| s.plot.clone())).unwrap();
+    let run = |f: &mut Fixture, command: Command| { f.window.update(&mut f.v, |w, window, cx| w.command(command, window, cx)).unwrap(); draw(&mut f.v); };
+    for command in [Command::ChartX(1), Command::ChartSeries(Some(2))] { run(&mut f, command); }
+    let ys = read(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).and_then(|s| s.chart.clone())).unwrap().ys;
+    for y in [0, 2].into_iter().filter(|y| !ys.contains(y)) { run(&mut f, Command::ChartY(y)); }
+    for kind in Kind::ALL {
+        f.v.simulate_resize(size(px(1000.0), px(1100.0)));
+        draw(&mut f.v);
+        click(&mut f, &format!("chart-kind-{}", kind.label().to_lowercase().replace(' ', "-")));
+        // A kind of one Y column keeps the first.
+        draw(&mut f.v);
+        let p = plot(&mut f);
+        assert_eq!((p.kind, p.problem), (kind, None));
+        for (w, h) in [(1000.0, 1100.0), (420.0, 700.0), (300.0, 260.0)] {
+            f.v.simulate_resize(size(px(w), px(h)));
+            draw(&mut f.v);
+            let Some(canvas) = f.v.debug_bounds("chart") else { continue };
+            let mut seen = Vec::new();
+            for n in 1..20 {
+                let at = canvas.origin + gpui::point(canvas.size.width * (n % 7) as f32 / 7.0, canvas.size.height * n as f32 / 20.0);
+                f.v.simulate_mouse_move(at, None, Modifiers::none());
+                draw(&mut f.v);
+                seen.extend(read(&mut f, |w, _| w.chart_hover));
+            }
+            if w > 900.0 {
+                let right = match kind {
+                    Kind::Number => seen.is_empty(),
+                    Kind::Pie | Kind::Donut => seen.iter().any(|s| matches!(s, Spot::Slice(_))),
+                    Kind::Heatmap => seen.iter().any(|s| matches!(s, Spot::Cell(..))),
+                    _ => seen.iter().any(|s| matches!(s, Spot::X(_))),
+                };
+                assert!(right, "{kind:?}: {seen:?}");
+            }
+        }
+    }
+    // A category for each day, more than there is room for.
+    f.v.simulate_resize(size(px(1000.0), px(700.0)));
+    for command in [Command::ChartKind(Kind::HorizontalBar), Command::ChartSeries(None), Command::ChartX(3)] { run(&mut f, command); }
+    let first = |f: &mut Fixture| read(f, |w, _| w.chart_frame.first.get());
+    let canvas = f.v.debug_bounds("chart").unwrap();
+    f.v.simulate_event(gpui::ScrollEvent { position: canvas.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -4.0)), ..Default::default() });
+    draw(&mut f.v);
+    assert_eq!(first(&mut f), 4.0);
+    f.v.simulate_keystrokes("f6 end");
+    draw(&mut f.v);
+    let last = first(&mut f);
+    assert!(last > 4.0 && last < 60.0, "kept where lines are left: {last}");
+    f.v.simulate_keystrokes("up");
+    draw(&mut f.v);
+    assert_eq!(first(&mut f), last - 1.0);
+    f.v.simulate_keystrokes("home");
+    assert_eq!(first(&mut f), 0.0);
 }
 
 /// A result of text alone: the Chart segment is drawn disabled and a click says why; the Export button still works.

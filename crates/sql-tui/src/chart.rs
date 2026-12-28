@@ -258,7 +258,7 @@ pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option
 /// The Y title over round Y ticks with faint rules, the series (braille lines and points, half-block bars and areas, in
 /// the theme's series colours), the X labels (every category when they fit) and the X title.
 fn draw_axes(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, p: &Palette) -> PlotAt {
-    let (y_title, x_title) = &plot.titles;
+    let y_title = &plot.titles.0;
     let dim = style(p.dim, p.bg);
     let body_h = area.height - 2;
     let ys = ticks_in(plot.y, body_h);
@@ -350,7 +350,7 @@ fn draw_axes(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, p: 
         let x = (col_of(x).floor() as u16).clamp(plot_at.x, plot_at.right() - 1);
         for y in plot_at.y..plot_at.bottom() { behind(buf, x, y, "│", mix(p.bg, p.dim, 0.6)); }
     }
-    x_labels(buf, area, plot, &col_of, plot_at.width, x_title, p);
+    x_labels(buf, area, plot, &col_of, plot_at.width, second.is_none().then(|| area.x + 1 + y_title.width() as u16), p);
     Some(Hit::Across(plot_at, plot.x))
 }
 
@@ -381,29 +381,30 @@ fn draw_strokes(buf: &mut Buffer, plot_at: Rect, plot: &Plot, p: &Palette) {
     }
 }
 
-/// The X labels on the last row, never over each other or the X title: every category when they fit, else round values.
-fn x_labels(buf: &mut Buffer, area: Rect, plot: &Plot, col_of: &dyn Fn(f64) -> f64, width: u16, title: &str, p: &Palette) {
+/// The X labels on the last row, never over each other: every category when they fit, else round values. The X title
+/// follows them at the right, or ends the first row from `over` on when they leave it no room.
+fn x_labels(buf: &mut Buffer, area: Rect, plot: &Plot, col_of: &dyn Fn(f64) -> f64, width: u16, over: Option<u16>, p: &Palette) {
+    let title = &plot.titles.1;
     let dim = style(p.dim, p.bg);
     let labels_at = row(area, area.height - 1);
     let title_w = title.width() as u16;
     let title_x = labels_at.right().saturating_sub(title_w + 1).max(labels_at.x);
-    put(buf, Rect { x: title_x, width: title_w.min(labels_at.width), ..labels_at }, title, dim);
+    // Round values can do without the last; each category is wanted.
+    let room_for_title = !matches!(plot.axis, Axis::Labels(_));
     let mut end = labels_at.x;
     let mut label = |buf: &mut Buffer, center: f64, text: &str, room: usize| {
         let text = clip(text, room.max(1));
         let w = text.width() as u16;
         let x = (center - f64::from(w) / 2.0).round().max(f64::from(labels_at.x)) as u16;
-        if x < end || x + w + 1 > title_x { return; }
+        if x < end || x + w > labels_at.right() || room_for_title && x + w + 1 > title_x { return; }
         put(buf, Rect { x, width: w, ..labels_at }, &text, dim);
         end = x + w + 1;
     };
     match &plot.axis {
         Axis::Labels(names) if plot.kind != Kind::Histogram => {
             let band = col_of(1.0) - col_of(0.0);
-            // Periods cut short would read the same.
-            let wants = if plot.period.is_some() { names.iter().map(|n| n.width()).max().unwrap_or(0) as f64 + 1.0 } else if band >= 4.0 { 1.0 } else { 6.0 };
-            let every = (wants / band.max(0.1)).ceil() as usize;
-            for (n, name) in names.iter().enumerate().step_by(every.max(1)) {
+            let every = plot.label_every(band);
+            for (n, name) in names.iter().enumerate().step_by(every) {
                 label(buf, col_of(n as f64), name, (band * every as f64 - 1.0).floor() as usize);
             }
         }
@@ -416,6 +417,8 @@ fn x_labels(buf: &mut Buffer, area: Rect, plot: &Plot, col_of: &dyn Fn(f64) -> f
             }
         }
     }
+    let line = if title_x >= end { labels_at } else if over.is_some_and(|from| title_x > from) { row(area, 0) } else { return };
+    put(buf, Rect { x: title_x, width: title_w.min(labels_at.width), ..line }, title, dim);
 }
 
 /// `first` within the lines that `shown` at a time leave to scroll, and how many are above and below, in words.
@@ -600,14 +603,14 @@ fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<
             // A column free between cells wide enough.
             let over = hover == Some(Spot::Cell(n, *first + line));
             let place = Rect { x: at.x + n as u16 * width, y, width: if width > 2 { width - 1 } else { width }, height: band };
-            fill(buf, place, style(g.ink(p, shade), shade));
+            fill(buf, place, style(chart::ink(p, shade), shade));
             let value = chart::short(cell.value);
             let text = if width >= 6 && value.width() <= usize::from(place.width) { value.as_str() } else if over { "•" } else { "" };
-            let look = style(g.ink(p, shade), shade);
+            let look = style(chart::ink(p, shade), shade);
             centred(buf, row(place, band / 2), text, if over { look.add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { look });
         }
     }
-    x_labels(buf, area, plot, &|x| f64::from(at.x) + (x + 0.5) * f64::from(width), at.width, &plot.titles.1, p);
+    x_labels(buf, area, plot, &|x| f64::from(at.x) + (x + 0.5) * f64::from(width), at.width, None, p);
     Some(Hit::Cells { at, width, band, first: *first })
 }
 
@@ -783,7 +786,7 @@ mod tests {
             if let Some((r, ..)) = round { assert_eq!(hovered(&pie, at, r.x + r.width / 2 + 1, r.y + r.height / 2 - 3), Some(Spot::Slice(0))); }
         }
         // A donut's middle has the whole, or the slice pointed at.
-        let middle = |hover| drawn(&donut, 76, 18, hover, &mut 0).0[9][..60].to_owned();
+        let middle = |hover| drawn(&donut, 76, 18, hover, &mut 0).0[9].chars().take(50).collect::<String>();
         assert!(middle(None).contains(&s.total), "{}", middle(None));
         assert!(middle(Some(Spot::Slice(1))).contains(&s.slices[1].value));
     }

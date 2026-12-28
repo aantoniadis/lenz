@@ -86,7 +86,7 @@ tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the term
 selection's count, sum, mean, least and greatest. `=` keeps the rows holding the cursor's value in its column and
 `F` asks for text a column must hold; **Clear Column Filters** drops them. A right-click on a value (Shift+F10 from
 the keys) opens the grid's menu. The heading's **Table |
-Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
+Chart** toggle (or `c`) shows the fetched rows as a chart, guessed from the columns
 the first time (keys, references and columns named as ids are left out of Y when there is another number); a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
 Y columns are listed in their series' colours; its edge drags its width. Dates on the X axis may carry a UTC offset,
 as `timestamptz` prints them; over text categories a chart draws the first 1,000 and says how many it leaves out.
@@ -97,6 +97,21 @@ line **Each Row**; **Auto** draws each row until two share a place, then sums th
 (`avg`, `rate`, `percent`…). Sums of whole and exact numbers keep every digit up to 38. With dates on X, **By** groups them by hour,
 day, week (from Monday), month, quarter or year, in the time the rows show; a period without rows stays as a gap. A bar
 chart's categories **Sort** by value or name, and **Top** keeps the greatest 5, 10 or 20 and puts the rest in **Other**.
+
+There are eleven kinds, by their icons in the side bar (**Chart Kind…** in the F7 menu lists them with what each is for):
+
+| Kind | Draws |
+| --- | --- |
+| Bar, Horizontal Bar | A bar for each category; the second has room for long names and scrolls. **Stack** puts a series column's values side by side, on each other, or as parts of 100% |
+| Line, Area | Change over dates or numbers; an area stacks its series |
+| Bar and Line | Two Y columns, each on an axis of its own: the first as bars, the second as a line |
+| Pie, Donut | The parts of a whole, largest first; the donut has the total in its middle. Past seven, the smallest are **Other** |
+| Heatmap | A shade for each pair of the X and series columns' values; scrolls when its lines do not fit |
+| Number | One value; with dates on X and a **By**, the last period and its change from the one before |
+| Scatter, Histogram | Points without lines; how often values occur |
+
+Only sums and counts have parts: stacked bars, areas, pies and donuts refuse an average, a least or a greatest value, and values
+below zero where they cannot be shown, and say why.
 A chart reads the fetched rows only: while the result has more, the line under it says how many it has read, and
 **Fetch All** gets the rest.
 
@@ -158,6 +173,6 @@ normalized DDL, and opens Lenz Diff on the two folders.
 - Native macOS is unverified. DuckDB's Object Details and editing, and SSH tunnels to a live bastion, have not been
   tried; PostgreSQL's were tried on a local PostgreSQL 16.
 - The terminal reports Ctrl+Enter only where the terminal sends modified keys, and some terminals do not send
-  Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars.
+  Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars and pies.
 
 The [terminal guide](tui.md) has the full reference: every command, key, refusal and gap in both adapters.

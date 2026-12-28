@@ -150,6 +150,8 @@ pub struct Chart {
     pub sort: Sort,
     pub top: Option<usize>,
     pub stack: Stack,
+    /// The Y column that X took, and its place among them.
+    pub aside: Option<(usize, usize)>,
 }
 
 /// A setting stepped through its choices; the Y columns are ticked instead.
@@ -645,14 +647,24 @@ impl Chart {
     /// Plots over column `x`, which leaves the Y columns.
     pub fn set_x(&mut self, x: usize) {
         self.x = x;
-        if self.kind != Kind::Histogram { self.ys.retain(|&y| y != x); }
+        if self.kind == Kind::Histogram { return; }
+        // A Y column that X takes comes back once X moves on, as when X steps through the columns.
+        if let Some((at, y)) = self.aside.take_if(|(_, y)| *y != x) && !self.ys.contains(&y) { self.ys.insert(at.min(self.ys.len()), y); }
+        if let Some(at) = self.ys.iter().position(|y| *y == x) { self.aside = Some((at, self.ys.remove(at))); }
     }
 
     /// Plots column `y`, or stops plotting it.
     pub fn toggle_y(&mut self, y: usize) {
+        self.aside = None;
         // A kind of one Y column takes the new one in place of the last.
         if self.kind.single() {
-            self.ys = if self.ys.first() == Some(&y) { Vec::new() } else { vec![y] };
+            match (self.ys.iter().position(|i| *i == y), self.ys.first_mut()) {
+                (Some(0), _) => self.ys.clear(),
+                (Some(at), _) => self.ys.swap(0, at),
+                // The others stay for the kinds that draw them.
+                (None, Some(first)) => *first = y,
+                (None, None) => self.ys.push(y),
+            }
             return;
         }
         match self.ys.iter().position(|c| *c == y) {
@@ -1110,6 +1122,13 @@ impl Plot {
         }
     }
 
+    /// Every how many of the X labels to show, `band` characters from one to the next: all of them, shortened to their
+    /// band, unless that leaves next to nothing or makes neighbours, such as dates, read the same.
+    pub fn label_every(&self, band: f64) -> usize {
+        let Axis::Labels(names) = &self.axis else { return 1 };
+        every(names, self.period.is_some(), band)
+    }
+
     /// What the colours stand for, by colour index, where it is not the Y columns alone.
     pub fn legend(&self, chart: &Chart) -> Vec<(usize, String)> {
         match &self.shape {
@@ -1231,12 +1250,6 @@ impl Slices {
 }
 
 impl Grid {
-    /// The colour of text on `shade`: the theme's text or background, whichever is seen better.
-    pub fn ink(&self, palette: &Palette, shade: u32) -> u32 {
-        let light = |c: u32| 0.299 * f64::from(c >> 16 & 255) + 0.587 * f64::from(c >> 8 & 255) + 0.114 * f64::from(c & 255);
-        if (light(palette.fg) - light(shade)).abs() >= (light(palette.bg) - light(shade)).abs() { palette.fg } else { palette.bg }
-    }
-
     /// The colour of `value`: from the background to the accent by its place in the range; with values on both sides of
     /// zero, towards red under it and blue over it, as far as the farther one.
     pub fn color(&self, palette: &Palette, value: f64) -> u32 {
@@ -1249,6 +1262,23 @@ impl Grid {
         let part = if hi > lo { (value - lo) / (hi - lo) } else { 1.0 };
         mix(palette.bg, palette.accent, 0.12 + 0.88 * part as f32)
     }
+}
+
+/// The colour of text on `shade`: the theme's text or background, whichever is seen better.
+pub fn ink(palette: &Palette, shade: u32) -> u32 {
+    let light = |c: u32| 0.299 * f64::from(c >> 16 & 255) + 0.587 * f64::from(c >> 8 & 255) + 0.114 * f64::from(c & 255);
+    if (light(palette.fg) - light(shade)).abs() >= (light(palette.bg) - light(shade)).abs() { palette.fg } else { palette.bg }
+}
+
+/// [`Plot::label_every`] of `names`, which are never cut when `whole`.
+fn every(names: &[String], whole: bool, band: f64) -> usize {
+    // What a label shows of its beginning, beside its `…` and the space after it.
+    let shown = (band - 2.0).max(0.0) as usize;
+    let longest = names.iter().map(|n| lenz_content::display::field_width(n)).max().unwrap_or(1);
+    let alike = longest as f64 + 1.0 > band
+        && names.windows(2).any(|n| n[0] != n[1] && n[0].chars().take(shown).eq(n[1].chars().take(shown)));
+    let wants = if whole || alike { longest.min(24) as f64 + 2.0 } else if band >= 4.0 { 1.0 } else { 6.0 };
+    (wants / band.max(0.1)).ceil().max(1.0) as usize
 }
 
 /// Series `i`'s colour from the theme: its accent, then the terminal palette's yellow, blue, green, magenta, red and
@@ -1621,7 +1651,10 @@ mod tests {
         let r = rows(&["at", "v", "few", "many"], (0..n).map(|i| vec![text(&at(i)), Value::Decimal(format!("{}.{:02}", (i * 7919) % 1000, i % 100)), text(&format!("k{}", i % 12)), text(&format!("m{}", i % 50_000))]).collect());
         let c = Chart { ys: vec![1], ..Chart::default() };
         for (label, c) in [("by day", Chart { x: 0, by: Some(Period::Day), ..c.clone() }), ("12 categories", Chart { x: 2, ..c.clone() }), ("50,000 categories", Chart { x: 3, ..c.clone() }),
-            ("50,000, top 10", Chart { x: 3, top: Some(10), sort: Sort::Value, ..c.clone() }), ("12 by 50,000 series", Chart { x: 2, series: Some(3), ..c.clone() })] {
+            ("50,000, top 10", Chart { x: 3, top: Some(10), sort: Sort::Value, ..c.clone() }), ("12 by 50,000 series", Chart { x: 2, series: Some(3), ..c.clone() }),
+            ("area, days by 12", Chart { kind: Kind::Area, x: 0, by: Some(Period::Day), series: Some(2), ..c.clone() }), ("pie of 50,000", Chart { kind: Kind::Pie, x: 3, ..c.clone() }),
+            ("heatmap, days by 12", Chart { kind: Kind::Heatmap, x: 0, by: Some(Period::Day), series: Some(2), ..c.clone() }), ("bars that lie, 50,000", Chart { kind: Kind::HorizontalBar, x: 3, ..c.clone() }),
+            ("number", Chart { kind: Kind::Number, x: 0, by: Some(Period::Day), ..c.clone() })] {
             let mut ms: Vec<f64> = (0..9).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(whole(&c, &r)); t.elapsed().as_secs_f64() * 1e3 }).collect();
             ms.sort_by(f64::total_cmp);
             println!("BENCH {n:>6} {label:<20} median {:.3} ms, min {:.3}, max {:.3}", ms[4], ms[0], ms[8]);
@@ -1801,6 +1834,31 @@ mod tests {
     }
 
     #[test]
+    fn a_y_column_that_x_steps_over_comes_back() {
+        let mut c = Chart { x: 0, ys: vec![2, 1], ..Chart::default() };
+        c.set_x(1);
+        assert_eq!(c.ys, [2]);
+        c.set_x(2);
+        assert_eq!(c.ys, [1], "the last one X left, without the one it takes");
+        c.set_x(3);
+        assert_eq!(c.ys, [2, 1]);
+        c.set_x(1);
+        c.toggle_y(2);
+        c.set_x(0);
+        assert_eq!(c.ys, [0usize; 0], "a choice made since stays");
+    }
+
+    #[test]
+    fn labels_that_would_read_alike_are_shown_whole_and_fewer() {
+        let names = |names: [&str; 3]| names.map(str::to_owned);
+        let days = names(["2026-01-01", "2026-02-01", "2026-03-01"]);
+        assert_eq!([7.0, 9.0, 11.0].map(|band| every(&days, false, band)), [2, 1, 1]);
+        assert_eq!(every(&days, true, 9.0), 2);
+        let cities = names(["Athens", "Barcelona", "Copenhagen"]);
+        assert_eq!([1.0, 3.0, 4.0, 20.0].map(|band| every(&cities, false, band)), [12, 2, 1, 1]);
+    }
+
+    #[test]
     fn a_place_in_a_pie_is_its_slice_and_text_on_a_cell_is_seen() {
         let r = rows(&["k", "n"], [("a", 2), ("b", 1), ("c", 1)].map(|(k, n)| vec![text(k), Value::Integer(n)]).to_vec());
         let plot = drawn(&Chart { kind: Kind::Pie, x: 0, ys: vec![1], ..Chart::default() }, &r);
@@ -1811,10 +1869,9 @@ mod tests {
         }
         assert_eq!((pie.at(0.1, 0.1, HOLE), pie.at(0.9, 0.0, HOLE)), (None, Some(0)));
         assert_eq!(plot.legend(&Chart::default())[0], (0, "a · 50%".to_owned()));
-        let g = Grid::default();
         for p in [&lenz_content::theme::DARCULA, &lenz_content::theme::LIGHT] {
-            assert_eq!(g.ink(p, p.bg), p.fg);
-            assert_eq!(g.ink(p, p.fg), p.bg);
+            assert_eq!(ink(p, p.bg), p.fg);
+            assert_eq!(ink(p, p.fg), p.bg);
         }
     }
 }

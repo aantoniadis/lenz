@@ -861,11 +861,11 @@ fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table
     f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
     assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().problem, Some("Choose a Y column"), "the chart stays, saying why it is empty");
     f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
-    // An X column moved onto a Y one takes it off the Y columns.
+    // An X column moved onto a Y one takes it off the Y columns, until it moves on.
     f.sql.run(Command::ChartX(1), &mut f.editor).unwrap();
     assert_eq!(f.results().shown().unwrap().chart.as_ref().map(|c| (c.x, c.ys.clone())), Some((1, vec![])));
     f.sql.run(Command::ChartX(0), &mut f.editor).unwrap();
-    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().chart.as_ref().map(|c| c.ys.clone()), Some(vec![1]));
     f.sql.run(Command::ChartKind(chart::Kind::Histogram), &mut f.editor).unwrap();
     assert_eq!(f.sql.ready(&Command::ChartX(2), f.editor.session()), Err("A histogram bins its Y columns"));
     // Back to the table: the cursor and the chart's settings stay, and Show Chart draws the same chart again.

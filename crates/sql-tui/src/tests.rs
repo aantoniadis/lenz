@@ -517,7 +517,7 @@ fn click(app: &mut App, column: u16, row: u16) {
 }
 
 /// Opens the list of chart kinds by its name in the side bar, and types `find`.
-fn choose_kind(app: &mut App, find: &str) {
+pub(crate) fn choose_kind(app: &mut App, find: &str) {
     screen(app, 100, 30);
     click_control(app, &Command::ChooseChartKind);
     keys(app, &find.chars().map(KeyCode::Char).collect::<Vec<_>>());

@@ -378,12 +378,13 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     let key = |c: KeyCode| (c, none);
     use sql_core::{Command, chart::Kind};
     /// Keys in each adapter, or a click on the drawn control (the GUI's by its selector, the terminal's by its command).
-    enum Step { Keys(&'static str, Keys), Click(&'static str, Command) }
+    /// A kind is its icon in the GUI; the terminal's side bar opens the list of kinds, where it is typed.
+    enum Step { Keys(&'static str, Keys), Click(&'static str, Command), Kind(&'static str, Kind) }
     let steps: Vec<(&str, Step)> = vec![
         ("running the statement", Step::Keys("ctrl-enter", vec![key(KeyCode::F(9))])),
         ("the results", Step::Keys("f6", vec![key(KeyCode::F(6))])),
         ("the chart by its toggle", Step::Click("view-chart", Command::ShowChart)),
-        ("bars by the side bar", Step::Click("chart-kind-bar", Command::ChartKind(Kind::Bar))),
+        ("bars by the side bar", Step::Kind("chart-kind-bar", Kind::Bar)),
         ("text refused as Y", Step::Click("chart-y-2", Command::ChartY(2))),
         ("a Y column off", Step::Click("chart-y-1", Command::ChartY(1))),
         ("the Y column on", Step::Click("chart-y-1", Command::ChartY(1))),
@@ -398,8 +399,22 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("a histogram by the keys", Step::Keys("enter home left escape",
             vec![key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Esc)])),
         ("the table by its toggle", Step::Click("view-table", Command::ShowTable)),
-        ("a line again", Step::Keys("c enter home right right escape",
-            vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
+        ("a line again", Step::Keys("c enter home right right right escape",
+            vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
+        ("bars that lie", Step::Kind("chart-kind-horizontal-bar", Kind::HorizontalBar)),
+        ("a series of cities", Step::Click("chart-series-back", Command::ChartSeries(Some(2)))),
+        ("stacked", Step::Click("chart-stack-next", Command::ChartStack(sql_core::chart::Stack::Stacked))),
+        ("stacked to 100%", Step::Click("chart-stack-next", Command::ChartStack(sql_core::chart::Stack::Percent))),
+        ("areas", Step::Kind("chart-kind-area", Kind::Area)),
+        ("a heatmap", Step::Kind("chart-kind-heatmap", Kind::Heatmap)),
+        ("a pie", Step::Kind("chart-kind-pie", Kind::Pie)),
+        ("a donut", Step::Kind("chart-kind-donut", Kind::Donut)),
+        ("a number", Step::Kind("chart-kind-number", Kind::Number)),
+        ("a bar and a line, of one column", Step::Kind("chart-kind-bar-and-line", Kind::BarLine)),
+        ("points", Step::Kind("chart-kind-scatter", Kind::Scatter)),
+        ("the list of kinds", Step::Keys("enter home enter d o n u", vec![key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Enter),
+            key(KeyCode::Char('d')), key(KeyCode::Char('o')), key(KeyCode::Char('n')), key(KeyCode::Char('u'))])),
+        ("a donut from the list", Step::Keys("enter escape", vec![key(KeyCode::Enter), key(KeyCode::Esc)])),
         ("the table", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
         ("the Export button", Step::Click("export", Command::ExportResult)),
         ("exporting CSV", Step::Keys("enter", vec![key(KeyCode::Enter)])),
@@ -418,6 +433,12 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
                 crate::tests::screen(&mut tui, 100, 40);
                 crate::tests::click_control(&mut tui, &command);
             }
+            Step::Kind(selector, kind) => {
+                let at = gui.v.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+                gui.v.simulate_click(at, gpui::Modifiers::none());
+                crate::tests::choose_kind(&mut tui, kind.label());
+                tui_keys(&mut tui, &[key(KeyCode::Enter)]);
+            }
         }
         gui.settle();
         settle_until(&mut tui, |app| !app.sql.busy());
@@ -431,6 +452,11 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
             "a Y column off" => assert_eq!(t.1.as_ref().and_then(|p| p.problem), Some("Choose a Y column"), "{step}"),
             "a histogram by the keys" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(Kind::Histogram), "{step}"),
             "the table by its toggle" | "the table" => assert!(t.1.is_none(), "{step}"),
+            "stacked to 100%" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.percent, p.problem)), Some((Kind::HorizontalBar, true, None)), "{step}"),
+            "areas" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.problem)), Some((Kind::Area, None)), "{step}"),
+            "a heatmap" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Grid(_))), "{step}"),
+            "a pie" | "a donut" | "a donut from the list" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Slices(_))), "{step}"),
+            "a number" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Number(_))), "{step}"),
             "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
             "exporting CSV" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.csv")),
             "exporting" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.json")),

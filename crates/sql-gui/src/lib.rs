@@ -281,7 +281,7 @@ pub struct SqlWindow {
     ui_size: f32,
     /// Where the chart's X axis was last painted, and the X value under the pointer, snapped to its category or point.
     chart_frame: chart::Shared,
-    chart_hover: Option<f64>,
+    chart_hover: Option<sql_core::chart::Spot>,
     /// The text fields the last paint drew, with the caret each was drawn with: clicks find their characters there.
     field_boxes: FieldBoxes,
     /// A drag from a click in a text field: the field and its selection's anchor.
@@ -764,6 +764,12 @@ impl SqlWindow {
             "right" => Some(GridMove::Right),
             _ => None,
         };
+        // A chart that scrolls takes the keys that would move in the table it covers.
+        if let (Some(to), Some(lines), false) = (to, self.chart_lines(cx), ctrl || shift)
+            && let Some(first) = sql_core::chart::scroll(self.chart_frame.first.get().max(0.0) as usize, lines, to) {
+            self.scroll_chart(first as f32, cx);
+            return true;
+        }
         let command = match (key, typed) {
             _ if ctrl && key == "c" => if shift { Command::CopyWithHeaders } else { Command::Copy },
             _ if ctrl && key == "a" => Command::SelectAllValues,

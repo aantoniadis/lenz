@@ -173,20 +173,25 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
   it in a narrow pane; none in a tiny one) changes it; its left edge drags its width (a double click on it in the GUI
   resets it), clamped so the bar keeps 20 columns and the chart 36, and **Show / Hide Chart Side Bar** (F7) gives the
-  chart the pane's width or the bar back, each change drawn at once: the kind, X and Series pickers
+  chart the pane's width or the bar back, each change drawn at once: the kind (an icon each in the GUI; in the terminal
+  ‹ and › step through them and the name opens **Chart Kind…**, a list to type in), X and Series pickers
   (‹ steps back, the name and › forward) and the Y columns, which show their series' colours as the legend; the X
   column and a column that is not numeric are dimmed and refused as Y with their reason. **Edit Chart…** (F7, or
   Enter on the chart) lists the same settings for the keys, changed with Left/Right or Enter (Space in the terminal
-  toggles a Y) and drawn at once behind the list; Done or Escape closes it. Under the chart "plotted N rows", or
+  toggles a Y; Enter on the kind opens Chart Kind… and comes back) and drawn at once behind the list; Done or Escape
+  closes it. Under the chart "plotted N rows", or
   under the pointer its nearest X and values. Bars and lines group rows that share a place: the side bar and Edit
   Chart… list **Value** (Auto, Each Row on a line, Sum, Average, Count, Count Distinct, Min, Max), **By** (hour to year,
-  when X holds dates), and for bars over categories **Sort** and **Top**, each only while it applies, with the axis
+  when X holds dates), **Stack** (Side by Side, Stacked, 100%) for bars and areas with several series, and for bars over
+  categories **Sort** and **Top**, each only while the kind uses it, with the axis
   named after what was computed. In the terminal, a side bar short of rows keeps the kind, X, Series, the Y columns and
   the series' colours, and **More…** opens Edit Chart… for the rest. Series past the sixteenth are one, **Other**, when rows are
   grouped, else the summary counts them. The GUI paints round 1-2-5 ticks over faint rules, every category label
   that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
   the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
-  with every category label that fits and a column marking the pointer. Over text categories a chart draws the
+  with every category label that fits and a column marking the pointer. Horizontal bars and heatmaps scroll in both
+  by the wheel and, with the chart focused, Up, Down, Page Up, Page Down, Home and End. A pie lists its slices beside it, or under it in a narrow pane;
+  the terminal's becomes one 100% bar where there is no room for a circle, and says so. Over text categories a chart draws the
   first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
   64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
   as strings); dates on the X axis may carry a UTC offset and are placed in UTC.

@@ -3,32 +3,77 @@
 //! change drawn at once. The settings and their availability are the core's; this module presents them.
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use gpui::{AnyElement, Bounds, Context, Corners, Div, MouseMoveEvent, SharedString, Stateful, div, point, prelude::*, px, size};
-use lenz_content::theme::{Palette, mix};
+use gpui::{AnyElement, Bounds, Context, Corners, Div, MouseMoveEvent, ScrollEvent, SharedString, Stateful, div, point, prelude::*, px, size};
+use lenz_content::{display::field_width, theme::{Palette, mix}};
 use lenz_gpui::color;
 use sql_core::{
     Command, Statement,
-    chart::{self, Kind, Plot},
+    chart::{self, Grid, Kind, Number, Plot, Shape, Slices, Spot},
 };
 
 use crate::SqlWindow;
 
-/// Codicons of the embedded Lenz Icons ([`lenz_gpui::icon_font`]): the toggle's, the Export button's and the kinds';
-/// the histogram is Lenz Icons' own.
+/// Codicons of the embedded Lenz Icons ([`lenz_gpui::icon_font`]): the toggle's and the kinds'; those from U+E000 are
+/// Lenz Icons' own.
 pub(crate) const TABLE: char = '\u{ebb7}';
 pub(crate) const CHART: char = '\u{eb03}';
-pub(crate) const KINDS: [(Kind, char); 4] = [(Kind::Bar, '\u{eb03}'), (Kind::Line, '\u{ebe2}'), (Kind::Scatter, '\u{ebe3}'), (Kind::Histogram, '\u{e000}')];
 
-/// Where the last paint put the plot, so the pointer's X maps to a value: the plot's left and right ends in pixels
-/// and the X range drawn between them.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Frame {
-    left: f32,
-    right: f32,
-    x: (f64, f64),
+pub(crate) fn kind_glyph(kind: Kind) -> char {
+    match kind {
+        Kind::Bar => '\u{eb03}',
+        Kind::HorizontalBar => '\u{e005}',
+        Kind::Line => '\u{ebe2}',
+        Kind::Area => '\u{e001}',
+        Kind::BarLine => '\u{e002}',
+        Kind::Pie => '\u{ebe4}',
+        Kind::Donut => '\u{e003}',
+        Kind::Heatmap => '\u{e004}',
+        Kind::Number => '\u{ea90}',
+        Kind::Scatter => '\u{ebe3}',
+        Kind::Histogram => '\u{e000}',
+    }
 }
 
-pub(crate) type Shared = Rc<Cell<Option<Frame>>>;
+/// Where the last paint put what the pointer can be over, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Hit {
+    /// The X range between the plot's left and right ends.
+    Across { left: f32, right: f32, x: (f64, f64) },
+    /// Categories down the plot from `first`, `band` high each.
+    Down { top: f32, bottom: f32, band: f32, first: usize },
+    /// A pie's centre, radius and hole, the last as a part of the radius; and the list of its slices, a line each.
+    Slices { centre: (f32, f32), radius: f32, hole: f64, list: (f32, f32), line: f32 },
+    /// A heatmap's cells from line `first`.
+    Cells { left: f32, top: f32, right: f32, bottom: f32, cell: (f32, f32), first: usize },
+}
+
+/// The last paint's places, and the first line of a chart that scrolls, which a paint keeps within it.
+#[derive(Clone, Default)]
+pub(crate) struct Shared {
+    pub hit: Rc<Cell<Option<Hit>>>,
+    pub first: Rc<Cell<f32>>,
+}
+
+/// What `plot`, painted at `hit`, has at a point.
+pub(crate) fn hovered(plot: &Plot, hit: Hit, x: f32, y: f32) -> Option<Spot> {
+    let spot = match hit {
+        Hit::Across { left, right, x: range } if x >= left && x <= right => Spot::X(range.0 + f64::from((x - left) / (right - left).max(1.0)) * (range.1 - range.0)),
+        Hit::Down { top, bottom, band, first } if y >= top && y < bottom => {
+            let n = first + ((y - top) / band) as usize;
+            if n >= plot.lines()?.len() { return None; }
+            Spot::X(n as f64)
+        }
+        Hit::Cells { left, top, right, bottom, cell, first } if x >= left && x < right && y >= top && y < bottom =>
+            Spot::Cell(((x - left) / cell.0) as usize, first + ((y - top) / cell.1) as usize),
+        Hit::Slices { centre, radius, hole, list, line } => {
+            let Shape::Slices(s) = &plot.shape else { return None };
+            Spot::Slice(if x >= list.0 && y >= list.1 { ((y - list.1) / line) as usize }
+                else { s.at(f64::from((x - centre.0) / radius), f64::from((y - centre.1) / radius), hole)? })
+        }
+        _ => return None,
+    };
+    plot.hover(spot).map(|h| h.at)
+}
 
 impl SqlWindow {
     /// The toolbar's Table | Chart toggle, Filter and Export buttons for the shown result, or nothing without columns.
@@ -105,9 +150,9 @@ impl SqlWindow {
         let caption = |text: &'static str| div().text_color(dim).text_size(self.small()).child(text);
         // The kinds: icons, the chosen one filled; each names itself in its tooltip.
         let tip_palette = pal;
-        let kinds = div().flex().flex_row().gap_1().children(KINDS.map(|(kind, glyph)| {
+        let kinds = div().flex().flex_row().flex_wrap().min_w(px(0.0)).gap_1().children(Kind::ALL.map(|kind| {
             let on = kind == c.kind;
-            let id = format!("chart-kind-{}", kind.label().to_lowercase());
+            let id = format!("chart-kind-{}", kind.label().to_lowercase().replace(' ', "-"));
             div()
                 .id(SharedString::from(id.clone()))
                 .debug_selector(move || id.clone())
@@ -116,11 +161,11 @@ impl SqlWindow {
                 .cursor_pointer()
                 .when(on, |d| d.bg(color(pal.selected_bg)).text_color(color(pal.accent)))
                 .when(!on, |d| d.text_color(dim).hover(move |d| d.bg(color(hover)).text_color(color(pal.fg))))
-                .child(div().font(glyphs.clone()).text_size(px(font_size * 1.2)).child(glyph.to_string()))
+                .child(div().font(glyphs.clone()).text_size(px(font_size * 1.2)).child(kind_glyph(kind).to_string()))
                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(kind.label().into(), tip_palette)).into())
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartKind(kind), window, cx)))
         }));
-        let kind = div().flex().flex_row().items_center().gap_2().child(caption("Kind")).child(kinds);
+        let kind = div().flex_none().flex().flex_row().items_start().gap_2().child(caption("Kind").flex_none()).child(kinds);
         // A picker: ‹ and › step through the choices, the name steps forward.
         let picker = |setting: chart::Setting, chart::Picker { label, shown, back, next }: chart::Picker, on: bool, cx: &mut Context<Self>| {
             let id = picker_id(setting);
@@ -152,10 +197,10 @@ impl SqlWindow {
         // under the pointer.
         let chips = columns.iter().enumerate().map(|(i, name)| {
             let ready = y_ready[i];
-            let at = c.ys.iter().position(|y| *y == i);
+            let at = c.plotted().iter().position(|y| *y == i);
             let swatch = div().size(px(10.0)).flex_none().rounded_sm();
             let swatch = match at {
-                Some(n) => swatch.bg(color(chart::color(&pal, n))),
+                Some(n) => swatch.bg(color(plot.y_color(&pal, n))),
                 None if ready.is_ok() => swatch.border_1().border_color(dim),
                 None => swatch.border_1().border_color(faint),
             };
@@ -183,11 +228,12 @@ impl SqlWindow {
                     .invisible().group_hover(SharedString::from(group), |s| s.visible()).child(why)))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartY(i), window, cx)))
         }).collect::<Vec<_>>();
-        // A series column's values each get a colour: listed under the Y columns.
-        let legend = c.series.is_some().then(|| div().flex_none().flex().flex_col().children(plot.series.iter().enumerate().map(|(i, series)| {
+        // A series column's values each get a colour: listed under the Y columns. A pie lists its slices beside it.
+        let names = if plot.shape == Shape::Axes { plot.legend(&c) } else { Vec::new() };
+        let legend = (!names.is_empty()).then(|| div().flex_none().flex().flex_col().children(names.into_iter().map(|(i, name)| {
             div().flex().flex_row().items_center().gap_2().px_1().whitespace_nowrap().overflow_hidden()
                 .child(div().size(px(10.0)).flex_none().rounded_sm().bg(color(plot.color(&pal, i))))
-                .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(series.name.clone()))
+                .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(name))
         })));
         let bar = div()
             .id("chart-bar")
@@ -217,31 +263,42 @@ impl SqlWindow {
         }
     }
 
-    /// The shown result's chart, painted: round ticks with faint gridlines, every category labelled when the labels
-    /// fit, the Y and X columns' names, the series in the theme's colours as bars with rounded ends, lines or
-    /// points, and under the pointer the nearest values in a small box.
+    /// The shown result's chart, painted from the core's plot in the theme's colours, and under the pointer the nearest
+    /// values in a small box. The wheel scrolls one that is read down.
     fn chart(&self, plot: Arc<Plot>, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (font, font_size, line_h, pal) = (self.font.clone(), self.font_size, self.line_h(), *palette);
-        let frame = self.chart_frame.clone();
+        let shared = self.chart_frame.clone();
         let hover = self.chart_hover;
         let painted = plot.clone();
         let canvas = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
-            frame.set(paint(window, cx, &painted, hover, bounds, lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 }, &pal));
+            let mut first = shared.first.get().max(0.0) as usize;
+            let before = first;
+            let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
+            shared.hit.set(paint(window, cx, &painted, hover, &mut first, bounds, m, &pal));
+            if first != before { shared.first.set(first as f32); }
         }).size_full();
         div()
             .id("chart")
             .debug_selector(|| "chart".into())
             .size_full()
+            .overflow_hidden()
             .child(canvas)
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                let Some(f) = this.chart_frame.get() else { return };
-                let at = f32::from(ev.position.x);
-                let x = f.x.0 + f64::from((at - f.left) / (f.right - f.left).max(1.0)) * (f.x.1 - f.x.0);
-                let snapped = (at >= f.left && at <= f.right).then(|| plot.hover(x).map(|h| h.x)).flatten();
-                if snapped != this.chart_hover {
-                    this.chart_hover = snapped;
-                    cx.notify();
+            .on_mouse_move(cx.listener({
+                let plot = plot.clone();
+                move |this, ev: &MouseMoveEvent, _, cx| {
+                    let Some(hit) = this.chart_frame.hit.get() else { return };
+                    let at = hovered(&plot, hit, f32::from(ev.position.x), f32::from(ev.position.y));
+                    if at != this.chart_hover {
+                        this.chart_hover = at;
+                        cx.notify();
+                    }
                 }
+            }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                if plot.lines().is_none() { return; }
+                let lines = f32::from(ev.delta.pixel_delta(px(line_h)).y) / line_h;
+                this.scroll_chart(this.chart_frame.first.get().max(0.0) - lines, cx);
+                cx.stop_propagation();
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && this.chart_hover.is_some() {
@@ -249,6 +306,18 @@ impl SqlWindow {
                     cx.notify();
                 }
             }))
+    }
+
+    /// The lines of the shown chart, if it is one that scrolls.
+    pub(crate) fn chart_lines(&self, cx: &gpui::App) -> Option<usize> {
+        self.sql.results(self.session(cx))?.shown()?.plot.as_ref()?.lines().map(<[String]>::len)
+    }
+
+    /// Scrolls the chart to line `first`; its next paint keeps that where lines are left.
+    pub(crate) fn scroll_chart(&mut self, first: f32, cx: &mut Context<Self>) {
+        self.chart_frame.first.set(first.max(0.0));
+        self.chart_hover = None;
+        cx.notify();
     }
 }
 
@@ -258,6 +327,7 @@ fn picker_id(setting: chart::Setting) -> &'static str {
         chart::Setting::Kind => "chart-kind",
         chart::Setting::X => "chart-x",
         chart::Setting::Series => "chart-series",
+        chart::Setting::Stack => "chart-stack",
         chart::Setting::Value => "chart-value",
         chart::Setting::By => "chart-by",
         chart::Setting::Sort => "chart-sort",
@@ -265,150 +335,479 @@ fn picker_id(setting: chart::Setting) -> &'static str {
     }
 }
 
-/// Paints `plot` in `bounds`; returns where its X axis went, for the pointer.
+/// What paints a chart: the window, the app, the text's measure and the theme.
+struct Brush<'a, 'w> {
+    window: &'w mut gpui::Window,
+    cx: &'w mut gpui::App,
+    m: lenz_gpui::Metrics<'a>,
+    pal: &'a Palette,
+}
+
+/// A part of the chart's canvas, in pixels.
+#[derive(Clone, Copy, Debug)]
+struct Area {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Area {
+    fn width(&self) -> f32 { self.right - self.left }
+    fn height(&self) -> f32 { self.bottom - self.top }
+}
+
+impl Brush<'_, '_> {
+    fn char_w(&self) -> f32 { lenz_gpui::cell_w(self.m.font_size) }
+    fn width(&self, text: &str) -> f32 { field_width(text) as f32 * self.char_w() }
+    fn text(&mut self, x: f32, y: f32, text: &str, c: u32) { lenz_gpui::text(self.window, self.cx, self.m, x, y, text, c); }
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32) { lenz_gpui::fill(self.window, x, y, w, h, c); }
+
+    /// `text` ending at `x`.
+    fn text_to(&mut self, x: f32, y: f32, text: &str, c: u32) { self.text(x - self.width(text), y, text, c); }
+
+    /// `text` cut to `room` pixels.
+    fn cut(&self, text: &str, room: f32) -> String {
+        if self.width(text) <= room { return text.to_owned(); }
+        let fits = ((room / self.char_w()) as usize).max(1) - 1;
+        let mut cut = String::new();
+        for c in text.chars() {
+            cut.push(c);
+            if field_width(&cut) > fits { cut.pop(); break; }
+        }
+        cut + "…"
+    }
+
+    /// `text` in the middle of `x` and `x + w`.
+    fn centred(&mut self, x: f32, w: f32, y: f32, text: &str, c: u32) { self.text(x + (w - self.width(text)) / 2.0, y, text, c); }
+
+    fn dot(&mut self, x: f32, y: f32, r: f32, c: u32) {
+        self.window.paint_quad(gpui::fill(Bounds { origin: point(px(x - r), px(y - r)), size: size(px(2.0 * r), px(2.0 * r)) }, color(c)).corner_radii(px(r)));
+    }
+
+    fn swatch(&mut self, x: f32, y: f32, c: u32) { self.fill(x, y + (self.m.line_h - 8.0) / 2.0, 8.0, 8.0, c); }
+
+    /// A bar in `area`, `ends` rounded.
+    fn bar(&mut self, area: Area, ends: Corners<gpui::Pixels>, c: u32) {
+        let at = Bounds { origin: point(px(area.left), px(area.top)), size: size(px(area.width().max(1.0)), px(area.height().max(1.0))) };
+        self.window.paint_quad(gpui::fill(at, color(c)).corner_radii(ends));
+    }
+
+    fn polygon(&mut self, points: &[(f32, f32)], c: u32) {
+        let mut path = gpui::PathBuilder::fill();
+        path.add_polygon(&points.iter().map(|p| point(px(p.0), px(p.1))).collect::<Vec<_>>(), true);
+        if let Ok(path) = path.build() { self.window.paint_path(path, color(c)); }
+    }
+
+    fn stroke(&mut self, points: impl Iterator<Item = (f32, f32)>, width: f32, c: u32) {
+        let mut path = gpui::PathBuilder::stroke(px(width));
+        for (n, (x, y)) in points.enumerate() { if n == 0 { path.move_to(point(px(x), px(y))) } else { path.line_to(point(px(x), px(y))) } }
+        if let Ok(path) = path.build() { self.window.paint_path(path, color(c)); }
+    }
+}
+
+/// Paints `plot` in `bounds`, each shape in its own way. `first` is the first line of one that scrolls, kept within it.
+/// Returns where it went, for the pointer.
 #[allow(clippy::too_many_arguments)]
-fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Plot, hover: Option<f64>,
-    bounds: Bounds<gpui::Pixels>, m: lenz_gpui::Metrics, pal: &Palette) -> Option<Frame> {
-    let (y_title, x_title) = &plot.titles;
-    let char_w = lenz_gpui::cell_w(m.font_size);
-    let line_h = m.line_h;
-    let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    let grid = mix(pal.bg, pal.dim, 0.18);
-    let axis = mix(pal.bg, pal.dim, 0.55);
+fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Plot, hover: Option<Spot>, first: &mut usize,
+    bounds: Bounds<gpui::Pixels>, m: lenz_gpui::Metrics, pal: &Palette) -> Option<Hit> {
+    let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let area = Area { left, top, right: left + f32::from(bounds.size.width), bottom: top + f32::from(bounds.size.height) };
+    let mut b = Brush { window, cx, m, pal };
     if let Some(problem) = plot.problem {
-        let width = problem.chars().count() as f32 * char_w;
-        lenz_gpui::text(window, cx, m, x0 + ((w - width) / 2.0).max(0.0), y0 + ((h - line_h) / 2.0).max(0.0), problem, pal.dim);
+        let text = b.cut(problem, area.width());
+        b.centred(area.left, area.width(), area.top + ((area.height() - m.line_h) / 2.0).max(0.0), &text, pal.dim);
         return None;
     }
-    // Y ticks about two lines apart; their labels set the left margin.
-    let n = ((h - 3.0 * line_h) / (line_h * 1.6)).clamp(2.0, 8.0) as usize;
+    let shown = hover.and_then(|at| plot.hover(at));
+    match &plot.shape {
+        Shape::Axes if plot.kind == Kind::HorizontalBar => paint_lines(&mut b, plot, shown, first, area),
+        Shape::Axes => paint_axes(&mut b, plot, shown, area),
+        Shape::Slices(s) => paint_slices(&mut b, plot, s, shown, area),
+        Shape::Grid(g) => paint_grid(&mut b, plot, g, shown, first, area),
+        Shape::Number(n) => { paint_number(&mut b, plot, n, area); None }
+    }
+}
+
+/// Round Y ticks with faint gridlines, every category labelled when the labels fit, the Y and X columns' names, and the
+/// series as bars with rounded ends, areas, lines or points.
+fn paint_axes(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, area: Area) -> Option<Hit> {
+    let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
+    let y_title = &plot.titles.0;
+    let grid = mix(pal.bg, pal.dim, 0.18);
+    let axis = mix(pal.bg, pal.dim, 0.55);
+    // Y ticks about two lines apart; their labels set the left margin, a second axis's the right.
+    let n = ((area.height() - 3.0 * line_h) / (line_h * 1.6)).clamp(2.0, 8.0) as usize;
     let ys = chart::ticks(plot.y, n);
-    let label_w = ys.iter().map(|v| plot.y_label(*v).chars().count()).max().unwrap_or(1) as f32 * char_w;
+    let label_w = ys.iter().map(|v| b.width(&plot.y_label(*v))).fold(char_w, f32::max);
+    let second: Option<(&chart::Second, Vec<(f64, String)>)> = plot.second.as_ref().map(|s| (s, chart::ticks(s.range, n).into_iter().map(|v| (v, chart::short(v))).collect()));
+    let second_w = second.as_ref().map_or(0.0, |(_, ticks)| ticks.iter().map(|(_, l)| b.width(l)).fold(char_w, f32::max));
     // The Y title's line, the plot, the X labels' line.
-    let (left, top, right, bottom) = (x0 + label_w + char_w, y0 + line_h * 1.7, x0 + w - char_w, y0 + h - line_h * 1.6);
+    let (left, top, right, bottom) = (area.left + label_w + char_w, area.top + line_h * 1.7, area.right - char_w - second_w, area.bottom - line_h * 1.6);
     if right - left < 24.0 || bottom - top < 16.0 { return None; }
     let sx = |x: f64| left + ((x - plot.x.0) / (plot.x.1 - plot.x.0)) as f32 * (right - left);
-    let sy = |y: f64| bottom - ((y - plot.y.0) / (plot.y.1 - plot.y.0)) as f32 * (bottom - top);
-    lenz_gpui::text(window, cx, m, x0, y0, y_title, pal.dim);
+    let on = |y: f64, range: (f64, f64)| bottom - ((y - range.0) / (range.1 - range.0)) as f32 * (bottom - top);
+    let sy = |y: f64| on(y, plot.y);
+    match &second {
+        None => b.text(area.left, area.top, y_title, pal.dim),
+        // With two axes, each title has the colour of what it measures beside it.
+        Some((s, ticks)) => {
+            let half = area.width() / 2.0 - 24.0;
+            b.swatch(area.left, area.top, plot.color(pal, 0));
+            let title = b.cut(y_title, half);
+            b.text(area.left + 14.0, area.top, &title, pal.dim);
+            let title = b.cut(&s.title, half);
+            let x = area.right - b.width(&title) - char_w;
+            b.text(x, area.top, &title, pal.dim);
+            b.fill(x - 18.0, area.top + line_h / 2.0 - 1.0, 12.0, 2.0, plot.color(pal, plot.series.len().saturating_sub(1)));
+            for (v, label) in ticks { b.text(right + char_w * 0.6, on(*v, s.range).round() - line_h / 2.0, label, pal.dim); }
+        }
+    }
     for v in &ys {
         let y = sy(*v).round();
-        lenz_gpui::fill(window, left, y, right - left, 1.0, if *v == 0.0 { axis } else { grid });
-        let label = plot.y_label(*v);
-        lenz_gpui::text(window, cx, m, left - char_w * 0.6 - label.chars().count() as f32 * char_w, y - line_h / 2.0, &label, pal.dim);
+        b.fill(left, y, right - left, 1.0, if *v == 0.0 { axis } else { grid });
+        b.text_to(left - char_w * 0.6, y - line_h / 2.0, &plot.y_label(*v), pal.dim);
     }
-    lenz_gpui::fill(window, left, bottom, right - left, 1.0, axis);
+    b.fill(left, bottom, right - left, 1.0, axis);
     // The category or bin under the pointer is shaded behind the series.
     let unit = match plot.kind {
         Kind::Histogram => (plot.x.1 - plot.x.0) / chart::BINS as f64,
         _ if matches!(plot.axis, chart::Axis::Labels(_)) => 1.0,
         _ => 0.0,
     };
-    let shown = hover.and_then(|x| plot.hover(x));
-    if let Some(at) = &shown {
-        if unit > 0.0 {
+    let pointed = shown.as_ref().and_then(|h| if let Spot::X(x) = h.at { Some(sx(x)) } else { None });
+    if let Some(x) = pointed {
+        if unit > 0.0 && plot.kind != Kind::Area {
             let band = sx(plot.x.0 + unit) - sx(plot.x.0);
-            lenz_gpui::fill(window, sx(at.x) - band / 2.0, top, band, bottom - top, mix(pal.bg, pal.fg, 0.06));
+            b.fill(x - band / 2.0, top, band, bottom - top, mix(pal.bg, pal.fg, 0.06));
         } else {
-            lenz_gpui::fill(window, sx(at.x).round(), top, 1.0, bottom - top, axis);
+            b.fill(x.round(), top, 1.0, bottom - top, axis);
         }
     }
-    let dot = |window: &mut gpui::Window, x: f32, y: f32, r: f32, c: u32| {
-        window.paint_quad(gpui::fill(Bounds { origin: point(px(x - r), px(y - r)), size: size(px(2.0 * r), px(2.0 * r)) }, color(c)).corner_radii(px(r)));
-    };
     // shortcut: every point is painted, up to the result's 200,000 rows; thin them per pixel if that is slow.
-    let count = plot.series.len().max(1) as f32;
+    let stacked = plot.series.iter().any(|s| !s.from.is_empty());
+    let count = if stacked { 1.0 } else { plot.series.iter().filter(|s| !s.line).count().max(1) as f32 };
     for (i, s) in plot.series.iter().enumerate() {
         let c = plot.color(pal, i);
         match plot.kind {
-            Kind::Line => {
+            Kind::Line | Kind::BarLine if s.line || plot.kind == Kind::Line => {
+                let range = plot.second.as_ref().map_or(plot.y, |s| s.range);
                 // Few points are marked; many would only thicken the line. One alone between gaps is always.
                 let few = (s.points.len() as f32) < (right - left) / 12.0;
                 for run in plot.runs(i) {
-                    let mut path = gpui::PathBuilder::stroke(px(2.0));
-                    for (n, &(x, y)) in run.iter().enumerate() {
-                        let p = point(px(sx(x)), px(sy(y)));
-                        if n == 0 { path.move_to(p) } else { path.line_to(p) }
-                    }
-                    if run.len() > 1 && let Ok(path) = path.build() { window.paint_path(path, color(c)); }
-                    if few || run.len() == 1 { for &(x, y) in run { dot(window, sx(x), sy(y), 2.5, c); } }
+                    if run.len() > 1 { b.stroke(run.iter().map(|&(x, y)| (sx(x), on(y, range))), 2.0, c); }
+                    if few || run.len() == 1 { for &(x, y) in run { b.dot(sx(x), on(y, range), 2.5, c); } }
                 }
             }
-            Kind::Scatter => for &(x, y) in &s.points { dot(window, sx(x), sy(y), 2.5, c); },
-            Kind::Bar | Kind::Histogram => {
+            Kind::Scatter => for &(x, y) in &s.points { b.dot(sx(x), sy(y), 2.5, c); },
+            Kind::Area => for run in plot.bands(i) {
+                let edge = |y: fn(&(f64, f64, f64)) -> f64| run.iter().map(move |p| (sx(p.0), sy(y(p))));
+                if let [(x, from, to)] = run[..] {
+                    // A period alone between gaps.
+                    b.fill(sx(x) - 1.5, sy(to), 3.0, sy(from) - sy(to), c);
+                    continue;
+                }
+                let mut outline: Vec<(f32, f32)> = edge(|p| p.2).collect();
+                outline.extend(edge(|p| p.1).rev());
+                b.polygon(&outline, mix(pal.bg, c, 0.5));
+                // Its edge, but not where it is nothing on top of the one under it.
+                for part in run.windows(2).collect::<Vec<_>>().split(|w| w.iter().all(|p| p.1 == p.2)) {
+                    let points = part.first().map(|w| w[0]).into_iter().chain(part.iter().map(|w| w[1]));
+                    if !part.is_empty() { b.stroke(points.map(|p| (sx(p.0), sy(p.2))), 2.0, c); }
+                }
+            },
+            Kind::Bar | Kind::Histogram | Kind::BarLine => {
                 let band = (sx(plot.x.0 + unit) - sx(plot.x.0)) * if plot.kind == Kind::Histogram { 0.92 } else { 0.72 };
                 let each = band / count;
                 let gap = if each > 6.0 { 2.0 } else { 0.0 };
-                let r = ((each - gap) / 3.0).clamp(0.0, 3.0);
-                for &(x, y) in &s.points {
-                    let (a, b) = (sy(y.max(0.0)), sy(y.min(0.0)));
-                    let at = Bounds { origin: point(px(sx(x) - band / 2.0 + each * i as f32 + gap / 2.0), px(a)), size: size(px((each - gap).max(1.0)), px((b - a).max(1.0))) };
-                    let ends = if y >= 0.0 { Corners { top_left: px(r), top_right: px(r), ..Default::default() } } else { Corners { bottom_left: px(r), bottom_right: px(r), ..Default::default() } };
-                    window.paint_quad(gpui::fill(at, color(c)).corner_radii(ends));
+                let r = if stacked { px(0.0) } else { px(((each - gap) / 3.0).clamp(0.0, 3.0)) };
+                let at = if stacked { 0.0 } else { i as f32 };
+                for (n, &(x, y)) in s.points.iter().enumerate() {
+                    let from = s.from.get(n).copied().unwrap_or(0.0);
+                    let x = sx(x) - band / 2.0 + each * at + gap / 2.0;
+                    let mut area = Area { left: x, right: x + (each - gap).max(1.0), top: sy(y.max(from)), bottom: sy(y.min(from)) };
+                    // A line of the background between parts that stand on each other.
+                    if stacked && from != 0.0 && area.height() > 3.0 { if y >= from { area.bottom -= 1.0 } else { area.top += 1.0 } }
+                    let ends = if y >= 0.0 { Corners { top_left: r, top_right: r, ..Default::default() } } else { Corners { bottom_left: r, bottom_right: r, ..Default::default() } };
+                    b.bar(area, ends, c);
                 }
             }
+            // The first is drawn above; the others by their shape, not here.
+            Kind::Line | Kind::HorizontalBar | Kind::Pie | Kind::Donut | Kind::Heatmap | Kind::Number => {}
         }
     }
-    // X labels: every category when they fit, shortened to their band, else every few; round values otherwise.
-    let label_y = bottom + line_h * 0.45;
-    let title_w = x_title.chars().count() as f32 * char_w;
-    let title_x = right - title_w;
+    x_labels(b, plot, &sx, (left, right), bottom + line_h * 0.45, plot.second.is_none().then(|| area.left + b.width(y_title)), area);
+    if let (Some(h), Some(x)) = (shown, pointed) { tooltip(b, plot, &h, (x, top + 4.0), Area { left, top, right, bottom }); }
+    Some(Hit::Across { left, right, x: plot.x })
+}
+
+/// The X labels at `y`: every category when they fit, shortened to their band, else every few; round values otherwise.
+/// The title follows them at the right, or ends the top line at `over` when they leave it no room.
+fn x_labels(b: &mut Brush, plot: &Plot, sx: &dyn Fn(f64) -> f32, (left, right): (f32, f32), y: f32, over: Option<f32>, area: Area) {
+    let (char_w, pal) = (b.char_w(), b.pal);
+    let title = b.cut(&plot.titles.1, right - left);
+    let title_x = right - b.width(&title);
     let mut end = f32::MIN;
-    let mut put = |window: &mut gpui::Window, cx: &mut gpui::App, center: f32, text: &str, room: f32| {
-        let chars = text.chars().count();
-        let fits = ((room / char_w).floor() as usize).max(1);
-        let text: String = if chars > fits { text.chars().take(fits.saturating_sub(1)).chain(std::iter::once('…')).collect() } else { text.to_owned() };
-        let width = text.chars().count() as f32 * char_w;
-        let at = (center - width / 2.0).clamp(left - char_w, x0 + w - width);
-        if at < end + char_w || at + width > title_x - char_w { return; }
-        lenz_gpui::text(window, cx, m, at, label_y, &text, pal.dim);
+    // Round values can do without the last; each category is wanted.
+    let room_for_title = !matches!(plot.axis, chart::Axis::Labels(_));
+    let mut put = |b: &mut Brush, center: f32, text: &str, room: f32| {
+        let text = b.cut(text, room.max(char_w));
+        let width = b.width(&text);
+        let at = (center - width / 2.0).clamp(area.left, (area.right - width).max(area.left));
+        if at < end + char_w || room_for_title && at + width > title_x - char_w { return; }
+        b.text(at, y, &text, pal.dim);
         end = at + width;
     };
     match &plot.axis {
         chart::Axis::Labels(labels) if plot.kind != Kind::Histogram => {
             let band = sx(1.0) - sx(0.0);
-            let every = if band >= char_w * 4.0 { 1 } else { (char_w * 6.0 / band.max(0.1)).ceil() as usize };
-            for (n, label) in labels.iter().enumerate().step_by(every.max(1)) {
-                put(window, cx, sx(n as f64), label, band * every as f32 - char_w);
-            }
+            let every = plot.label_every(f64::from(band / char_w));
+            for (n, label) in labels.iter().enumerate().step_by(every) { put(b, sx(n as f64), label, band * every as f32 - char_w); }
         }
         _ => {
-            let widest = [plot.x.0, plot.x.1].iter().map(|v| plot.x_label(*v).chars().count()).max().unwrap_or(4) as f32 + 3.0;
+            let widest = [plot.x.0, plot.x.1].iter().map(|v| field_width(&plot.x_label(*v))).max().unwrap_or(4) as f32 + 3.0;
             let n = ((right - left) / (widest * char_w)).clamp(1.0, 10.0) as usize;
             let xs = if matches!(plot.axis, chart::Axis::Date) {
                 (0..=n).map(|k| plot.x.0 + (plot.x.1 - plot.x.0) * k as f64 / n.max(1) as f64).collect::<Vec<_>>()
             } else {
                 chart::ticks(plot.x, n)
             };
-            for v in xs { put(window, cx, sx(v), &plot.x_label(v), f32::MAX); }
+            for v in xs { put(b, sx(v), &plot.x_label(v), f32::MAX); }
         }
     }
-    lenz_gpui::text(window, cx, m, title_x, label_y, x_title, pal.dim);
-    if let Some(at) = shown { tooltip(window, cx, m, pal, plot, &at, sx(at.x), (left, top, right, bottom)); }
-    Some(Frame { left, right, x: plot.x })
+    if title_x > end + char_w { b.text(title_x, y, &title, pal.dim); }
+    else if over.is_some_and(|from| title_x > from + char_w) { b.text(title_x, area.top, &title, pal.dim); }
 }
 
-/// The values under the pointer in a small box beside the crosshair, kept inside the plot.
-#[allow(clippy::too_many_arguments)]
-fn tooltip(window: &mut gpui::Window, cx: &mut gpui::App, m: lenz_gpui::Metrics, pal: &Palette, plot: &Plot, at: &chart::Hover, x: f32,
-    (left, top, right, bottom): (f32, f32, f32, f32)) {
-    let char_w = lenz_gpui::cell_w(m.font_size);
-    let rows: Vec<(Option<u32>, String)> = std::iter::once((None, at.label.clone()))
-        .chain(at.values.iter().map(|(i, v)| (Some(plot.color(pal, *i)), format!("{}  {v}", plot.series[*i].name))))
-        .take(((bottom - top) / m.line_h).max(1.0) as usize)
+/// `first` within the lines that `shown` at a time leave to scroll, and how many are above and below, in words.
+fn scrolled(first: &mut usize, lines: usize, shown: usize) -> Option<String> {
+    *first = (*first).min(lines.saturating_sub(shown));
+    (lines > shown).then(|| format!("↑{} ↓{}", *first, lines - shown - *first))
+}
+
+/// Horizontal bars: a band for each category, its name before its bars, and the values under them.
+fn paint_lines(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, first: &mut usize, area: Area) -> Option<Hit> {
+    let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
+    let names = plot.lines()?;
+    let (value_title, name_title) = &plot.titles;
+    let label_w = names.iter().map(|n| b.width(n)).fold(char_w, f32::max).min(area.width() * 0.35);
+    let (left, top, right, bottom) = (area.left + label_w + char_w, area.top + line_h * 1.5, area.right - char_w, area.bottom - line_h * 1.6);
+    if right - left < 24.0 || bottom - top < line_h { return None; }
+    let stacked = plot.series.iter().any(|s| !s.from.is_empty());
+    let bars = if stacked { 1 } else { plot.series.len().max(1) };
+    let least = (line_h * 1.15).max(bars as f32 * 7.0 + 4.0);
+    let band = ((bottom - top) / names.len().max(1) as f32).clamp(least, least.max(line_h * 2.4)).min(bottom - top);
+    let fits = (((bottom - top) / band + 0.01) as usize).max(1);
+    let more = scrolled(first, names.len(), fits);
+    b.text(area.left, area.top, name_title, pal.dim);
+    if let Some(more) = &more { b.text_to(right, area.top, more, pal.dim); }
+    let end = top + band * fits.min(names.len()) as f32;
+    let sx = |v: f64| left + ((v - plot.y.0) / (plot.y.1 - plot.y.0)) as f32 * (right - left);
+    let n = ((right - left) / (char_w * 9.0)).clamp(1.0, 8.0) as usize;
+    let ticks = chart::ticks(plot.y, n);
+    for v in &ticks { b.fill(sx(*v).round(), top, 1.0, end - top, mix(pal.bg, pal.dim, if *v == 0.0 { 0.55 } else { 0.18 })); }
+    let pointed = shown.as_ref().and_then(|h| if let Spot::X(x) = h.at { (x as usize).checked_sub(*first).filter(|l| *l < fits) } else { None });
+    if let Some(line) = pointed { b.fill(area.left, top + line as f32 * band, right - area.left, band, mix(pal.bg, pal.fg, 0.06)); }
+    let thick = band * 0.76 / bars as f32;
+    let gap = if thick > 6.0 { 1.0 } else { 0.0 };
+    let r = if stacked { px(0.0) } else { px((thick / 3.0).clamp(0.0, 3.0)) };
+    for (i, s) in plot.series.iter().enumerate() {
+        for (n, &(x, y)) in s.points.iter().enumerate() {
+            let Some(line) = (x as usize).checked_sub(*first).filter(|l| *l < fits) else { continue };
+            let from = s.from.get(n).copied().unwrap_or(0.0);
+            let y0 = top + line as f32 * band + band * 0.12 + if stacked { 0.0 } else { i as f32 * thick };
+            let mut area = Area { left: sx(y.min(from)), right: sx(y.max(from)), top: y0, bottom: y0 + thick - gap };
+            if stacked && from != 0.0 && area.width() > 3.0 { if y >= from { area.left += 1.0 } else { area.right -= 1.0 } }
+            let ends = if y >= 0.0 { Corners { top_right: r, bottom_right: r, ..Default::default() } } else { Corners { top_left: r, bottom_left: r, ..Default::default() } };
+            b.bar(area, ends, plot.color(pal, i));
+        }
+    }
+    for (line, name) in names.iter().skip(*first).take(fits).enumerate() {
+        let name = b.cut(name, label_w);
+        b.text_to(left - char_w * 0.6, top + (line as f32 + 0.5) * band - line_h / 2.0, &name, if pointed == Some(line) { pal.fg } else { pal.dim });
+    }
+    // The values under the bars, then what they are.
+    let y = bottom + line_h * 0.45;
+    let title = b.cut(value_title, right - left);
+    let title_x = right - b.width(&title);
+    b.text(title_x, y, &title, pal.dim);
+    let mut last = f32::MIN;
+    for v in &ticks {
+        let label = plot.y_label(*v);
+        let w = b.width(&label);
+        let x = (sx(*v) - w / 2.0).max(area.left);
+        if x < last + char_w || x + w > title_x - char_w { continue; }
+        b.text(x, y, &label, pal.dim);
+        last = x + w;
+    }
+    if let (Some(h), Some(line)) = (shown, pointed) {
+        let x = h.values.first().and_then(|(i, _)| plot.series.get(*i)).and_then(|s| s.points.iter().find(|p| h.at == Spot::X(p.0))).map_or(left, |p| sx(p.1));
+        tooltip(b, plot, &h, (x, top + line as f32 * band), Area { left: area.left, top, right, bottom });
+    }
+    Some(Hit::Down { top, bottom: end, band, first: *first })
+}
+
+/// A pie, its larger slices with their percents on them, and beside or under it a list of each slice's name, value and
+/// percent.
+fn paint_slices(b: &mut Brush, plot: &Plot, s: &Slices, shown: Option<chart::Hover>, area: Area) -> Option<Hit> {
+    use std::f64::consts::TAU;
+    let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
+    let donut = plot.kind == Kind::Donut;
+    let over = match shown.as_ref().map(|h| h.at) { Some(Spot::Slice(i)) => Some(i), _ => None };
+    b.text(area.left, area.top, &format!("{} by {}", plot.titles.0, plot.titles.1), pal.dim);
+    let body = Area { top: area.top + line_h * 1.5, ..area };
+    let row = line_h * 1.25;
+    let list_h = row * s.slices.len() as f32;
+    let name_w = s.slices.iter().map(|s| b.width(&s.name)).fold(0.0, f32::max).min(char_w * 28.0);
+    let value_w = s.slices.iter().map(|s| b.width(&s.value)).fold(0.0, f32::max);
+    let percent_w = char_w * 4.0;
+    // Beside the pie with the value, or without it, or under the pie.
+    let wide = 16.0 + name_w + value_w + percent_w + char_w * 5.0;
+    let narrow = wide - value_w - char_w * 2.0;
+    let (pie, list, values) = if area.width() >= wide + 120.0 { (Area { right: body.right - wide, ..body }, (body.right - wide, body.top + ((body.height() - list_h) / 2.0).max(0.0)), true) }
+        else if area.width() >= narrow + 72.0 { (Area { right: body.right - narrow, ..body }, (body.right - narrow, body.top + ((body.height() - list_h) / 2.0).max(0.0)), false) }
+        else { (Area { bottom: body.bottom - list_h, ..body }, (body.left, body.bottom - list_h), false) };
+    let radius = (pie.width().min(pie.height()) / 2.0 - 6.0).min(line_h * 12.0);
+    let centre = ((pie.left + pie.right) / 2.0, (pie.top + pie.bottom) / 2.0);
+    let hole = if donut { chart::HOLE } else { 0.0 };
+    if radius >= 8.0 {
+        let place = |turn: f64, r: f64| (centre.0 + radius * (r * (turn * TAU).sin()) as f32, centre.1 - radius * (r * (turn * TAU).cos()) as f32);
+        for (i, slice) in s.slices.iter().enumerate() {
+            // A straight line every two degrees is round to the eye.
+            let steps = ((slice.to - slice.from) * 180.0).ceil().max(1.0) as usize;
+            let at = |n: usize| slice.from + (slice.to - slice.from) * n as f64 / steps as f64;
+            let mut outline: Vec<(f32, f32)> = (0..=steps).map(|n| place(at(n), 1.0)).collect();
+            if donut { outline.extend((0..=steps).rev().map(|n| place(at(n), hole))) } else if s.slices.len() > 1 { outline.push(centre); }
+            let c = plot.color(pal, i);
+            b.polygon(&outline, if over.is_some_and(|o| o != i) { mix(pal.bg, c, 0.55) } else { c });
+        }
+        // A line of the background between neighbours.
+        if s.slices.len() > 1 { for slice in &s.slices { b.stroke([place(slice.from, hole), place(slice.from, 1.0)].into_iter(), 2.0, pal.bg); } }
+        for (i, slice) in s.slices.iter().enumerate() {
+            let middle = (1.0 + if donut { hole } else { 0.35 }) / 2.0;
+            let room = radius * ((slice.to - slice.from) * TAU * middle) as f32;
+            let w = b.width(&slice.percent);
+            if room < w + 8.0 || room < line_h + 4.0 || radius * (1.0 - hole) as f32 <= w + 6.0 { continue; }
+            let (x, y) = place((slice.from + slice.to) / 2.0, middle);
+            let c = plot.color(pal, i);
+            let shade = if over.is_some_and(|o| o != i) { mix(pal.bg, c, 0.55) } else { c };
+            b.text(x - w / 2.0, y - line_h / 2.0, &slice.percent, chart::ink(pal, shade));
+        }
+        if donut {
+            // The whole in the middle; while a slice is pointed at, that slice.
+            let (value, name) = over.and_then(|i| s.slices.get(i)).map_or((s.total.as_str(), "total"), |o| (o.value.as_str(), o.name.as_str()));
+            let room = radius * hole as f32 * 1.7;
+            let (value, name) = (b.cut(value, room), b.cut(name, room));
+            b.centred(centre.0, 0.0, centre.1 - line_h, &value, pal.fg);
+            b.centred(centre.0, 0.0, centre.1, &name, pal.dim);
+        }
+    }
+    let right = if values { list.0 + wide } else { list.0 + narrow };
+    for (i, slice) in s.slices.iter().enumerate() {
+        let y = list.1 + i as f32 * row;
+        if y + row > area.bottom + 1.0 { break; }
+        if over == Some(i) { b.fill(list.0, y, right - list.0 - char_w, row, mix(pal.bg, pal.fg, 0.06)); }
+        let y = y + (row - line_h) / 2.0;
+        b.swatch(list.0 + 4.0, y, plot.color(pal, i));
+        let name = b.cut(&slice.name, name_w);
+        b.text(list.0 + 18.0, y, &name, pal.fg);
+        b.text_to(right - char_w * 1.5, y, &slice.percent, pal.fg);
+        if values { b.text_to(right - char_w * 3.0 - percent_w, y, &slice.value, pal.dim); }
+    }
+    Some(Hit::Slices { centre, radius: radius.max(1.0), hole, list, line: row })
+}
+
+/// A heatmap: a line for each value of the series column, a cell for each X place, with its value where there is room.
+/// The shades' ends stand over it.
+fn paint_grid(b: &mut Brush, plot: &Plot, g: &Grid, shown: Option<chart::Hover>, first: &mut usize, area: Area) -> Option<Hit> {
+    let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
+    let all = g.cells.first().map_or(0, Vec::len).max(1);
+    let label_w = g.lines.iter().map(|n| b.width(n)).fold(char_w, f32::max).min(area.width() * 0.35);
+    let (left, top, bottom) = (area.left + label_w + char_w, area.top + line_h * 1.5, area.bottom - line_h * 1.6);
+    let room = area.right - char_w - left;
+    if room < 24.0 || bottom - top < line_h { return None; }
+    let width = (room / all as f32).clamp(4.0, char_w * 14.0);
+    let columns = all.min((room / width + 0.01) as usize).max(1);
+    let band = ((bottom - top) / g.lines.len().max(1) as f32).clamp(line_h * 1.15, line_h * 2.2).min(bottom - top);
+    let fits = (((bottom - top) / band + 0.01) as usize).max(1);
+    let mut title = plot.titles.0.clone();
+    if let Some(more) = scrolled(first, g.lines.len(), fits) { title += &format!("  {more}"); }
+    if all > columns { title += &format!(" · {} more at the right", all - columns); }
+    // What is shown, then the scale at the right.
+    let (lo, hi) = (chart::short(g.range.0), chart::short(g.range.1));
+    let scale = 96.0;
+    let scale_x = area.right - char_w - b.width(&hi) - char_w * 0.6 - scale;
+    let title = b.cut(&title, scale_x - b.width(&lo) - char_w * 2.0 - area.left);
+    b.text(area.left, area.top, &title, pal.dim);
+    b.text_to(scale_x - char_w * 0.6, area.top, &lo, pal.dim);
+    b.text(scale_x + scale + char_w * 0.6, area.top, &hi, pal.dim);
+    for n in 0..24 {
+        let shade = g.color(pal, g.range.0 + (g.range.1 - g.range.0) * f64::from(n) / 23.0);
+        b.fill(scale_x + n as f32 * scale / 24.0, area.top + line_h * 0.25, scale / 24.0 + 0.5, line_h * 0.5, shade);
+    }
+    let gap = if width > 10.0 { 2.0 } else { 0.0 };
+    let over = match shown.as_ref().map(|h| h.at) { Some(Spot::Cell(x, line)) => Some((x, line)), _ => None };
+    for (line, (name, cells)) in g.lines.iter().zip(&g.cells).skip(*first).take(fits).enumerate() {
+        let y = top + line as f32 * band;
+        let name = b.cut(name, label_w);
+        b.text_to(left - char_w * 0.6, y + (band - line_h) / 2.0, &name, if over.is_some_and(|o| o.1 == *first + line) { pal.fg } else { pal.dim });
+        for (n, cell) in cells.iter().take(columns).enumerate() {
+            let Some(cell) = cell else { continue };
+            let shade = g.color(pal, cell.value);
+            let x = left + n as f32 * width;
+            if over == Some((n, *first + line)) { b.fill(x - 1.0, y - 1.0, width - gap + 2.0, band, pal.fg); }
+            b.fill(x, y, width - gap, band - 2.0, shade);
+            let value = chart::short(cell.value);
+            if b.width(&value) + 6.0 <= width - gap { b.centred(x, width - gap, y + (band - 2.0 - line_h) / 2.0, &value, chart::ink(pal, shade)); }
+        }
+    }
+    let right = left + columns as f32 * width;
+    let end = top + band * fits.min(g.lines.len().saturating_sub(*first)) as f32;
+    x_labels(b, plot, &|x| left + (x as f32 + 0.5) * width - gap / 2.0, (left, area.right - char_w), end + line_h * 0.3, None, area);
+    if let (Some(h), Some((x, line))) = (&shown, over) {
+        tooltip(b, plot, h, (left + (x as f32 + 1.0) * width, top + (line.saturating_sub(*first)) as f32 * band), Area { left: area.left, top, right: area.right, bottom });
+    }
+    Some(Hit::Cells { left, top, right, bottom: end, cell: (width, band), first: *first })
+}
+
+/// One large value, with its period over it and its change under it.
+fn paint_number(b: &mut Brush, plot: &Plot, n: &Number, area: Area) {
+    let (pal, line_h) = (b.pal, b.m.line_h);
+    b.text(area.left, area.top, &plot.titles.0, pal.dim);
+    let body = area.height() - line_h * 1.5;
+    let chars = field_width(&n.value).max(1) as f32;
+    let large = (area.width() * 0.8 / (chars * 0.6)).min((body - 2.0 * line_h) * 0.6).clamp(b.m.font_size, 96.0);
+    let height = large * 1.3;
+    let mut y = area.top + line_h * 1.5 + ((body - height - 2.0 * line_h) / 2.0).max(0.0);
+    if let Some(label) = &n.label { b.centred(area.left, area.width(), y, label, pal.dim); y += line_h; }
+    let m = b.m;
+    b.m = lenz_gpui::Metrics { font_size: large, line_h: height, ..m };
+    b.centred(area.left, area.width(), y, &n.value, pal.fg);
+    b.m = m;
+    y += height;
+    if let Some(change) = &n.change && y + line_h <= area.bottom + 1.0 { b.centred(area.left, area.width(), y, change, pal.fg); }
+}
+
+/// The values under the pointer in a small box beside `at`, kept inside `room`.
+fn tooltip(b: &mut Brush, plot: &Plot, h: &chart::Hover, at: (f32, f32), room: Area) {
+    let pal = b.pal;
+    let line_h = b.m.line_h;
+    let rows: Vec<(Option<u32>, String)> = std::iter::once((None, h.label.clone()))
+        .chain(h.values.iter().map(|(i, v)| (Some(plot.color(pal, *i)), format!("{}  {v}", plot.name(*i)))))
+        .take((room.height() / line_h).max(1.0) as usize)
         .collect();
-    let width = rows.iter().map(|(swatch, text)| text.chars().count() as f32 * char_w + if swatch.is_some() { 16.0 } else { 0.0 }).fold(0.0, f32::max) + 16.0;
-    let height = rows.len() as f32 * m.line_h + 8.0;
-    let bx = if x + 12.0 + width <= right { x + 12.0 } else { (x - 12.0 - width).max(left) };
-    let by = top + 4.0;
-    window.paint_quad(gpui::quad(Bounds { origin: point(px(bx), px(by)), size: size(px(width), px(height)) }, px(6.0), color(pal.status_bg), px(1.0), color(pal.border), Default::default()));
+    let width = rows.iter().map(|(swatch, text)| b.width(text) + if swatch.is_some() { 16.0 } else { 0.0 }).fold(0.0, f32::max) + 16.0;
+    let height = rows.len() as f32 * line_h + 8.0;
+    let x = if at.0 + 12.0 + width <= room.right { at.0 + 12.0 } else { (at.0 - 12.0 - width).max(room.left) };
+    let y = at.1.min(room.bottom - height).max(room.top);
+    b.window.paint_quad(gpui::quad(Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) }, px(6.0), color(pal.status_bg), px(1.0), color(pal.border), Default::default()));
     for (n, (swatch, text)) in rows.iter().enumerate() {
-        let y = by + 4.0 + n as f32 * m.line_h;
-        let mut tx = bx + 8.0;
+        let y = y + 4.0 + n as f32 * line_h;
+        let mut tx = x + 8.0;
         if let Some(c) = swatch {
-            lenz_gpui::fill(window, tx, y + (m.line_h - 8.0) / 2.0, 8.0, 8.0, *c);
+            b.swatch(tx, y, *c);
             tx += 16.0;
         }
-        lenz_gpui::text(window, cx, m, tx, y, text, if n == 0 { pal.dim } else { pal.fg });
+        b.text(tx, y, text, if n == 0 { pal.dim } else { pal.fg });
     }
 }
