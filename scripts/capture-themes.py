@@ -2,7 +2,7 @@
 """Capture GUI palettes on an owned private display (Pillow and python-xlib)."""
 import argparse, json, os, shutil, subprocess, tempfile, time, hashlib
 from pathlib import Path
-from perf_support import process_stats, read_display_number
+from perf_support import process_stats, private_display, read_display_number
 from PIL import Image
 from Xlib import display, X, XK
 from Xlib.ext import xtest
@@ -18,7 +18,7 @@ binary=opt.app.resolve();out=opt.output.resolve();out.mkdir(parents=True,exist_o
 records=[]
 with tempfile.TemporaryDirectory(prefix='lenz-theme-gui-') as scratch:
     root=Path(scratch); env=dict(os.environ,XDG_RUNTIME_DIR=scratch,XDG_CACHE_HOME=str(root/'cache'),XDG_CONFIG_HOME=str(root/'config'),XDG_STATE_HOME=str(root/'state'),LENZ_TIMINGS='1',LENZ_APPEARANCE='');env.pop('WAYLAND_DISPLAY',None)
-    r,w=os.pipe(); server=subprocess.Popen([opt.xvfb,'-displayfd',str(w),'-screen','0','1600x1000x24','-nolisten','tcp','-noreset'],pass_fds=(w,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);os.close(w)
+    r,w=os.pipe(); server=subprocess.Popen([opt.xvfb, private_display(), '-displayfd',str(w),'-screen','0','1600x1000x24','-nolisten','tcp','-noreset'],pass_fds=(w,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);os.close(w)
     try:env['DISPLAY']=':'+read_display_number(r)
     finally:os.close(r)
     d=display.Display(env['DISPLAY'])

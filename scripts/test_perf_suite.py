@@ -42,6 +42,25 @@ class PerformanceTools(unittest.TestCase):
         self.assertFalse(writer.is_alive())
         self.assertEqual(errors, [], 'closing before the newline kills Xvfb with a broken pipe')
 
+    def test_a_private_display_leaves_the_numbers_in_use_alone(self):
+        # Xvfb left to choose takes `:0` from an Xwayland that has no abstract socket, and removes its socket's file.
+        support = self.support()
+        with tempfile.TemporaryDirectory() as folder:
+            sockets = Path(folder)
+            first = int(support.private_display(sockets)[1:])
+            self.assertGreaterEqual(first, 100)
+            (sockets / f'.X{first}-lock').touch()
+            (sockets / '.X11-unix').mkdir()
+            (sockets / '.X11-unix' / f'X{first + 1}').symlink_to('gone')
+            (sockets / '.X11-unix' / f'X{first + 2}_').touch()
+            self.assertEqual(support.private_display(sockets), f':{first + 3}')
+
+    def test_every_script_names_its_private_display(self):
+        for script in Path(__file__).parent.glob('*.py'):
+            for line in script.read_text().splitlines():
+                if '-displayfd' in line and script.name != Path(__file__).name:
+                    self.assertIn('private_display()', line, f'{script.name} lets Xvfb choose')
+
     def test_private_display_number_rejects_incomplete_invalid_and_stalled_writes(self):
         support = self.support()
         for data in [b'', b'12', b'wrong\n', b'1' * 40]:

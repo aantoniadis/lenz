@@ -9,7 +9,7 @@ import ctypes as C
 import ctypes.util
 import argparse, json, os, re, shutil, statistics, subprocess, tempfile, time
 from pathlib import Path
-from perf_support import prepare_gui_launch, gui_about_visible, GUI_ABOUT_ORACLE_VERSION, isolate_user_state, read_display_number
+from perf_support import prepare_gui_launch, gui_about_visible, GUI_ABOUT_ORACLE_VERSION, isolate_user_state, private_display, read_display_number
 
 # Open only the private server created below; never connect to the user's DISPLAY.
 x=C.CDLL(ctypes.util.find_library('X11'))
@@ -75,7 +75,7 @@ if case=='merge' and launch_cwd is None:
 env=dict(os.environ,GIT_CONFIG_GLOBAL='/dev/null',GIT_CONFIG_NOSYSTEM='1',LENZ_TIMINGS='1',XDG_RUNTIME_DIR=str(root),XDG_CACHE_HOME=opt.cache_dir or str(root/'cache'))
 env.pop('WAYLAND_DISPLAY',None)
 r,w=os.pipe()
-server=subprocess.Popen([opt.xvfb,'-displayfd',str(w),'-screen','0','1600x1000x24','-nolisten','tcp','-noreset'],env=env,pass_fds=(w,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+server=subprocess.Popen([opt.xvfb, private_display(), '-displayfd',str(w),'-screen','0','1600x1000x24','-nolisten','tcp','-noreset'],env=env,pass_fds=(w,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 os.close(w)
 proc=None; display=None
 try:

@@ -119,10 +119,10 @@ def main():
             from Xlib import X, XK, display, protocol, error
             from Xlib.ext import xtest
             from PIL import Image
-            from perf_support import read_display_number
+            from perf_support import private_display, read_display_number
             readfd, writefd = os.pipe()
             try:
-                xvfb = subprocess.Popen(['Xvfb', '-displayfd', str(writefd), '-screen', '0', '1600x1000x24', '-nolisten', 'tcp'],
+                xvfb = subprocess.Popen(['Xvfb', private_display(), '-displayfd', str(writefd), '-screen', '0', '1600x1000x24', '-nolisten', 'tcp'],
                                         pass_fds=[writefd], stdout=subprocess.DEVNULL, stderr=server_log)
             finally:
                 os.close(writefd)
