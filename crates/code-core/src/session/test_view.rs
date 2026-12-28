@@ -325,7 +325,8 @@ impl Session {
     /// Whether what is typed goes to the list or the details: their window has the keys and they are in front of it.
     pub fn test_view_has_keys(&self) -> bool {
         let terminal = &self.state.terminal;
-        terminal.focused() && terminal.panel() == Panel::Run && self.state.tests_in_run_window() || self.launches.debug_keys && self.state.tests_in_debug_window()
+        // The run's program may have had them when its tests came to the front; an agent's beside the window keeps them.
+        if terminal.focused() { terminal.panel() == Panel::Run && self.state.test_view_shown() } else { self.launches.debug_keys && self.state.tests_in_debug_window() }
     }
 
     /// A run started: the view is of it alone from now on.

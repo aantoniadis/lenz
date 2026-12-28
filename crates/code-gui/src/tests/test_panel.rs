@@ -328,7 +328,11 @@ fn gui_the_debug_window_has_the_tests_of_a_debugged_run(cx: &mut TestAppContext)
     assert_eq!(chosen(&v, &f), "matches");
     v.simulate_event(MouseDownEvent { position: passes, button: MouseButton::Right, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Context { .. }))));
-    v.simulate_keystrokes("escape escape");
+    v.simulate_keystrokes("escape alt-1");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().debug().unwrap().tab), DebugTab::Variables, "the window's tabs by their numbers");
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Debug(code_core::session::DebugCommand::Tab(DebugTab::Tests)), cx));
+    draw(&mut v);
+    v.simulate_keystrokes("escape");
     assert!(!has_keys(&v, &f));
     // One column: the details are a tab of the window.
     let l = sized(&mut v, &f, 400.0, 600.0).unwrap();

@@ -576,6 +576,22 @@ fn a_debugged_run_has_its_tests_in_the_debug_window_and_ends_there() {
     assert!(!s.test_view_has_keys());
     s.set_debug_keys(true);
     assert!(s.test_view_has_keys());
+    // Its program had the keys when the list came to the front: they are the list's.
+    s.set_debug_keys(false);
+    s.dispatch(Command::Terminal(T::Show(Panel::Run)));
+    assert_eq!((tab(&s), s.state().terminal().focused(), s.test_view_has_keys()), (DebugTab::Output, true, false));
+    s.dispatch(Command::Debug(DebugCommand::Tab(DebugTab::Tests)));
+    assert!(s.test_view_has_keys());
+    assert_eq!(s.disabled(CommandId::SendSelectionToTerminal), Some("Open the test run's Output first"));
+    // An agent's panel beside the window has its own.
+    #[cfg(feature = "ai")]
+    {
+        s.state.settings.ai_features = true;
+        s.run_agent(crate::terminal::Program { program: "/bin/cat".into(), args: vec![], env: vec![], cwd: root.clone(), label: "Claude Code".into(), tap: None }, "claude");
+        s.set_debug_keys(true);
+        assert!(s.state().test_view_shown() && s.state().terminal().view(Panel::Agents).focused() && !s.test_view_has_keys());
+        s.dispatch(Command::Terminal(T::Focus(false)));
+    }
     // A tab the user is on stays.
     s.dispatch(Command::Relaunch(On::Session));
     s.dispatch(Command::Debug(DebugCommand::Tab(DebugTab::Console)));

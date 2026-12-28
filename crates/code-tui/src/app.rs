@@ -289,6 +289,9 @@ pub(crate) struct App {
     pub(crate) results_drag: Option<u32>,
     /// The results list's share of the panel's width while the line before its preview is dragged.
     pub(crate) results_list_drag: Option<u32>,
+    /// The left edge and the width that share is of.
+    pub(crate) results_list_room: (u16, u16),
+    pub(crate) test_panel: crate::test_panel::TestPanel,
     /// The terminal panel's share of the height while its heading is dragged.
     pub(crate) terminal_resize: Option<u32>,
     /// The columns of the agents' panel at a side while its edge is dragged.
@@ -296,7 +299,7 @@ pub(crate) struct App {
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     /// The dragged size when the button went down: a click that does not move it remembers nothing.
-    divider_from: u32,
+    pub(crate) divider_from: u32,
     /// The last text click (when, where) and how many came in a row there: two take the word, three its group.
     clicks: Option<(Instant, (u8, TabId, usize), u8)>,
     tree_click: Option<(Instant, PathBuf)>,
@@ -389,6 +392,8 @@ impl App {
             split_drag: None,
             results_drag: None,
             results_list_drag: None,
+            results_list_room: (0, 0),
+            test_panel: Default::default(),
             terminal_resize: None,
             agent_drag: None,
             scrollbar_drag: None,
@@ -629,7 +634,7 @@ impl App {
         self.sync_evaluate_window();
     }
     pub fn next_deadline(&self) -> Option<Instant> {
-        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due) }
+        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due).into_iter().chain(self.test_panel.clock).min() }
     }
     fn hover_current(&self, hover: Hover) -> bool {
         self.modal.is_none()
@@ -643,7 +648,9 @@ impl App {
                 })
     }
     pub fn tick(&mut self, now: Instant) -> bool {
-        let repaint = std::mem::take(&mut self.source_redraw);
+        // A run's time moves on.
+        let clock = self.test_panel.clock.take_if(|due| now >= *due).is_some();
+        let repaint = std::mem::take(&mut self.source_redraw) || clock;
         let Some(hover) = self.hover else {
             return repaint;
         };
@@ -1785,8 +1792,10 @@ impl App {
                 if self.modal.is_some() {
                     self.modal_key(key);
                 } else {
-                    if self.terminal_key(key) { return true; }
-                    if matches!(key.code, KeyCode::Char('q' | 'Q')) && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    let quits = matches!(key.code, KeyCode::Char('q' | 'Q')) && key.modifiers.contains(KeyModifiers::CONTROL);
+                    // Behind a run's tests no program takes that key.
+                    if !(quits && self.tests_have_keys()) && (self.test_panel_key(key) || self.terminal_key(key)) { return true; }
+                    if quits {
                         if key.modifiers.contains(KeyModifiers::SHIFT) { self.quit_all = true; } else { self.quit = true; }
                     } else { self.key(key); }
                 }
@@ -1802,6 +1811,7 @@ impl App {
                         self.dispatch(Command::TrustFocus(code_core::session::FocusMove::Reset));
                     }
                     self.edit_prompt(&text, false);
+                } else if self.tests_have_keys() {
                 } else if self.debug_evaluate_edit(lenz_content::field_edit::Command::Insert(text.clone())) {
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
@@ -3651,8 +3661,8 @@ impl App {
         if self.results_list_drag.is_some() {
             match event.kind {
                 MouseEventKind::Drag(MouseButton::Left) => {
-                    let r = self.layout.results_panel;
-                    self.results_list_drag = Some((u32::from(x.saturating_sub(r.x)) * 1000 / u32::from(r.width.max(1))).clamp(150, 850));
+                    let (left, width) = self.results_list_room;
+                    self.results_list_drag = Some((u32::from(x.saturating_sub(left)) * 1000 / u32::from(width.max(1))).clamp(150, 850));
                     return;
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
@@ -3701,6 +3711,7 @@ impl App {
         {
             let r = self.layout.results_panel;
             let now = u32::from(self.layout.results.width) * 1000 / u32::from(r.width.max(1));
+            self.results_list_room = (r.x, r.width);
             self.results_list_drag = Some(self.session.state().layout().results_list_permille.unwrap_or(now));
             self.divider_from = self.results_list_drag.unwrap_or(now);
             self.drag = None;
@@ -3730,7 +3741,10 @@ impl App {
             self.drag = None;
             return;
         }
-        if self.modal.is_none() && self.terminal_mouse(event) { return; }
+        // A selection dragged in a program's text stays its own over a run's tests.
+        let tests = self.modal.is_none() && self.terminal_drag.is_none() && self.layout.test_panel.area.contains(point);
+        if tests && self.test_panel_mouse(event) { return; }
+        if self.modal.is_none() && !tests && self.terminal_mouse(event) { return; }
         if event.kind == MouseEventKind::Moved {
             if matches!(
                 self.modal.as_ref().map(|m| &m.kind),
