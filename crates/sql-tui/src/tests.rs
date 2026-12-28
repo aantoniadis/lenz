@@ -516,6 +516,13 @@ fn click(app: &mut App, column: u16, row: u16) {
     settle(app);
 }
 
+/// Opens the list of chart kinds by its name in the side bar, and types `find`.
+fn choose_kind(app: &mut App, find: &str) {
+    screen(app, 100, 30);
+    click_control(app, &Command::ChooseChartKind);
+    keys(app, &find.chars().map(KeyCode::Char).collect::<Vec<_>>());
+}
+
 /// A click on the drawn control (the results heading's or the chart side bar's) that runs `command`.
 pub(crate) fn click_control(app: &mut App, command: &Command) {
     let Some((at, _)) = app.controls_at.iter().find(|(_, c)| c == command).cloned() else { panic!("{command:?} is drawn: {:?}", app.controls_at) };
@@ -722,9 +729,18 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     let plot = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
     let settings = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.chart.clone()).unwrap();
     // The side bar's rows change it: the kind forward, text refused as Y with its reason, a Y column off and on.
-    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Scatter));
-    assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter);
-    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Bar));
+    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Area));
+    assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Area);
+    // A click on its name lists every kind; typing finds one.
+    choose_kind(&mut app, "");
+    let rows = screen(&mut app, 100, 30);
+    assert!(sql_core::chart::Kind::ALL.iter().all(|k| shows(&rows, k.label())), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Esc]);
+    choose_kind(&mut app, "scat");
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!((plot(&app).unwrap().kind, app.sql.dialog()), (sql_core::chart::Kind::Scatter, None));
+    choose_kind(&mut app, "bar");
+    keys(&mut app, &[KeyCode::Enter]);
     let rows = screen(&mut app, 100, 30);
     assert!(rows.iter().any(|r| r.contains('█') || r.contains('▄')), "half-block bars: {rows:#?}");
     // The bar is short of rows: the Y columns are there, and the settings left out are a click away.
@@ -746,7 +762,8 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     let rows = screen(&mut app, 100, 36);
     assert!(shows(&rows, "■ Oslo") && shows(&rows, "■ Kyoto"), "the series' colours: {rows:#?}");
     click_control(&mut app, &Command::ChartSeries(None));
-    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Line));
+    choose_kind(&mut app, "line");
+    keys(&mut app, &[KeyCode::Down, KeyCode::Up, KeyCode::Enter]);
     assert_eq!(settings(&app).series, None);
     // Dates grouped by month, and how: offered beside X's other settings, and named over the axis.
     {
@@ -772,7 +789,7 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     }
     // The pointer over the plot reads its nearest values on the summary line.
     screen(&mut app, 100, 30);
-    let (at, _) = app.plot_at.expect("a plot");
+    let Some(crate::chart::Hit::Across(at, _)) = app.plot_at else { panic!("a plot") };
     app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: at.x + at.width / 2, row: at.y + 1, modifiers: KeyModifiers::NONE }));
     let rows = screen(&mut app, 100, 30);
     assert!(app.hover.is_some() && rows[28].contains("· total "), "{rows:#?}");
@@ -785,7 +802,10 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     assert_eq!(app.sql.notice(), Some(sql_core::chart::NOT_NUMERIC));
     keys(&mut app, &[KeyCode::Home]);
     assert_eq!(app.sql.dialog().cloned(), before);
-    keys(&mut app, &[KeyCode::Right]);
+    // Enter on the kind lists them all, and comes back.
+    keys(&mut app, &[KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('o'), KeyCode::Char('n'), KeyCode::Enter]);
+    assert_eq!((plot(&app).unwrap().kind, app.sql.dialog().cloned()), (sql_core::chart::Kind::Donut, before));
+    keys(&mut app, &[KeyCode::Right, KeyCode::Right, KeyCode::Right]);
     assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter, "drawn at once, behind the list");
     keys(&mut app, &[KeyCode::Esc]);
     assert_eq!(app.sql.dialog(), None);

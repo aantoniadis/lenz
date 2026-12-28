@@ -50,7 +50,7 @@ pub fn cell_w(font_size: f32) -> f32 { font_size * 0.6 }
 struct IconFont;
 impl gpui::Global for IconFont {}
 
-/// Lenz Icons, embedded: the codicons the windows draw ([`icons`]), and a histogram (CC BY 4.0; see
+/// Lenz Icons, embedded: the codicons the windows draw ([`icons`]), and chart glyphs (CC BY 4.0; see
 /// `LICENSE-FONTS`). Registered in the app's text system when first drawn, so icons never depend on installed fonts.
 /// Its glyphs are an em wide, on the baseline.
 pub fn icon_font(cx: &mut App) -> Font {

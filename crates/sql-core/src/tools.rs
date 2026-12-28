@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use code_core::session::{Command as Code, Session};
 
+use crate::chart::Kind;
 use crate::{
     Command, Dialog, Editor, Event, PickKind, PickRow, Prompt, PromptField, PromptKind, Ready, Results, Sql, Waiting, active_file, export,
     import::{self, Delimiter, Reader}, meta::{self, TableRef}, table, RUNNING, STALE_TARGETS,
@@ -46,6 +47,12 @@ pub(crate) struct Importing {
     rows: usize,
     pub(crate) stopping: bool,
     new_table: bool,
+}
+
+/// The chart kinds `filter` names.
+fn chart_kinds(filter: &str) -> impl Iterator<Item = Kind> {
+    let filter = filter.trim().to_lowercase();
+    Kind::ALL.into_iter().filter(move |k| k.label().to_lowercase().contains(&filter))
 }
 
 impl Sql {
@@ -113,10 +120,22 @@ impl Sql {
                 let ready = self.ready(&Command::Copy, editor);
                 ("Copy As".to_owned(), COPY_FORMATS.iter().map(|f| PickRow { label: f.label().to_owned(), detail: String::new(), ready }).collect())
             }
+            PickKind::ChartKind { .. } => {
+                let mut rows: Vec<PickRow> = chart_kinds(&p.filter).map(|k| row(k.label().to_owned(), k.about().to_owned())).collect();
+                if rows.is_empty() { rows.push(PickRow { label: "No kinds found".into(), detail: String::new(), ready: Err("Change the text above") }); }
+                ("Chart Kind".to_owned(), rows)
+            }
             PickKind::Sessions | PickKind::CompareData => self.pick_extra(p.kind)?,
         };
         let selected = p.selected.min(rows.len().saturating_sub(1));
         Some((title, rows, selected))
+    }
+
+    /// The list of chart kinds, on the shown chart's.
+    pub(crate) fn choose_chart_kind(&mut self, editing: bool, editor: &Session) {
+        let now = self.results(editor).and_then(Results::shown).and_then(|s| s.chart.as_ref()).map(|c| c.kind);
+        let selected = Kind::ALL.iter().position(|k| Some(*k) == now).unwrap_or(0);
+        self.dialog = Some(Dialog::Pick(crate::Pick { kind: PickKind::ChartKind { editing }, selected, filter: String::new() }));
     }
 
     /// The open list's selected row chosen.
@@ -142,6 +161,11 @@ impl Sql {
                 let Some(format) = COPY_FORMATS.get(p.selected).copied() else { return };
                 self.dialog = None;
                 self.copy_as(format, editor.session());
+            }
+            PickKind::ChartKind { editing } => {
+                let Some(kind) = chart_kinds(&p.filter).nth(p.selected) else { return };
+                self.dialog = editing.then_some(Dialog::Chart { selected: 0 });
+                self.apply(Command::ChartKind(kind), editor);
             }
             // Enter cancels the selected session's query; the list stays.
             PickKind::Sessions => self.session_action(false),

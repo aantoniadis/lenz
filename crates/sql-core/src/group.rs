@@ -126,7 +126,10 @@ impl Fixed {
                 let Some(Exact::Finite(negative, whole, fraction)) = parts(t) else { return None };
                 let mut units: i128 = 0;
                 for b in whole.bytes().chain(fraction.bytes()) { units = units.checked_mul(10)?.checked_add((b - b'0').into())?; }
-                Some(Self { units: if negative { -units } else { units }, scale: u32::try_from(fraction.len()).ok()? })
+                // As many decimals as were written, as PostgreSQL's sum has: 99.70 and 0.30 make 100.00.
+                let scale = t.trim().split_once('.').map_or(0, |(_, written)| written.len());
+                units = units.checked_mul(10i128.checked_pow(u32::try_from(scale - fraction.len()).ok()?)?)?;
+                Some(Self { units: if negative { -units } else { units }, scale: u32::try_from(scale).ok()? })
             }
             _ => None,
         }
@@ -233,6 +236,7 @@ mod tests {
     #[test]
     fn exact_numbers_sum_exactly() {
         assert_eq!(of(vec![exact("0.1"), exact("0.2"), Value::Integer(1)], Aggregate::Sum), exact("1.3"));
+        assert_eq!(of(vec![exact("99.70"), exact("-0.30"), exact("0.60")], Aggregate::Sum), exact("100.00"), "the decimals written");
         assert_eq!(of(vec![exact("-0.05"), exact("0.049")], Aggregate::Sum), exact("-0.001"));
         assert_eq!(of(vec![exact("12345678901234567890.01"), exact("0.99")], Aggregate::Sum), exact("12345678901234567891.00"));
         assert_eq!(of(vec![Value::Integer(i64::MAX), Value::Integer(1)], Aggregate::Sum), exact("9223372036854775808"), "past 64 bits");

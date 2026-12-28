@@ -253,6 +253,8 @@ pub enum Command {
     ShowTable,
     /// The shown chart drawn as this kind.
     ChartKind(chart::Kind),
+    /// Opens the list of chart kinds.
+    ChooseChartKind,
     /// The shown chart's X column.
     ChartX(usize),
     /// The shown chart's column whose values split its rows into series, or none.
@@ -265,6 +267,8 @@ pub enum Command {
     ChartSort(chart::Sort),
     /// Draws a bar chart's greatest categories, the rest as one, or all of them.
     ChartTop(Option<usize>),
+    /// How the chart's series share a place.
+    ChartStack(chart::Stack),
     /// Plot this column on the shown chart, or stop plotting it.
     ChartY(usize),
     /// Write the shown result to a file.
@@ -514,7 +518,7 @@ pub enum Move {
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
-    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ShowTable,
+    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ShowTable,
     Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows, Command::RevertEdits,
     Command::PreviewChanges, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
@@ -585,12 +589,14 @@ impl Command {
             Command::ChartResult => "Edit Chart…",
             Command::ShowTable => "Show Table",
             Command::ChartKind(_) => "Chart Kind",
+            Command::ChooseChartKind => "Chart Kind…",
             Command::ChartX(_) => "Chart X Column",
             Command::ChartSeries(_) => "Chart Series Column",
             Command::ChartValue(_) => "Chart Value",
             Command::ChartBy(_) => "Chart Dates By",
             Command::ChartSort(_) => "Chart Sort",
             Command::ChartTop(_) => "Chart Top Categories",
+            Command::ChartStack(_) => "Chart Stack",
             Command::ChartY(_) => "Chart Y Column",
             Command::ExportResult => "Export Result…",
             Command::MenuCycle(_) => "Change Value",
@@ -888,6 +894,8 @@ pub enum PickKind {
     Sessions,
     /// The connections to compare the selected table's data with.
     CompareData,
+    /// The kinds of chart; Edit Chart… comes back after one is chosen when it asked.
+    ChartKind { editing: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1733,7 +1741,8 @@ impl Sql {
                 _ => Err("Snippets is not open"),
             },
             Command::MenuCycle(_) => match (&self.dialog, self.choices(editor)) {
-                (Some(Dialog::Chart { .. }), Some((_, rows, at))) if at < 3 => rows[at].1,
+                (Some(Dialog::Chart { .. }), Some((_, rows, at)))
+                    if self.results(editor).and_then(Results::shown).and_then(|s| Some(at < s.chart.as_ref()?.settings(s.plot.as_ref()?).len())).unwrap_or(false) => rows[at].1,
                 (Some(Dialog::Compare(_)), Some((_, rows, at))) if at < 2 => rows[at].1,
                 (Some(Dialog::Export(_)), Some((_, rows, at))) if (1..3).contains(&at) => rows[at].1,
                 _ => Err("Nothing to change here"),
@@ -1807,14 +1816,14 @@ impl Sql {
             Command::ExtendTo { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
             Command::SelectRow(row) => shown.filter(|s| *row < s.order.len() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No such row"),
             Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
-            Command::ShowChart | Command::ChartResult => {
+            Command::ShowChart | Command::ChartResult | Command::ChooseChartKind => {
                 let s = shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).ok_or("No result rows to chart")?;
                 if *command == Command::ShowChart && s.plot.is_some() { return Err("The chart is shown"); }
                 if s.chart.is_some() { Ok(()) } else { chart::chartable(&s.rows) }
             }
             Command::ShowTable => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("The table is shown"),
             Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
-            | Command::ChartSort(_) | Command::ChartTop(_) => {
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) => {
                 let (s, plot, chart) = shown.and_then(|s| Some((s, s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
                 chart.setting_ready(command, &s.rows, plot)
             }
@@ -2211,15 +2220,16 @@ impl Sql {
                 self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((row, 0)), (row, s.rows.columns().len() - 1)));
             }
             Command::SelectAllValues => self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((0, 0)), (s.order.len() - 1, s.rows.columns().len() - 1))),
-            Command::ShowChart | Command::ChartResult => {
+            Command::ShowChart | Command::ChartResult | Command::ChooseChartKind => {
                 self.with_shown(editor.session(), |s| {
                     if s.chart.is_none() { s.chart = Some(s.first_chart()); }
                     s.replot();
                 });
                 if command == Command::ChartResult { self.dialog = Some(Dialog::Chart { selected: 0 }); }
+                if command == Command::ChooseChartKind { self.choose_chart_kind(false, editor.session()); }
             }
             Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
-            | Command::ChartSort(_) | Command::ChartTop(_) => self.with_shown(editor.session(), |s| {
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) => self.with_shown(editor.session(), |s| {
                 let Some(chart) = &mut s.chart else { return };
                 chart.set(&command);
                 s.replot();
@@ -2975,6 +2985,8 @@ impl Sql {
                 let (Some(chart), Some(plot)) = (&mut s.chart, &s.plot) else { return };
                 let settings = chart.settings(plot);
                 match settings.get(*selected) {
+                    // Enter on the kind lists them all; the arrows still step through.
+                    Some(chart::Setting::Kind) if cycle.is_none() => return self.choose_chart_kind(true, editor.session()),
                     Some(setting) => {
                         let p = chart.picker(*setting, s.rows.columns(), plot);
                         chart.set(if cycle == Some(false) { &p.back } else { &p.next });
@@ -3172,7 +3184,7 @@ impl Sql {
             Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
             Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
             Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
-            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
+            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets | PickKind::ChartKind { .. }) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
             Some(Dialog::Commands { filter, .. }) => Ok((TextField::MenuFilter, filter.as_str(), true)),
             Some(Dialog::Prompt(p)) => match p.fields.get(p.focus) {
                 Some(f) if f.choices.is_empty() => Ok((TextField::Prompt(p.focus), f.value.as_str(), true)),

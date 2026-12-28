@@ -241,7 +241,9 @@ pub struct App {
     controls_at: Vec<(Rect, Command)>,
     /// Where the last draw put the chart's plot, and the X value under the pointer there.
     plot_at: chart::PlotAt,
-    hover: Option<f64>,
+    /// The first line of a chart that scrolls, kept within it as it is drawn.
+    chart_first: usize,
+    hover: Option<sql_core::chart::Spot>,
     /// The panel's filter field, where the last draw put it.
     panel_field_at: Rect,
     /// The text field taking the keys at the last draw, where the last clicks in it were and how many, and the
@@ -296,6 +298,7 @@ impl App {
             tx_at: (Rect::default(), Vec::new()),
             controls_at: Vec::new(),
             plot_at: None,
+            chart_first: 0,
             hover: None,
             field_at: Rect::default(),
             panel_field_at: Rect::default(),
@@ -514,6 +517,11 @@ impl App {
         true
     }
 
+    /// The lines of the shown chart, if it is one that scrolls.
+    fn chart_lines(&self) -> Option<usize> {
+        self.sql.results(self.editor.session())?.shown()?.plot.as_ref()?.lines().map(<[String]>::len)
+    }
+
     fn result_key(&mut self, key: KeyEvent) {
         let Some(s_cursor) = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map(|s| s.cursor) else { return };
         let column = s_cursor.1;
@@ -530,6 +538,11 @@ impl App {
             _ => None,
         };
         let (ctrl, shift) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::SHIFT));
+        // A chart that scrolls takes the keys that would move in the table it covers.
+        if let (Some(to), Some(lines), false) = (to, self.chart_lines(), ctrl || shift) && let Some(first) = sql_core::chart::scroll(self.chart_first, lines, to) {
+            self.chart_first = first;
+            return;
+        }
         let command = match key.code {
             KeyCode::Char('c' | 'C') if ctrl => if shift { Command::CopyWithHeaders } else { Command::Copy },
             KeyCode::Char('a' | 'A') if ctrl => Command::SelectAllValues,
@@ -673,6 +686,10 @@ impl App {
                 return;
             }
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside && self.sql.dialog().is_none() => {
+                if self.chart_lines().is_some() {
+                    self.chart_first = if mouse.kind == MouseEventKind::ScrollDown { self.chart_first + 3 } else { self.chart_first.saturating_sub(3) };
+                    return;
+                }
                 let len = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map_or(0, |s| s.order.len());
                 let top = if mouse.kind == MouseEventKind::ScrollDown { self.grid.1 + 3 } else { self.grid.1.saturating_sub(3) };
                 self.grid.1 = top.min(len.saturating_sub(self.grid_page));
@@ -1234,7 +1251,7 @@ impl App {
             _ if s.rows.columns().is_empty() => {}
             // The grid's scroll stays as it was, for the table's return.
             _ if s.plot.is_some() => if let Some(plot) = &s.plot {
-                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, buf, content, p, &mut controls_at, &mut self.bar_edge);
+                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, &mut self.chart_first, buf, content, p, &mut controls_at, &mut self.bar_edge);
             },
             _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid, &mut self.cells_at)),
         }
@@ -1253,7 +1270,7 @@ impl App {
         self.tabs_at = tabs_at;
         self.controls_at = controls_at;
         // The pointer's value goes with the chart it was over.
-        if plot_at.is_none() || plot_at.map(|a| a.1) != self.plot_at.map(|a| a.1) { self.hover = None; }
+        if plot_at.is_none() || plot_at != self.plot_at { self.hover = None; }
         self.plot_at = plot_at;
         if let Some((at, page)) = grid { (self.grid, self.grid_page) = (at, page); }
     }

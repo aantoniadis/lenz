@@ -298,8 +298,8 @@ Lenz Icons (assets/fonts/LenzIcons.ttf) is adapted from the codicons icon font o
 Visual Studio Code, version 0.0.46-24, Copyright (c) Microsoft Corporation,
 https://github.com/microsoft/vscode-codicons
 
-Changes: subset to the glyphs Lenz draws, family renamed to "Lenz Icons", and a
-histogram glyph added at U+E000, and a blank glyph mapped to space and "m".
+Changes: subset to the glyphs Lenz draws, family renamed to "Lenz Icons",
+chart glyphs added from U+E000 on, and a blank glyph mapped to space and "m".
 
 The codicons font, and this adaptation of it, are licensed under the Creative
 Commons Attribution 4.0 International License (CC BY 4.0):
