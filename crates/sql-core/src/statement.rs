@@ -212,7 +212,7 @@ impl Statement {
 
     /// Whether column `column` names rows rather than measures them: its table's key or a reference, else, when no table
     /// says so (a join, a computed result), a name such as `id` or `customer_id`.
-    fn is_key(&self, column: usize) -> bool {
+    pub(crate) fn is_key(&self, column: usize) -> bool {
         match self.column_role(column) {
             Some(Role::Key(_) | Role::Reference(_)) => true,
             Some(Role::Column) => false,

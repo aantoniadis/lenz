@@ -17,6 +17,7 @@ pub mod chart;
 pub mod compare;
 pub mod connections;
 pub mod consoles;
+pub mod dash;
 pub mod dates;
 #[cfg(all(feature = "ai", unix))]
 pub mod agent;
@@ -474,6 +475,8 @@ pub enum Command {
     MoveMark { to: GridMove, extend: bool },
     /// Keep the shown chart with its statement as a file of the connection's charts: asks for its name.
     SaveChart,
+    /// What a dashboard can do.
+    Dash(dash::Dash),
     /// Move the selected saved chart's file to the trash.
     DeleteChart,
     /// The table with only the rows behind the chart's mark; the chart comes back with its mark.
@@ -584,7 +587,7 @@ pub const MENU: &[Command] = &[
     Command::NewConsole, Command::LocateConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::CompareSchemas,
     Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::Connect, Command::Disconnect, Command::ConnectionProblem, Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback, Command::Reload,
-    Command::History, Command::Snippets, Command::SaveSnippet, Command::SaveChart,
+    Command::History, Command::Snippets, Command::SaveSnippet, Command::SaveChart, Command::Dash(dash::Dash::AddTo), Command::Dash(dash::Dash::New),
     Command::About, Command::Quit,
 ];
 
@@ -604,7 +607,8 @@ pub fn menu_group(command: &Command) -> &'static str {
         Command::ChooseConnection | Command::AddConnection | Command::EditConnection | Command::DeleteConnection | Command::Connect
             | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
-        Command::History | Command::Snippets | Command::SaveSnippet | Command::SaveChart | Command::DeleteChart => "Library",
+        Command::History | Command::Snippets | Command::SaveSnippet | Command::SaveChart | Command::DeleteChart | Command::Dash(dash::Dash::AddTo | dash::Dash::New | dash::Dash::Delete) => "Library",
+        Command::Dash(_) => "Dashboard",
         Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
@@ -752,6 +756,7 @@ impl Command {
             Command::MarkChart(None) => "Clear Chart Mark",
             Command::MoveMark { .. } => "Move Chart Mark",
             Command::SaveChart => "Save Chart…",
+            Command::Dash(d) => d.label(),
             Command::DeleteChart => "Move Chart to Trash",
             Command::ShowTheseRows => "Show These Rows",
             Command::KeepResult => "Keep / Let Go of Result",
@@ -825,6 +830,7 @@ impl Command {
             Command::KeepResult => Some("k in the grid"),
             Command::ShowTheseRows => Some("r on the chart"),
             Command::SaveChart => Some("S on the chart"),
+            Command::Dash(d) => d.key(),
             _ => None,
         }
     }
@@ -985,6 +991,12 @@ pub enum PickKind {
     CompareData,
     /// The kinds of chart; Edit Chart… comes back after one is chosen when it asked.
     ChartKind { editing: bool },
+    /// The dashboards, to add a saved chart to one.
+    Dashboards,
+    /// The saved charts, to add one to the dashboard in front.
+    DashCharts,
+    /// How often the dashboard in front is read again.
+    DashEvery,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1033,6 +1045,12 @@ pub enum PromptKind {
     ColumnFilter { statement: u64, column: usize },
     /// End session `pid` on link `link`?
     Terminate { link: u64, pid: String },
+    /// A name for a new dashboard, with this chart in it.
+    NewDashboard { chart: Option<PathBuf> },
+    /// The words of the dashboard's text `tile`, or of a new one.
+    DashText { tile: Option<usize> },
+    /// The values of the dashboard's parameters, a field each.
+    DashValues { parameters: Vec<dash::file::Parameter> },
 }
 
 /// A dialog of fields, then its button and Cancel: [`Prompt::focus`] counts both.
@@ -1341,6 +1359,8 @@ pub struct Sql {
     diagramming: Option<work::Diagramming>,
     /// Compare Data on its way.
     data_compare: Option<work::DataCompare>,
+    /// The open dashboards.
+    dash: dash::Desk,
 }
 
 /// A schema compare on its way: its number, the connections it reads (each with its link serial, once written its
@@ -1423,7 +1443,7 @@ impl Sql {
             comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None, ai: false, terminal: false,
             #[cfg(all(feature = "ai", unix))]
             desk: agent::Desk::default(),
-            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None,
+            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None, dash: dash::Desk::default(),
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -1506,7 +1526,7 @@ impl Sql {
         let Some(at) = self.panel.selected() else { return Effect::None };
         match row.item {
             _ if row.expanded.is_some() => { if !self.panel.is_expanded(&row.id) { self.panel_toggle(at); } }
-            panel::Item::Console(_) | panel::Item::Chart(_) => return self.apply(Command::PanelActivate(at), editor),
+            panel::Item::Console(_) | panel::Item::Chart(_) | panel::Item::Dashboard(_) => return self.apply(Command::PanelActivate(at), editor),
             _ => {}
         }
         Effect::None
@@ -1524,7 +1544,7 @@ impl Sql {
                 self.describe(link, table, work::Then::Nothing);
             }
             if let Some(c) = id.strip_suffix("/schema") { self.open(c); }
-            if id.ends_with("/consoles") || id.ends_with("/charts") || self.connections.iter().any(|c| c.id == id) { self.panel.read_consoles(&self.consoles); }
+            if id == dash::FOLDER || id.ends_with("/consoles") || id.ends_with("/charts") || self.connections.iter().any(|c| c.id == id) { self.panel.read_consoles(&self.consoles); }
         }
         self.panel_dirty = true;
     }
@@ -1576,7 +1596,7 @@ impl Sql {
         self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none() || l.ending.is_some())
             || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
             || !self.reads.is_empty() || self.applying.is_some() || self.importing.is_some() || self.pending_run.is_some()
-            || self.diagramming.is_some() || self.data_compare.is_some() || self.agent_busy()
+            || self.diagramming.is_some() || self.data_compare.is_some() || self.agent_busy() || self.dash_busy()
     }
 
     /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
@@ -1975,7 +1995,7 @@ impl Sql {
             Command::PanelSelect(i) => self.panel.rows().get(*i).map(|_| ()).ok_or(NO_ROW),
             Command::PanelMenu(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
-                Some(r) if r.connection.is_empty() => Err("This row belongs to no connection"),
+                Some(r) if r.connection.is_empty() && !matches!(r.item, panel::Item::Dashboards | panel::Item::Dashboard(_)) => Err("This row belongs to no connection"),
                 Some(_) => Ok(()),
             },
             Command::PanelEdit(i) => match self.panel.rows().get(*i) {
@@ -1993,7 +2013,7 @@ impl Sql {
                 None => Err(NO_ROW),
                 Some(r) if r.expanded.is_some() => Ok(()),
                 Some(r) => match r.item {
-                    panel::Item::Console(_) | panel::Item::Chart(_) | panel::Item::Problem => Ok(()),
+                    panel::Item::Console(_) | panel::Item::Chart(_) | panel::Item::Dashboard(_) | panel::Item::Problem => Ok(()),
                     panel::Item::AddConnection => self.ready(&Command::AddConnection, editor),
                     panel::Item::Column(_) => Err("A column has nothing to open"),
                     _ => Err("Nothing to open here"),
@@ -2058,6 +2078,7 @@ impl Sql {
                 if s.plot.as_ref().is_some_and(|p| p.problem.is_some()) { return Err("This chart draws nothing yet"); }
                 active_file(editor).and_then(|f| self.connection_of(&f)).map(|_| ()).ok_or("This file has no connection")
             }
+            Command::Dash(d) => self.dash_ready(d, editor),
             Command::DeleteChart => {
                 let Some(panel::Item::Chart(file)) = self.panel.selected_row().map(|r| &r.item) else { return Err("Select a saved chart in the Database panel first") };
                 if !cfg!(target_os = "linux") { return Err("This platform has no trash Lenz SQL can use"); }
@@ -2459,6 +2480,7 @@ impl Sql {
                         self.area = Area::Editor;
                     }
                     panel::Item::Chart(path) => self.open_chart(&row.connection, path, editor),
+                    panel::Item::Dashboard(path) => self.dash_open(path, None, editor),
                     panel::Item::AddConnection => return self.apply(Command::AddConnection, editor),
                     panel::Item::Problem => return self.apply(Command::ConnectionProblem, editor),
                     _ => {}
@@ -2569,6 +2591,7 @@ impl Sql {
             }),
             Command::SaveChart => self.ask_chart_name(editor.session()),
             Command::DeleteChart => self.delete_chart(),
+            Command::Dash(d) => self.dash_run(d, editor),
             Command::ShowTheseRows => self.with_shown(editor.session(), Statement::show_marked),
             Command::KeepResult => {
                 self.with_shown(editor.session(), |s| s.kept = !s.kept);
@@ -2635,7 +2658,7 @@ impl Sql {
             let now = state.tabs().iter().find(|t| t.source() == file.as_path()).and_then(|t| state.view(t.id())).map(|v| v.snapshot().key());
             if now.as_ref() != Some(key) { self.mark = None; }
         }
-        if self.area == Area::Results && self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+        if self.area == Area::Results && self.board(editor.session()).is_none() && self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
         if self.area == Area::Panel && !self.panel.shown { self.area = Area::Editor; }
         // A file opened or closed may be a new console (Save As, Lenz Code's New File).
         if open != self.panel_open {
@@ -2660,6 +2683,7 @@ impl Sql {
         if terminal && !self.terminal && self.dialog.is_none() { (self.area, self.filtering) = (Area::Editor, false); }
         self.terminal = terminal;
         self.agent_sync(editor);
+        self.dash_sync(editor);
         self.tell(editor);
     }
 
@@ -2985,7 +3009,8 @@ impl Sql {
         let words: Vec<&str> = filter.split_whitespace().collect();
         let (first, last) = MENU.split_at(MENU.iter().position(|c| *c == Command::About).unwrap_or(MENU.len()));
         let agents = if self.ai { AGENT_MENU } else { &[] };
-        first.iter().chain(agents).chain(last).filter(|c| { let label = c.label().to_lowercase(); words.iter().all(|w| label.contains(w)) })
+        let page = if self.board(editor).is_some() { dash::MENU } else { &[] };
+        page.iter().chain(first).chain(agents).chain(last).filter(|c| { let label = c.label().to_lowercase(); words.iter().all(|w| label.contains(w)) })
             .map(|c| (c.clone(), self.ready(c, editor))).collect()
     }
 
@@ -2999,7 +3024,9 @@ impl Sql {
             Some(panel::Item::Relation(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Insert),
                 Command::GenerateSql(G::Update), Command::GenerateSql(G::Delete), Command::GenerateSql(G::Ddl), Command::ImportCsv],
             Some(panel::Item::View(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Ddl)],
-            Some(panel::Item::Chart(_)) => &[Command::DeleteChart],
+            Some(panel::Item::Chart(_)) => &[Command::Dash(dash::Dash::AddTo), Command::DeleteChart],
+            Some(panel::Item::Dashboard(_)) => return vec![Command::Dash(dash::Dash::Delete), Command::Dash(dash::Dash::New)],
+            Some(panel::Item::Dashboards) => return vec![Command::Dash(dash::Dash::New)],
             _ => return PANEL_MENU.iter().chain(&[Command::ImportCsvTable]).chain(agents).cloned().collect(),
         };
         own.iter().chain(PANEL_MENU).chain(agents).cloned().collect()
@@ -3067,7 +3094,7 @@ impl Sql {
     fn reopen(&mut self, c: &Connection, writes: bool) {
         // Dropped first: a DuckDB file is free again for the new process.
         self.links.retain(|l| l.connection.id != c.id);
-        if writes { self.agent_leaves(&c.id); }
+        if writes { self.agent_leaves(&c.id); self.dash_leaves(&c.id); }
         self.end_cursors(&c.name);
         self.failed.remove(&c.id);
         self.open_with(&c.id, writes);
@@ -3378,7 +3405,7 @@ impl Sql {
             Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
             Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
             Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
-            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets | PickKind::ChartKind { .. }) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
+            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets | PickKind::ChartKind { .. } | PickKind::DashCharts | PickKind::Dashboards) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
             Some(Dialog::Commands { filter, .. }) => Ok((TextField::MenuFilter, filter.as_str(), true)),
             Some(Dialog::Prompt(p)) => match p.fields.get(p.focus) {
                 Some(f) if f.choices.is_empty() => Ok((TextField::Prompt(p.focus), f.value.as_str(), true)),
@@ -3689,6 +3716,7 @@ impl Sql {
 
     fn apply_event(&mut self, event: Event) {
         let Some(event) = self.agent_event(event) else { return };
+        let Some(event) = self.dash_event(event) else { return };
         let serial = match &event {
             Event::Opened { connection, .. } | Event::Page { connection, .. } | Event::Failed { connection, .. }
                 | Event::Catalog { connection, .. } | Event::Transaction { connection, .. } => *connection,
@@ -3716,7 +3744,7 @@ impl Sql {
                 });
                 return;
             }
-            Event::Woke => return,
+            Event::Woke | Event::Due => return,
             Event::Tested { .. } => {
                 let Event::Tested { test, outcome, databases } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
@@ -3806,7 +3834,7 @@ impl Sql {
                 if all { self.fetch_next(at, statement); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke => {}
+            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke | Event::Due => {}
             Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);

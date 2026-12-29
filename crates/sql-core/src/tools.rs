@@ -126,6 +126,10 @@ impl Sql {
                 ("Chart Kind".to_owned(), rows)
             }
             PickKind::Sessions | PickKind::CompareData => self.pick_extra(p.kind)?,
+            PickKind::Dashboards | PickKind::DashCharts | PickKind::DashEvery => {
+                let (title, rows) = self.dash_rows(p.kind, &p.filter)?;
+                (title.to_owned(), rows.into_iter().map(|(label, detail, ready)| PickRow { label, detail, ready }).collect())
+            }
         };
         let selected = p.selected.min(rows.len().saturating_sub(1));
         Some((title, rows, selected))
@@ -173,6 +177,7 @@ impl Sql {
                 self.dialog = None;
                 self.start_data_compare(p.selected);
             }
+            PickKind::Dashboards | PickKind::DashCharts | PickKind::DashEvery => self.dash_choose(p.kind, p.selected, &p.filter, editor),
         }
     }
 
@@ -242,6 +247,7 @@ impl Sql {
                 match self.chart_file(file, name) { None => Err("Its connection is gone"), Some(f) if f.exists() => Err("There is a chart of this name"), Some(_) => Ok(()) }
             }
             PromptKind::ColumnFilter { .. } | PromptKind::Terminate { .. } => Ok(()),
+            PromptKind::NewDashboard { .. } | PromptKind::DashText { .. } | PromptKind::DashValues { .. } => self.dash_prompt_ready(p),
             PromptKind::Import { connection, table } => {
                 if p.fields.first().is_none_or(|f| f.value.trim().is_empty()) { return Err("Give the file to import"); }
                 if !self.import_path(&p.fields[0].value).is_file() { return Err("No such file"); }
@@ -256,6 +262,7 @@ impl Sql {
         if let Err(why) = self.prompt_ready(editor.session()) { self.notice = Some(why.into()); return; }
         let Some(Dialog::Prompt(p)) = self.dialog.take() else { return };
         match p.kind {
+            PromptKind::NewDashboard { .. } | PromptKind::DashText { .. } | PromptKind::DashValues { .. } => self.dash_submit(p, editor),
             PromptKind::Parameters(mut w) => {
                 let values: Vec<(String, String)> = p.fields.iter().map(|f| (f.label.clone(), f.value.trim().to_owned())).collect();
                 for (n, v) in &values { self.params.insert(n.clone(), v.clone()); }

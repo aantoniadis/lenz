@@ -11,6 +11,7 @@ use crate::{SqlWindow, open_window};
 mod chart_bench;
 #[cfg(all(feature = "ai", unix))]
 mod agent;
+mod dash;
 mod extras;
 mod fields;
 mod resize;

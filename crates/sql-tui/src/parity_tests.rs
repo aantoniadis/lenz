@@ -972,3 +972,51 @@ fn the_pane_and_chart_bar_menu_commands_end_alike_in_both_adapters(cx: &mut Test
     let end = *tui.sql.layout();
     assert_eq!((end.share, end.bar_shown), (Some(sql_core::layout::DEFAULT_SHARE + sql_core::layout::STEP), false));
 }
+
+/// What both must agree on of a dashboard: the file's text, its charts' order, places and lines, what is picked, pointed at,
+/// selected, over the page, and what stands in the heading.
+fn dashed(sql: &Sql, session: &Session) -> impl PartialEq + std::fmt::Debug + use<> {
+    let b = sql.board(session).expect("a dashboard");
+    let state = session.state();
+    let text = state.active().and_then(|t| state.view(t.id())).map(|v| { let s = v.snapshot(); s.copy_range(0..s.len_bytes()).unwrap() });
+    let places: Vec<_> = b.slots.iter().map(|s| (s.tile, s.x, s.width, s.height)).collect();
+    let lines: Vec<_> = (0..b.cells.len()).map(|i| (b.cells[i].title.clone(), b.line(i), b.cells[i].listed.len())).collect();
+    ((text, places, lines), (b.picks.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), b.at, b.selected, b.full, b.editing), (sql.area(), sql.dialog().cloned(), b.commands().to_vec()))
+}
+
+#[gpui::test]
+fn a_dashboard_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let ((gui_dir, gui_page), (tui_dir, tui_page)) = (crate::tests::dash::shop(), crate::tests::dash::shop());
+    let (base, path) = (gui_dir.path().to_owned(), gui_page.clone());
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_page.clone() };
+    gui.v.simulate_resize(size(px(1440.0), px(900.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_page.clone()));
+    let read = |sql: &Sql, session: &Session| sql.board(session).is_some_and(|b| b.cells.iter().all(|c| c.shown.is_some() && !c.reading));
+    gui.until(move |w, cx| read(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| read(&app.sql, app.editor.session()));
+    crate::tests::screen(&mut tui, 160, 48);
+    use KeyCode as K;
+    let (none, shift, ctrl) = (KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::CONTROL);
+    let steps: [(&str, Keys); 26] = [
+        ("right", vec![(K::Right, none)]), ("down", vec![(K::Down, none)]), ("home", vec![(K::Home, none)]), ("enter", vec![(K::Enter, none)]), ("right", vec![(K::Right, none)]), ("right", vec![(K::Right, none)]),
+        ("space", vec![(K::Char(' '), none)]), ("r", vec![(K::Char('r'), none)]), ("escape", vec![(K::Esc, none)]), ("escape", vec![(K::Esc, none)]),
+        ("e", vec![(K::Char('e'), none)]), ("-", vec![(K::Char('-'), none)]), ("shift-down", vec![(K::Down, shift)]), ("+", vec![(K::Char('+'), none)]), (">", vec![(K::Char('>'), none)]), ("b", vec![(K::Char('b'), none)]), ("s", vec![(K::Char('s'), none)]), ("delete", vec![(K::Delete, none)]),
+        ("ctrl-z", vec![(K::Char('z'), ctrl)]), ("ctrl-y", vec![(K::Char('y'), ctrl)]), ("ctrl-z", vec![(K::Char('z'), ctrl)]), ("escape", vec![(K::Esc, none)]),
+        ("t", vec![(K::Char('t'), none)]), ("f6", vec![(K::F(6), none)]), ("t", vec![(K::Char('t'), none)]), ("ctrl-s", vec![(K::Char('s'), ctrl)]),
+    ];
+    for (n, (gui_key, tui_key)) in steps.into_iter().enumerate() {
+        if gui_key.chars().count() == 1 { gui.v.simulate_input(gui_key) } else { gui.v.simulate_keystrokes(gui_key) }
+        tui_keys(&mut tui, &tui_key);
+        gui.until(move |w, cx| read(w.sql(), w.session(cx)));
+        settle_until(&mut tui, move |app| read(&app.sql, app.editor.session()));
+        crate::tests::screen(&mut tui, 160, 48);
+        let g = gui.window.read_with(&gui.v, |w, cx| format!("{:#?}", dashed(w.sql(), w.session(cx)))).unwrap();
+        let t = format!("{:#?}", dashed(&tui.sql, tui.editor.session()));
+        assert!(g == t, "after step {n}, {gui_key}:\n{}", g.lines().zip(t.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("GUI {a}\nTUI {b}")).collect::<Vec<_>>().join("\n"));
+    }
+    gui.settle();
+    assert_eq!(std::fs::read(gui_page).unwrap(), std::fs::read(tui_page).unwrap());
+}

@@ -29,6 +29,9 @@ pub enum Item {
     Charts,
     /// A saved chart's file.
     Chart(PathBuf),
+    /// The user's dashboards, of every connection.
+    Dashboards,
+    Dashboard(PathBuf),
     Schema,
     /// A server database's schema (namespace), by its name, holding its tables and views.
     Namespace(String),
@@ -127,6 +130,8 @@ impl Row {
             Item::Console(_) => ('\u{eae9}', s.keyword, None),
             Item::Charts => ('\u{eb03}', palette.accent, None),
             Item::Chart(_) => ('\u{ebe2}', s.number, None),
+            Item::Dashboards => ('\u{eacd}', palette.accent, None),
+            Item::Dashboard(_) => ('\u{eb23}', palette.accent, None),
             Item::Schema => ('\u{eace}', palette.dim, None),
             Item::Namespace(_) => ('\u{ea8b}', palette.dim, None),
             Item::Relation(_) => ('\u{ebb7}', palette.accent, None),
@@ -211,6 +216,7 @@ pub struct Panel {
     consoles: HashMap<String, Vec<String>>,
     /// The saved charts of each expanded connection, by its id.
     charts: HashMap<String, Vec<String>>,
+    dashboards: Vec<PathBuf>,
     path: Option<PathBuf>,
 }
 
@@ -220,7 +226,7 @@ impl Panel {
         let saved: Option<Saved> = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok());
         let (shown, width, expanded, hidden) = saved.map_or((true, WIDTH, BTreeSet::new(), BTreeMap::new()),
             |s| (s.shown, s.width.clamp(MIN_WIDTH, MAX_WIDTH), s.expanded, s.hidden));
-        Self { shown, width, expanded, hidden, selected: None, reveal: 0, filter: None, rows: Vec::new(), consoles: HashMap::new(), charts: HashMap::new(), path }
+        Self { shown, width, expanded, hidden, selected: None, reveal: 0, filter: None, rows: Vec::new(), consoles: HashMap::new(), charts: HashMap::new(), dashboards: Vec::new(), path }
     }
 
     pub fn rows(&self) -> &[Row] { &self.rows }
@@ -360,6 +366,7 @@ impl Panel {
             names.sort_by_key(|n| n.to_lowercase());
             names
         };
+        self.dashboards = crate::dash::files(&root.with_file_name(crate::dash::FOLDER), "toml");
         // Whether a connection has charts at all shows as soon as it is expanded.
         let charted: Vec<String> = if self.filter.is_some() { shown.clone() } else { self.expanded.iter().filter(|id| !id.contains('/')).cloned().collect() };
         self.charts = charted.into_iter().map(|c| { let names = files(root.join(&c).join(crate::saved::CHARTS)); (c, names) }).filter(|(_, names)| !names.is_empty()).collect();
@@ -381,6 +388,14 @@ impl Panel {
         let mut rows = Vec::new();
         if connections.is_empty() {
             rows.push(Row { id: "+".into(), depth: 0, label: "Add Connection…".into(), item: Item::AddConnection, connection: String::new(), expanded: None, problem: None, detail: String::new() });
+        }
+        if !self.dashboards.is_empty() {
+            let id = crate::dash::FOLDER;
+            rows.push(Row { id: id.into(), depth: 0, label: "Dashboards".into(), item: Item::Dashboards, connection: String::new(), expanded: Some(open(id)), problem: None, detail: String::new() });
+            for path in self.dashboards.iter().filter(|_| open(id)) {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                rows.push(Row { id: format!("{id}/{name}"), depth: 1, label: name, item: Item::Dashboard(path.clone()), connection: String::new(), expanded: None, problem: None, detail: String::new() });
+            }
         }
         let note = |id: String, depth, label: String, connection: &str| Row { id, depth, label, item: Item::Note, connection: connection.to_owned(), expanded: None, problem: None, detail: String::new() };
         for c in connections {

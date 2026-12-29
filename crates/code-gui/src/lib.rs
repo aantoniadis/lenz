@@ -1399,6 +1399,20 @@ impl ReaderView {
         if self.modal.is_none() { self.modal = Some(Modal::AppMenu { at: 0 }); cx.notify(); }
     }
 
+    /// Where a host's page goes that stands in place of a file's text: the focused pane under its tabs, in the window's
+    /// coordinates, as this frame lays it out. Read it once this view is laid out.
+    pub fn host_page(&self) -> Bounds<Pixels> {
+        let Some(g) = self.panes.iter().find(|g| g.pane == self.session.state().focused_pane()).or(self.panes.first()) else { return Bounds::default() };
+        let (left, right, bar) = g.bar;
+        let top = bar + tabs_h();
+        let upper = g.pane == 0 && self.panes.len() == 2 && self.session.state().split() == Some(Split::Rows);
+        let bottom = if upper { self.split_at } else { self.panel_top.min(self.body_bottom()) };
+        Bounds { origin: self.origin() + gpui::point(px(left), px(top)), size: gpui::size(px((right - left).max(0.0)), px((bottom - top).max(0.0))) }
+    }
+
+    /// The command a key runs in this view's keymap.
+    pub fn host_key(&self, ev: &KeyDownEvent) -> Option<CommandId> { self.key_command(ev) }
+
     /// What this view's status bar would say: its message, the caret's place and the room that place keeps.
     pub fn host_status(&self) -> (String, String, f32) { (self.session.status_message(), code_core::chrome::position_label(&self.session.status_position()), self.position_room()) }
 

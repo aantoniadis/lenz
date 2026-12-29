@@ -168,6 +168,7 @@ impl App {
         if self.sql.dialog().is_some() { return Vec::new(); }
         if self.sql.typing(session).is_some() { return vec![("Tab", "next column"), ("Enter", "keeps"), ("Esc", "drops")]; }
         if self.sql.filtering(session).is_some() { return vec![("Enter", "back to the rows")]; }
+        if let (Area::Results, Some(b)) = (self.sql.area(), self.sql.board(session)) { return b.keys().to_vec(); }
         match self.sql.area() {
             Area::Editor if shown.is_some() => vec![("F6", "results")],
             Area::Editor => Vec::new(),
@@ -185,7 +186,8 @@ impl App {
         let session = self.editor.session();
         let mut parts = Parts::default();
         if self.starting() { parts.page = Some(self.start_page(area, p).0); }
-        if session.state().active().is_none() { return (parts, Vec::new()); }
+        // A dashboard runs from its own heading.
+        if session.state().active().is_none() || self.sql.board(session).is_some() { return (parts, Vec::new()); }
         let quiet = style(p.dim, p.header_bg);
         let ink = |ready: bool| style(if ready { p.fg } else { p.dim }, p.header_bg);
         let ready = |c: &Command| self.sql.ready(c, session).is_ok();

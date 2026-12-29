@@ -32,6 +32,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod bars;
 mod chart;
+mod dash;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "gui-test"))]
@@ -246,6 +247,8 @@ pub struct App {
     hover: Option<sql_core::chart::Spot>,
     /// Whether a mark on the chart is being dragged.
     marking: bool,
+    /// The dashboard's page.
+    page: dash::Page,
     /// The panel's filter field, where the last draw put it.
     panel_field_at: Rect,
     /// The text field taking the keys at the last draw, where the last clicks in it were and how many, and the
@@ -303,6 +306,7 @@ impl App {
             chart_first: 0,
             hover: None,
             marking: false,
+            page: dash::Page::default(),
             field_at: Rect::default(),
             panel_field_at: Rect::default(),
             field_clicks: None,
@@ -384,6 +388,7 @@ impl App {
         let agent = self.sql.area() == Area::Editor && self.editor.session().state().terminal().focused();
         if let Some(command) = host_command(key).filter(|c| !agent || c.from_terminal()) { return self.command(if command == Command::Run { self.sql.run_key(self.editor.session()) } else { command }); }
         match self.sql.area() {
+            Area::Results if self.sql.board(self.editor.session()).is_some() => self.page_key(key),
             Area::Results => self.result_key(key),
             Area::Panel => self.panel_key(key),
             Area::Editor => if !self.start_key(key) { self.editor.0.handle(Event::Key(key)); },
@@ -511,7 +516,7 @@ impl App {
                     Item::Connection(_) if mouse.column == mark && mark > at.x + 1 => Command::PanelEdit(i),
                     _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
                     _ if row.expanded.is_some() => Command::PanelActivate(i),
-                    Item::Console(_) | Item::Chart(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
+                    Item::Console(_) | Item::Chart(_) | Item::Dashboard(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
                     _ => Command::PanelSelect(i),
                 };
                 self.command(command);
@@ -673,6 +678,9 @@ impl App {
             _ => {}
         }
         if self.panel_mouse(mouse) { return; }
+        // A page in the pane leaves its heading's free part to the pane's size.
+        let grip = mouse.row == self.pane_at.y && !self.controls_at.iter().any(|(r, _)| r.contains((mouse.column, mouse.row).into()));
+        if self.sql.dialog().is_none() && !self.dragging && !grip && self.page_mouse(mouse) { return; }
         // The transaction bar's Commit and Rollback.
         let (bar, buttons) = &self.tx_at;
         if self.sql.dialog().is_none() && !bar.is_empty() && mouse.row == bar.y && mouse.column >= bar.x && mouse.column < bar.right() {
@@ -1042,7 +1050,9 @@ impl App {
             }
             _ => { self.tx_at = (Rect::default(), Vec::new()); area }
         };
-        let shown = self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty());
+        // A dashboard is a page in place of its file's text, or in the pane's place under it.
+        let (dashed, covers) = (self.sql.board(self.editor.session()).is_some(), self.sql.page_covers(self.editor.session()));
+        let shown = !covers && (dashed || self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty()));
         let empty = self.sql.connections().is_empty() && !self.starting();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
         self.pane_room = area.height;
@@ -1060,15 +1070,28 @@ impl App {
         self.controls_at.clear();
         self.bar_edge = Rect::default();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
-        let (mut parts, commands) = self.parts(code, p);
-        parts.under = view.bottom() - code.bottom();
-        let tools = self.editor.0.draw(frame, view, focused, parts);
+        self.page.at = Rect::default();
+        let under = Rect { y: code.y + code.height.min(1), height: code.height.saturating_sub(1), ..code };
+        let mut files = Some(self.editor.0.files()).filter(|f| !f.is_empty() && f.intersection(code) == *f).unwrap_or(under);
+        let (mut tools, mut commands) = (Vec::new(), Vec::new());
+        // A page is as large as the view's files: drawn again when that is another size than the last time.
+        for again in [covers, false] {
+            let mut parts;
+            (parts, commands) = self.parts(code, p);
+            parts.under = view.bottom() - code.bottom();
+            if covers { parts.page = Some(self.page_over(files, view, p)); }
+            tools = self.editor.0.draw(frame, view, focused, parts);
+            let now = self.editor.0.files();
+            if !again || now == files || now.is_empty() { break; }
+            files = now;
+        }
         if !self.tx_at.0.is_empty() && let Some((name, tx)) = self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
             self.draw_tx(frame.buffer_mut(), self.tx_at.0, &name, tx, p);
         }
         self.bars_at.extend(tools.into_iter().zip(commands).map(|(r, c)| (r, bars::Press::Sql(c))));
         self.place_start(code, p);
-        if shown { self.draw_results(frame.buffer_mut(), pane, p); }
+        if dashed && shown { self.draw_page(frame.buffer_mut(), pane, p); }
+        else if shown { self.draw_results(frame.buffer_mut(), pane, p); }
         else if !pane.is_empty() {
             fill(frame.buffer_mut(), pane, style(p.fg, p.header_bg));
             let title = " No connections yet ";

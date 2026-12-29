@@ -152,6 +152,8 @@ pub struct Chart {
     pub stack: Stack,
     /// The Y column that X took, and its place among them.
     pub aside: Option<(usize, usize)>,
+    /// Periods the X axis reaches over at least, by number: the charts of a dashboard share theirs.
+    pub span: Option<(i64, i64)>,
 }
 
 /// A setting stepped through its choices; the Y columns are ticked instead.
@@ -307,6 +309,12 @@ pub struct Plot {
     pub value: Option<Aggregate>,
     /// The calendar period X counts, when it does.
     pub period: Option<Period>,
+    /// Which of the theme's series colours each series or slice has, where it is not its place's.
+    pub tint: Vec<usize>,
+    /// Its titles stand beside it already: only the names of two Y axes are drawn.
+    pub bare: bool,
+    /// The number of the first period on X.
+    pub first: i64,
     /// Whether the X column holds dates, so they can be grouped by period.
     pub dates: bool,
     /// Whether a date drawn has a time of day, which its label then shows.
@@ -414,7 +422,7 @@ pub fn short(v: f64) -> String {
 }
 
 /// A number in full, without the digits a float adds of its own.
-fn plain(v: f64) -> String {
+pub(crate) fn plain(v: f64) -> String {
     if v != 0.0 && (v.abs() < 1e-6 || v.abs() >= 1e15) { return format!("{v:e}"); }
     let s = format!("{v:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -511,7 +519,7 @@ impl Chart {
     pub fn plotted(&self) -> &[usize] { &self.ys[..if self.kind.single() { self.ys.len().min(1) } else { self.ys.len() }] }
 
     /// The column that splits the rows, for a kind that has series.
-    fn split(&self) -> Option<usize> { self.series.filter(|_| self.kind.uses().contains(&Setting::Series)) }
+    pub(crate) fn split(&self) -> Option<usize> { self.series.filter(|_| self.kind.uses().contains(&Setting::Series)) }
 
     /// Whether the series stand on each other, and as parts of 100.
     fn stacked(&self) -> Option<bool> {
@@ -737,6 +745,7 @@ impl Chart {
         if let Some(period) = period && !places.is_empty() {
             // Every period from the first to the last, so one without rows keeps its place.
             let (first, last) = range(places.iter().map(|(_, (_, n))| *n));
+            let (first, last) = self.span.map_or((first, last), |(a, b)| (first.min(a as f64), last.max(b as f64)));
             if last - first >= MAX_CATEGORIES as f64 {
                 problem = problem.or(Some(TOO_MANY_PERIODS));
                 places.clear();
@@ -836,7 +845,7 @@ impl Chart {
         let partial = if rows.truncated { Some(Partial::Bound(rows.len())) } else if rows.more || rows.cut { Some(Partial::Fetched(rows.len())) } else { None };
         Plot {
             kind: self.kind, shape, series, axis, x, y: if percent { (0.0, 100.0) } else { nice(pad(y), 5) }, second, percent, plotted, more,
-            more_series: parts.more, value: grouping.then_some(how), period, dates, times, titles: (titles.0, titles.1), partial, shift: shift.unwrap_or(0.0), problem,
+            more_series: parts.more, value: grouping.then_some(how), period, tint: Vec::new(), bare: false, first: first_period, dates, times, titles: (titles.0, titles.1), partial, shift: shift.unwrap_or(0.0), problem,
         }
     }
 
@@ -985,7 +994,7 @@ fn stack(series: &mut [Series], fill: bool, percent: bool) {
 }
 
 /// `value` as the pointer shows it: every digit when it is exact.
-fn full(value: &Value, or: f64) -> String { match value { Value::Integer(_) | Value::Decimal(_) => value.display().into_owned(), _ => plain(or) } }
+pub(crate) fn full(value: &Value, or: f64) -> String { match value { Value::Integer(_) | Value::Decimal(_) => value.display().into_owned(), _ => plain(or) } }
 
 /// The parts in whole percents that add up to 100: the ones rounded down the most get what is left.
 fn percents(parts: &[f64]) -> Vec<String> {
@@ -1114,6 +1123,9 @@ impl Plot {
     /// What value `i` under the pointer is of.
     pub fn name(&self, i: usize) -> &str { match self.shape { Shape::Axes => self.series.get(i).map_or("", |s| &s.name), _ => &self.titles.0 } }
 
+    /// The axes' titles to draw, Y then X: none when they stand beside the chart already.
+    pub fn drawn_titles(&self) -> (&str, &str) { if self.bare && self.second.is_none() { ("", "") } else { (&self.titles.0, &self.titles.1) } }
+
     /// Series `i`'s points in the runs a line is drawn through: it stops at a period without a value.
     pub fn runs(&self, i: usize) -> impl Iterator<Item = &[(f64, f64)]> {
         let whole = self.period.is_none();
@@ -1228,7 +1240,7 @@ impl Plot {
     /// Series or slice `i`'s colour: dim for the one that stands for several.
     pub fn color(&self, palette: &Palette, i: usize) -> u32 {
         let other = match &self.shape { Shape::Slices(s) => s.slices.get(i).is_some_and(|s| s.other), _ => self.series.get(i).is_some_and(|s| s.other) };
-        if other { palette.dim } else { color(palette, i) }
+        if other { palette.dim } else { color(palette, self.tint.get(i).copied().unwrap_or(i)) }
     }
 
     /// Y column `n`'s colour, where its values have one.
@@ -1295,12 +1307,15 @@ fn every(names: &[String], whole: bool, band: f64) -> usize {
     (wants / band.max(0.1)).ceil().max(1.0) as usize
 }
 
+/// How many colours there are for series.
+pub const COLORS: usize = 7;
+
 /// Series `i`'s colour from the theme: its accent, then the terminal palette's yellow, blue, green, magenta, red and
 /// cyan, so ordered that neighbours, the last and first included, differ in both bundled themes to readers with a
 /// colour deficiency too.
 pub fn color(palette: &Palette, i: usize) -> u32 {
     let t = &palette.terminal;
-    [palette.accent, t[3], t[4], t[2], t[5], t[1], t[6]][i % 7]
+    [palette.accent, t[3], t[4], t[2], t[5], t[1], t[6]][i % COLORS]
 }
 
 #[cfg(test)]

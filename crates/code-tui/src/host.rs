@@ -14,7 +14,8 @@ use crate::app::{App, Prompt};
 pub struct Parts {
     /// Buttons for the end of the tabs.
     pub tools: Vec<(String, Style)>,
-    /// A page over the view's files, of their size, under its dialogs: the host's start screen.
+    /// A page over the view's files, of their size, under its dialogs: the host's start screen, or, at its area within
+    /// the view, a page in place of a file's text.
     pub page: Option<Buffer>,
     /// The rows at the bottom that the host draws itself, but beside an agents' panel at a side, which goes down to the end.
     pub under: u16,
@@ -85,6 +86,15 @@ impl Editor {
         crate::projects::draw_offscreen(frame, &mut self.app, area, focused);
         self.app.layout.host_tools.iter().map(|r| Rect { x: r.x + area.x, y: r.y + area.y, ..*r }).collect()
     }
+
+    /// The focused pane's room under its tabs at the last draw, in the host's coordinates.
+    pub fn files(&self) -> Rect {
+        let r = self.app.layout.files;
+        Rect { x: r.x + self.area.x, y: r.y + self.area.y, ..r }
+    }
+
+    /// The command `key` runs in the view's keymap.
+    pub fn command_for(&self, key: crossterm::event::KeyEvent) -> Option<CommandId> { self.app.session.keymap().command(&crate::app::key_press(key)?) }
 
     /// Runs one of the view's commands, as its key does.
     pub fn run(&mut self, id: CommandId) { self.app.run_command(id); }

@@ -76,7 +76,7 @@ pub(crate) fn draw(sql: &Sql, session: &code_core::session::Session, s: &Stateme
         (Rect::default(), area)
     };
     if !bar.is_empty() { side_bar(sql, session, s, c, plot, buf, bar, side.is_some(), p, at); }
-    draw_plot(buf, chart_area, plot, (hover, s.mark.as_ref().map(|m| &m.0)), first, p)
+    draw_plot(buf, chart_area, plot, (hover, s.mark.as_ref().map_or(&[], |m| std::slice::from_ref(&m.0))), first, p)
 }
 
 /// The way to the settings the side bar has no room for.
@@ -240,9 +240,9 @@ fn ticks_in(range: (f64, f64), lines: u16) -> Vec<f64> {
 
 /// The plot in `area`, each shape in its own way. `first` is the first line of one that scrolls, kept within it.
 /// Returns where it went, for the pointer; none when there is nothing to point at, which it says.
-pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (hover, mark): (Option<Spot>, Option<&Marked>), first: &mut usize, p: &Palette) -> PlotAt {
+pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (hover, marks): (Option<Spot>, &[Marked]), first: &mut usize, p: &Palette) -> PlotAt {
     let hit = draw_shape(buf, area, plot, hover, first, p)?;
-    if let Some(mark) = mark { show_mark(buf, area, plot, hit, mark, p); }
+    if !marks.is_empty() { show_marks(buf, area, plot, hit, marks, p); }
     Some(hit)
 }
 
@@ -264,7 +264,7 @@ fn draw_shape(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, fi
 /// The Y title over round Y ticks with faint rules, the series (braille lines and points, half-block bars and areas, in
 /// the theme's series colours), the X labels (every category when they fit) and the X title.
 fn draw_axes(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, p: &Palette) -> PlotAt {
-    let y_title = &plot.titles.0;
+    let y_title = plot.drawn_titles().0;
     let dim = style(p.dim, p.bg);
     let body_h = area.height - 2;
     let ys = ticks_in(plot.y, body_h);
@@ -390,13 +390,13 @@ fn draw_strokes(buf: &mut Buffer, plot_at: Rect, plot: &Plot, p: &Palette) {
 /// The X labels on the last row, never over each other: every category when they fit, else round values. The X title
 /// follows them at the right, or ends the first row from `over` on when they leave it no room.
 fn x_labels(buf: &mut Buffer, area: Rect, plot: &Plot, col_of: &dyn Fn(f64) -> f64, width: u16, over: Option<u16>, p: &Palette) {
-    let title = &plot.titles.1;
+    let title = plot.drawn_titles().1;
     let dim = style(p.dim, p.bg);
     let labels_at = row(area, area.height - 1);
     let title_w = title.width() as u16;
     let title_x = labels_at.right().saturating_sub(title_w + 1).max(labels_at.x);
     // Round values can do without the last; each category is wanted.
-    let room_for_title = !matches!(plot.axis, Axis::Labels(_));
+    let room_for_title = !matches!(plot.axis, Axis::Labels(_)) && title_w > 0;
     let mut end = labels_at.x;
     let mut label = |buf: &mut Buffer, center: f64, text: &str, room: usize| {
         let text = clip(text, room.max(1));
@@ -437,7 +437,7 @@ fn scrolled(first: &mut usize, lines: usize, shown: usize) -> Option<String> {
 fn draw_lines(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, first: &mut usize, p: &Palette) -> PlotAt {
     let dim = style(p.dim, p.bg);
     let names = plot.lines()?;
-    let (value_title, name_title) = &plot.titles;
+    let (value_title, name_title) = plot.drawn_titles();
     let label_w = names.iter().map(|n| n.width()).max().unwrap_or(1).min(usize::from(area.width / 3)).max(1) as u16;
     if area.width < label_w + 8 { return None; }
     put(buf, row(area, 0), &format!(" {name_title}"), dim);
@@ -529,7 +529,7 @@ fn draw_slices(buf: &mut Buffer, area: Rect, plot: &Plot, s: &Slices, hover: Opt
     let value_w = widest(&values);
     let small = place.is_none();
     let (pie, list) = place.unwrap_or((Rect { height: 1, ..body }, Rect { y: body.y + 1, height: body.height - 1, ..body }));
-    put(buf, row(area, 0), &format!(" {} by {}{}", plot.titles.0, plot.titles.1, if small { " · too small for a pie" } else { "" }), dim);
+    put(buf, row(area, 0), &format!(" {}{}", if plot.bare { String::new() } else { format!("{} by {}", plot.titles.0, plot.titles.1) }, if small && !plot.bare { " · too small for a pie" } else { "" }), dim);
     let hole = if donut { chart::HOLE } else { 0.0 };
     let mut round = None;
     if small {
@@ -589,7 +589,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<
     let scale_w = (lo.width() + hi.width() + 10) as u16;
     let cut = g.cells.first().map_or(0, Vec::len) - columns;
     let cut = if cut > 0 { format!(" · {cut} more at the right") } else { String::new() };
-    put(buf, Rect { width: area.width.saturating_sub(scale_w), ..row(area, 0) }, &clip(&format!(" {}{more}{cut}", plot.titles.0), usize::from(area.width.saturating_sub(scale_w))), dim);
+    put(buf, Rect { width: area.width.saturating_sub(scale_w), ..row(area, 0) }, &clip(&format!(" {}{more}{cut}", plot.drawn_titles().0), usize::from(area.width.saturating_sub(scale_w))), dim);
     if scale_w < area.width {
         let x = area.right() - scale_w;
         put(buf, Rect { x, width: lo.width() as u16, ..row(area, 0) }, &lo, dim);
@@ -642,7 +642,7 @@ fn glyph(c: char) -> Option<[u8; 5]> {
 /// One value in large digits where there is room, with its period over it and its change under it.
 fn draw_number(buf: &mut Buffer, area: Rect, plot: &Plot, n: &Number, p: &Palette) {
     let dim = style(p.dim, p.bg);
-    put(buf, row(area, 0), &format!(" {}", plot.titles.0), dim);
+    put(buf, row(area, 0), &format!(" {}", plot.drawn_titles().0), dim);
     let digits: Option<Vec<[u8; 5]>> = n.value.chars().map(glyph).collect();
     let count = n.value.chars().count() as u16;
     let extra = u16::from(n.label.is_some()) + u16::from(n.change.is_some());
@@ -714,22 +714,23 @@ pub(crate) fn lines_shown(at: PlotAt) -> Option<usize> {
     match at? { Hit::Down { at, band, .. } | Hit::Cells { at, band, .. } => Some(usize::from(at.height / band.max(1)).max(1)), Hit::Across(..) | Hit::Slices { .. } => None }
 }
 
-/// Fades what `mark` leaves out of the plot drawn at `hit` in `area`, and shades the marked part of an X axis.
-fn show_mark(buf: &mut Buffer, area: Rect, plot: &Plot, hit: Hit, mark: &Marked, p: &Palette) {
-    let columns = match hit {
+/// Fades what `marks` leave out of the plot drawn at `hit` in `area`, and shades the marked parts of an X axis.
+fn show_marks(buf: &mut Buffer, area: Rect, plot: &Plot, hit: Hit, marks: &[Marked], p: &Palette) {
+    // The columns each marks on an X axis, none for a mark that is of a series alone.
+    let columns: Vec<Option<Range<u16>>> = marks.iter().map(|mark| match hit {
         Hit::Across(r, x) => plot.mark_span(mark).map(|(a, b)| {
             let column = |v: f64| (f64::from(r.x) + (v - x.0) / span(x) * f64::from(r.width)).clamp(f64::from(r.x), f64::from(r.right() - 1));
             let from = column(a).floor() as u16;
             from..(column(b).ceil() as u16).max(from + 1)
         }),
         _ => None,
-    };
-    let others: Vec<u32> = mark.series.map_or(Vec::new(), |one| (0..plot.series.len()).filter(|i| *i != one).map(|i| plot.color(p, i)).collect());
+    }).collect();
+    let others: Vec<u32> = if marks.iter().all(|m| m.series.is_some()) { (0..plot.series.len()).filter(|i| !marks.iter().any(|m| m.series == Some(*i))).map(|i| plot.color(p, i)).collect() } else { Vec::new() };
     let shade = mix(p.bg, p.accent, 0.18);
     for y in area.y..area.bottom() {
         for x in area.x..area.right() {
             let Some(spot) = under(plot, hit, x, y) else { continue };
-            let within = columns.as_ref().map_or_else(|| mark.holds(spot), |c| c.contains(&x));
+            let within = marks.iter().zip(&columns).any(|(m, c)| c.as_ref().map_or_else(|| m.holds(spot), |c| c.contains(&x)));
             let cell = &mut buf[(x, y)];
             let faded = |c: Color| match c {
                 Color::Rgb(r, g, b) => {
@@ -739,7 +740,7 @@ fn show_mark(buf: &mut Buffer, area: Rect, plot: &Plot, hit: Hit, mark: &Marked,
                 other => other,
             };
             cell.fg = faded(cell.fg);
-            cell.bg = if within && columns.is_some() && cell.bg == Color::from_u32(p.bg) { Color::from_u32(shade) } else { faded(cell.bg) };
+            cell.bg = if within && columns.iter().any(Option::is_some) && cell.bg == Color::from_u32(p.bg) { Color::from_u32(shade) } else { faded(cell.bg) };
         }
     }
 }
@@ -785,7 +786,7 @@ mod tests {
     fn drawn(plot: &Plot, w: u16, h: u16, hover: Option<Spot>, first: &mut usize) -> (Vec<String>, PlotAt) {
         let area = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(area);
-        let at = draw_plot(&mut buf, area, plot, (hover, None), first, &lenz_content::theme::DARCULA);
+        let at = draw_plot(&mut buf, area, plot, (hover, &[]), first, &lenz_content::theme::DARCULA);
         ((0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect(), at)
     }
 

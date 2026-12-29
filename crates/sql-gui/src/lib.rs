@@ -19,6 +19,7 @@ use lenz_content::field_edit::{Command as FieldEdit, Cursor};
 use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Field, Form, GridMove, Move, Probe, Results, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
 
 mod chart;
+mod dash;
 mod diagram;
 mod frame;
 mod glyphs;
@@ -211,7 +212,7 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 font_size: fonts.font_size,
                 chart_frame: Default::default(),
                 chart_hover: None,
-                marking: false,
+                marking: false, page: dash::Page::default(),
                 field_boxes: Default::default(),
                 field_drag: None,
                 diagram_scroll: (0.0, 0.0),
@@ -325,6 +326,8 @@ pub struct SqlWindow {
     chart_hover: Option<sql_core::chart::Spot>,
     /// Whether a mark on the chart is being dragged.
     marking: bool,
+    /// The dashboard's page.
+    pub(crate) page: dash::Page,
     /// The text fields the last paint drew, with the caret each was drawn with: clicks find their characters there.
     field_boxes: FieldBoxes,
     /// A drag from a click in a text field: the field and its selection's anchor.
@@ -487,7 +490,12 @@ impl SqlWindow {
             return true;
         }
         // Keys went back to Lenz Code's view by a click there.
-        if self.sql.area() != Area::Editor && !self.focus.is_focused(window) { self.command(Command::SwitchArea, window, cx); }
+        // Over a page there is no text for them: they come back to the page.
+        if self.sql.area() != Area::Editor && !self.focus.is_focused(window) {
+            let paged = self.sql.page_covers(self.session(cx)) && !self.session(cx).state().terminal().focused();
+            if !paged || self.sql.area() == Area::Panel { self.command(Command::SwitchArea, window, cx); }
+            if paged { self.focus.focus(window, cx); }
+        }
         if self.sql.filtering(self.session(cx)).is_some() {
             match key {
                 "escape" | "enter" => self.command(Command::EndFilter, window, cx),
@@ -519,6 +527,7 @@ impl SqlWindow {
             self.command(command, window, cx);
             return true;
         }
+        if self.sql.area() == Area::Results && self.sql.board(self.session(cx)).is_some() { self.page_key(event, window, cx); return true; }
         if self.sql.area() == Area::Results { return self.result_key(key, typed, (ctrl, k.modifiers.shift), window, cx); }
         if self.sql.area() == Area::Panel { return self.panel_key(event, window, cx); }
         false
@@ -606,7 +615,7 @@ impl SqlWindow {
             Item::Connection(_) if (mark - 0.5 * char_w..mark + 1.5 * char_w).contains(&x) => Command::PanelEdit(i),
             _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
             _ if row.expanded.is_some() => Command::PanelActivate(i),
-            Item::Console(_) | Item::Chart(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
+            Item::Console(_) | Item::Chart(_) | Item::Dashboard(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
             _ => Command::PanelSelect(i),
         };
         self.command(command, window, cx);
@@ -2179,7 +2188,11 @@ impl Render for SqlWindow {
         (self.panel_x, self.panel_w) = (total_w - panel_w, panel_w);
         // Lenz Code's view lays out and places its own painted buttons in the room left of the panel and above the
         // pane, not the window.
-        let editor_h = (body_h - self.pane_h - EDGE).max(0.0);
+        // A dashboard is a page in place of its file's text, or in the pane's place under it.
+        let (dashed, covers) = (self.sql.board(self.session(cx)).is_some(), self.sql.page_covers(self.session(cx)));
+        if !dashed { self.page = dash::Page::default(); }
+        if covers { self.pane_h = 0.0; }
+        let editor_h = if covers { body_h } else { (body_h - self.pane_h - EDGE).max(0.0) };
         let editor_w = (total_w - right).max(0.0);
         // An agent's panel at a side stands beside both, down to the status bar: they share what it leaves.
         let frame = gpui::Bounds { origin: gpui::point(px(0.0), px(self.top_h())), size: gpui::size(px(editor_w), px(body_h)) };
@@ -2210,7 +2223,7 @@ impl Render for SqlWindow {
                 this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
                 cx.stop_propagation();
             })));
-        let (pane, grid) = self.pane(&palette, work_w, cx);
+        let (pane, grid) = if dashed { (div().size_full().when(!covers, |d| d.child(self.page(false, cx))), None) } else { self.pane(&palette, work_w, cx) };
         if let Some(grid) = grid { self.grid = grid; }
         // The edge between Lenz Code's view and the pane: a line, and over it a handle three times as tall that
         // reaches into both (drawn last, so it gets the pointer there), lit while the pointer is over it. A double
@@ -2264,13 +2277,14 @@ impl Render for SqlWindow {
                 .child(div().w(px(editor_w)).flex_none().h_full().relative().overflow_hidden()
                     .child(self.editor.clone())
                     .child(div().absolute().left(px(work_x)).w(px(work_w)).top_0().children(run.map(|r| r.0)))
+                    .when(covers, |d| d.child(div().absolute().size_full().child(self.page(true, cx))))
                     // Over Lenz Code's view, whose own part ends above it: the pointer here is the pane's alone.
-                    .child(div().absolute().occlude().left(px(work_x)).w(px(work_w)).top(px(editor_h)).bottom_0().flex().flex_col()
+                    .when(!covers, |d| d.child(div().absolute().occlude().left(px(work_x)).w(px(work_w)).top(px(editor_h)).bottom_0().flex().flex_col()
                         .on_mouse_move(cx.listener(Self::dragged))
                         .on_mouse_up(MouseButton::Left, cx.listener(Self::dropped))
                         .child(divider)
                         .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane)))
-                    .child(handle)
+                        .child(handle))
                     .children(start))
                 .when(self.sql.panel().shown, |d| d.child(div().w(px(EDGE)).flex_none()))
                 .children(panel)

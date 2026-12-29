@@ -6573,6 +6573,7 @@ version = "0.0.37"
 dependencies = [
  "async-channel",
  "code-core",
+ "jiff",
  "keyring",
  "lenz-agent",
  "lenz-content",

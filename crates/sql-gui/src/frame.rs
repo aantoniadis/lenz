@@ -54,7 +54,7 @@ impl SqlWindow {
     }
 
     /// Runs one of Lenz Code's commands with the keys in its view, unless a dialog of Lenz SQL's is open.
-    fn code(&mut self, command: CommandId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn code(&mut self, command: CommandId, window: &mut Window, cx: &mut Context<Self>) {
         if self.sql.dialog().is_some() { return; }
         self.editor.read(cx).focus_handle().focus(window, cx);
         self.editor.update(cx, |v, cx| v.run(command, window, cx));
@@ -107,6 +107,8 @@ impl SqlWindow {
     /// Stop, Run File and Run over the end of the console's tabs, and the room they take: words where `width` has room.
     pub(crate) fn run_buttons(&self, width: f32, palette: &Palette, cx: &mut Context<Self>) -> Option<(Div, f32)> {
         self.session(cx).state().active()?;
+        // A dashboard runs from its own heading.
+        if self.sql.board(self.session(cx)).is_some() { return None; }
         let k = self.k(1.0);
         let words = width >= 560.0 * k;
         let label = |s: &'static str| if words { s } else { "" };
@@ -133,6 +135,8 @@ impl SqlWindow {
     pub(crate) fn status_bar(&self, palette: &Palette, cx: &mut Context<Self>) -> Div {
         let (chrome, k) = (self.chrome(palette), self.k(1.0));
         let (message, position, room) = self.editor.read(cx).host_status();
+        // The caret's place in a text that a page covers says nothing.
+        let position = if self.sql.page_covers(self.session(cx)) { String::new() } else { position };
         let running = self.sql.running_status();
         let item = |id: &'static str, text: String, command: CommandId, cx: &mut Context<Self>| div().id(id).debug_selector(move || id.into()).px(px(7.0 * k)).h_full().flex().items_center()
             .min_w(px(0.0)).overflow_hidden().whitespace_nowrap().cursor_pointer().hover(|d| d.text_color(color(chrome.ink.strong))).child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(text))

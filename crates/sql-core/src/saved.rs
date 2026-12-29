@@ -244,10 +244,13 @@ pub(crate) fn file_text(title: &str, settings: &str, assumptions: &[String], sql
 }
 
 /// Where a chart called `title` is kept in `folder`: its title without what a file name cannot hold.
-pub(crate) fn file(folder: &Path, title: &str) -> PathBuf {
+pub(crate) fn file(folder: &Path, title: &str) -> PathBuf { named(&folder.join(CHARTS), title, "sql") }
+
+/// The file of `folder` that `title` names.
+pub(crate) fn named(folder: &Path, title: &str, ending: &str) -> PathBuf {
     let name: String = title_line(title).chars().map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c }).take(NAME).collect();
     let name = name.trim_matches(['.', ' ']);
-    folder.join(CHARTS).join(format!("{}.sql", if name.is_empty() { "chart" } else { name }))
+    folder.join(format!("{}.{ending}", if name.is_empty() { "chart" } else { name }))
 }
 
 impl Sql {
@@ -350,7 +353,7 @@ mod tests {
             for value in [Measure::Auto, Measure::Each].into_iter().chain(Aggregate::ALL.map(Measure::With)) {
                 for (x, ys, series) in [(0, vec![1], None), (3, vec![1, 2, 5], Some(4)), (6, vec![7], Some(8)), (0, vec![], None)] {
                     for (stack, sort, top, by) in [(Stack::Beside, Sort::Fetched, None, None), (Stack::Stacked, Sort::Value, Some(10), Some(Period::Month)), (Stack::Percent, Sort::Name, Some(5), Some(Period::Hour))] {
-                        let chart = Chart { kind, x, ys: ys.clone(), series, value, by, sort, top, stack, aside: None };
+                        let chart = Chart { kind, x, ys: ys.clone(), series, value, by, sort, top, stack, ..Chart::default() };
                         let text = line(&chart, &names, &all);
                         assert!(!text.contains('\n'));
                         let wish = Wish::parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));

@@ -34,6 +34,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = "0.7"
 # Passwords in the OS keyring: Secret Service (pure Rust, zbus), Keychain, Credential Manager.
 keyring = "4"
+# The time of day here and today's date, for dashboards; already in the graphical build through gpui.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # Exports write a temporary file beside their target; already in the workspace through lenz-content.
 tempfile = "3"
 # Excel exports are a zip of XML parts, streamed; already in the workspace through lenz-archive.

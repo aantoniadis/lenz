@@ -9,6 +9,7 @@ use crate::{App, Area};
 
 #[cfg(all(feature = "ai", unix))]
 mod agent;
+pub(crate) mod dash;
 mod extras;
 mod fields;
 mod resize;
@@ -234,7 +235,7 @@ fn f7_lists_lenz_sqls_commands_with_their_reasons_and_about_scrolls_in_a_tiny_te
     let mut app = App::new(config(dir.path()));
     keys(&mut app, &[KeyCode::F(7)]);
     // Tall enough for the whole menu.
-    let rows = screen(&mut app, 120, 90);
+    let rows = screen(&mut app, 120, 120);
     assert!(rows.iter().any(|r| r.contains("Run Statement — Open an SQL file first") && r.trim_end().ends_with("F9 │")), "{rows:#?}");
     assert!(shows(&rows, " Run ──") && shows(&rows, " Edit Rows ──") && shows(&rows, "Type a command's name"), "headings and the filter: {rows:#?}");
     assert!(shows(&rows, "About Lenz SQL"));

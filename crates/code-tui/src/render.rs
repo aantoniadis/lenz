@@ -51,6 +51,8 @@ pub(crate) struct Geometry {
     pub tree: Rect,
     /// The file panes' area: split by the shared layout's share, dragged at the panes' boundary.
     pub reading: Rect,
+    /// The focused pane under its tabs: where a host's page goes.
+    pub files: Rect,
     pub results: Rect,
     /// The whole results panel, and the column between its list and the preview beside it (if so shown).
     pub results_panel: Rect,
@@ -755,6 +757,7 @@ impl App {
                 self.session.dispatch(Command::Csv(code_core::csv::Command::Size { rows: area.height.saturating_sub(2) as usize, columns: usize::from(area.width / 18).max(1) }));
             }
             let mut pane = draw_pane(frame, self, pane as u8, rect, p);
+            if self.session.state().focused_pane() == pane.pane { geometry.files = Rect { y: rect.y + rect.height.min(1), height: rect.height.saturating_sub(1), ..rect }; }
             let tools = self.host_tools_area(rect, self.rest);
             if !tools.is_empty() { self.draw_host_tools(frame.buffer_mut(), &mut geometry, tools, p); }
             #[cfg(feature = "ai")]
