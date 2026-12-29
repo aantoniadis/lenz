@@ -534,7 +534,7 @@ mod tests {
             assert!(std::time::Instant::now() < until, "discard did not finish");
             for view in views.iter_mut() { if let Ok(c) = view.session.completions().try_recv() { view.apply(c); } }
             super::progress_closes(&mut views, &mut active, &mut coordinator);
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(views[0].session.state().current_source().unwrap().source().ends_with("beta/a.txt"), "the other project remains");
         assert_eq!(std::fs::read(d.path().join("alpha/a.txt")).unwrap(), b"saved\n");
@@ -660,7 +660,7 @@ mod tests {
                 assert!(std::time::Instant::now()<until,"close Save did not finish");
                 if let Ok(c)=views[0].session.completions().try_recv() { views[0].apply(c); }
                 super::progress_closes(&mut views,&mut active,&mut coordinator);
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
 
             super::dispatch_input(&mut views,&mut active,&mut coordinator,event(super::KeyCode::End,KeyModifiers::NONE));

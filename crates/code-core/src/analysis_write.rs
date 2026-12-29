@@ -125,7 +125,7 @@ mod tests {
         for gate in gates { gate.send(()).unwrap(); }
         let deadline = Instant::now() + Duration::from_secs(5);
         while analysis.ready(&compact, 0).is_none() || text.upgrade().is_some() || index.upgrade().is_some() {
-            assert!(Instant::now() < deadline); analysis.pump(&jobs, &tx, &project); std::thread::yield_now();
+            assert!(Instant::now() < deadline); analysis.pump(&jobs, &tx, &project); std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(analysis.materializations.load(Ordering::Relaxed), 1);
         assert_eq!(&**analysis.ready(&compact, 0).unwrap().text(), "a".repeat(16384));
@@ -152,13 +152,13 @@ mod tests {
         let ticket = loop {
             analysis.pump(&jobs, &tx, &project); assert!(analysis.take_result_failures().is_empty(), "captured source demand was lost during backing rebind"); assert!(Instant::now() < deadline);
             if let Ok(Completion::Analyzed { ticket, .. }) = rx.try_recv() { break ticket; }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         };
         analysis.ensure(Input::new(compact.clone(), Weak::new(), 0, true), Priority::Visible); analysis.pump(&jobs, &tx, &project);
         assert!(Arc::ptr_eq(&cell, &analysis.entries[&BufferId(3)].group.source.as_ref().unwrap().document));
         assert!(!analysis.entries[&BufferId(3)].group.source.as_ref().unwrap().snapshot.needs_compaction());
         assert!(analysis.acknowledge_result(ticket.result().unwrap()));
-        while original_owner.upgrade().is_some() || text.upgrade().is_some() || index.upgrade().is_some() { assert!(Instant::now() < deadline); analysis.pump(&jobs, &tx, &project); std::thread::yield_now(); }
+        while original_owner.upgrade().is_some() || text.upgrade().is_some() || index.upgrade().is_some() { assert!(Instant::now() < deadline); analysis.pump(&jobs, &tx, &project); std::thread::sleep(std::time::Duration::from_millis(1)); }
         assert_eq!(analysis.materializations.load(Ordering::Relaxed), 1);
     }
     #[test]
@@ -176,7 +176,7 @@ mod tests {
         analysis.pump(&jobs, &tx, &project); started.recv_timeout(Duration::from_secs(5)).unwrap();
         project.store(1, Ordering::Release); analysis.close(); release.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !analysis.writes[&BufferId(7)].done.load(Ordering::Acquire) { assert!(Instant::now() < deadline); std::thread::yield_now(); }
+        while !analysis.writes[&BufferId(7)].done.load(Ordering::Acquire) { assert!(Instant::now() < deadline); std::thread::sleep(std::time::Duration::from_millis(1)); }
         let outcomes = analysis.take_write_outcomes();
         assert!(matches!(outcomes.as_slice(), [(BufferId(7), 11, Outcome::Written(WriteOutcome::Saved { .. }))]));
         assert_eq!(std::fs::read(path).unwrap(), b"new"); assert_eq!(rx.len(), 1);

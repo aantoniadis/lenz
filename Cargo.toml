@@ -47,6 +47,67 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Drawing, text shaping, parsing and the terminal's cells: what the tests run most of the time, and what makes a debug
+# build slow to use. Optimizing every dependency instead doubles a build from nothing (docs/optimization-notebook.md).
+[profile.dev.package.gpui]
+opt-level = 1
+[profile.dev.package.gpui_refineable]
+opt-level = 1
+[profile.dev.package.gpui_scheduler]
+opt-level = 1
+[profile.dev.package.gpui_shared_string]
+opt-level = 1
+[profile.dev.package.gpui_sum_tree]
+opt-level = 1
+[profile.dev.package.taffy]
+opt-level = 1
+[profile.dev.package.slotmap]
+opt-level = 1
+[profile.dev.package.smallvec]
+opt-level = 1
+[profile.dev.package.hashbrown]
+opt-level = 1
+[profile.dev.package.rustc-hash]
+opt-level = 1
+[profile.dev.package.cosmic-text]
+opt-level = 1
+[profile.dev.package.swash]
+opt-level = 1
+[profile.dev.package.skrifa]
+opt-level = 1
+[profile.dev.package.read-fonts]
+opt-level = 1
+[profile.dev.package.harfrust]
+opt-level = 1
+[profile.dev.package.fontdb]
+opt-level = 1
+[profile.dev.package.tree-sitter]
+opt-level = 1
+[profile.dev.package.memchr]
+opt-level = 1
+[profile.dev.package.regex-automata]
+opt-level = 1
+[profile.dev.package.gix-imara-diff]
+opt-level = 1
+[profile.dev.package.pulldown-cmark]
+opt-level = 1
+[profile.dev.package.ratatui-core]
+opt-level = 1
+[profile.dev.package.ratatui-widgets]
+opt-level = 1
+[profile.dev.package.compact_str]
+opt-level = 1
+[profile.dev.package.unicode-width]
+opt-level = 1
+[profile.dev.package.unicode-segmentation]
+opt-level = 1
+[profile.dev.package.alacritty_terminal]
+opt-level = 1
+[profile.dev.package.vte]
+opt-level = 1
+[profile.dev.package.serde_json]
+opt-level = 1
+
 [profile.release]
 debug = "line-tables-only"
 # A wrapped integer is a wrong range, possibly in a file being saved: abort with a crash report instead.

@@ -543,7 +543,8 @@ impl Session {
         let prefix = if rel.is_empty() { String::new() } else { format!("{rel}/") };
         let root = project.root().to_path_buf();
         let paths = project.paths();
-        let tests: Vec<(String, Kind)> = paths.iter().filter(|p| p.starts_with(&prefix)).filter_map(|p| swept_framework(p).map(|f| (p.to_string(), f))).collect();
+        let mut tests: Vec<(String, Kind)> = paths.iter().filter(|p| p.starts_with(&prefix)).filter_map(|p| swept_framework(p).map(|f| (p.to_string(), f))).collect();
+        tests.sort_unstable_by(|a, b| files_first(&a.0).cmp(files_first(&b.0)));
         let (tests, unknown) = run_config::runners(&root, tests, self.state.semantics.settings(), None);
         if tests.is_empty() { return self.run_refused(&unknown.map_or_else(|| format!("No tests in {shown}"), str::to_owned)); }
         if let Some(why) = unknown { self.run_refused(why); }
@@ -692,7 +693,8 @@ impl Session {
         let held = |p: &str| p.strip_prefix(&folder).is_some_and(|name| inside || !name.contains('/'));
         let paths = project.paths();
         // Those of its language, then those of them that it runs.
-        let files = paths.iter().filter(|p| held(p)).filter_map(|p| Some((p.to_string(), swept_framework(p).filter(|k| run_config::same_group(k, c.kind))?))).collect();
+        let mut files: Vec<(String, Kind)> = paths.iter().filter(|p| held(p)).filter_map(|p| Some((p.to_string(), swept_framework(p).filter(|k| run_config::same_group(k, c.kind))?))).collect();
+        files.sort_unstable_by(|a, b| files_first(&a.0).cmp(files_first(&b.0)));
         let named = paths.iter().filter(|p| ***p == *rel).map(|p| p.to_string());
         named.chain(run_config::runners(root, files, self.state.semantics.settings(), Some(c.kind)).0.into_iter().filter(|(_, kind)| *kind == c.kind).map(|(rel, _)| rel))
             .map(|p| (root.join(p), test.clone())).collect()
@@ -1186,6 +1188,13 @@ fn by_home(root: &Path, files: Vec<(String, Kind)>) -> Vec<((PathBuf, Kind), Vec
     }
     groups.sort_by(|(_, a), (_, b)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     groups
+}
+
+/// The order in which a command names its files: a folder's own before its folders', each by name. The inventory has them
+/// as the disk lists them, which differs from disk to disk.
+fn files_first(path: &str) -> impl Iterator<Item = (bool, &str)> {
+    let mut parts = path.split('/').peekable();
+    std::iter::from_fn(move || { let part = parts.next()?; Some((parts.peek().is_some(), part)) })
 }
 
 /// Files changed in the worktree at `root` (against HEAD, untracked included), and with `branch` also what the branch

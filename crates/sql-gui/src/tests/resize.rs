@@ -1,6 +1,8 @@
 //! The results pane's edge and the chart side bar's edge, dragged and double-clicked through real pointer input, their
 //! menu commands through the keys, tiny windows, and the embedded icons.
+
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Point, Pixels, TestAppContext, point, px, size};
+use lenz_gpui::testing::PressTimes as _;
 use sql_core::{Command, MENU, layout};
 
 use super::{Fixture, SALES, click, console, draw, fixture, read, settle};
@@ -24,7 +26,7 @@ fn double_click(f: &mut Fixture, at: Point<Pixels>) {
 fn from_menu(f: &mut Fixture, command: Command) {
     let at = MENU.iter().position(|c| *c == command).expect("listed");
     f.v.simulate_keystrokes("f7");
-    for _ in 0..at { f.v.simulate_keystrokes("down"); }
+    f.v.press_times("down", at);
     f.v.simulate_keystrokes("enter");
     draw(&mut f.v);
 }

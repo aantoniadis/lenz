@@ -41,7 +41,7 @@ fn the_same_keys_choose_the_same_tools_in_both_adapters(cx: &mut TestAppContext)
         }
         if gui.read_with(&visual, |v, _| found(v.session().state())) && found(tui.session.state()) { break }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     // From the last configuration to the project: a version for it, a runner and what that begins with; then Automatic for
@@ -62,7 +62,7 @@ fn the_same_keys_choose_the_same_tools_in_both_adapters(cx: &mut TestAppContext)
             gui.update(&mut visual, |v, cx| v.poll(cx));
             while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
             assert!(Instant::now() < deadline);
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         visual.update(|w, cx| { let _ = w.draw(cx); });
         terminal.draw(|f| tui.draw(f)).unwrap();

@@ -196,7 +196,7 @@ mod tests {
         loop {
             assert!(Instant::now() < deadline, "result was not published");
             if let Ok(Completion::Analyzed { ticket, .. }) = rx.try_recv() { return ticket; }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
     fn drain(analysis: &mut Analysis, jobs: &Jobs, tx: &async_channel::Sender<Completion>, project: &Arc<AtomicU64>) {
@@ -204,7 +204,7 @@ mod tests {
         while analysis.running != 0 {
             assert!(Instant::now() < deadline, "CPU lease did not finish");
             analysis.pump(jobs, tx, project);
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
@@ -245,7 +245,7 @@ mod tests {
         assert!(first.upgrade().is_some(), "running work retains only its original map until unwind");
         release.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while analysis.results.values().any(|entry| entry.pending.is_some()) { assert!(Instant::now() < deadline); analysis.pump(&jobs, &tx, &project); std::thread::yield_now(); }
+        while analysis.results.values().any(|entry| entry.pending.is_some()) { assert!(Instant::now() < deadline); analysis.pump(&jobs, &tx, &project); std::thread::sleep(std::time::Duration::from_millis(1)); }
         let ticket = receive(&rx); assert_eq!(ticket.result().unwrap().fence.request, 129);
         drain(&mut analysis, &jobs, &tx, &project);
         assert!(first.upgrade().is_none()); assert!(previous.upgrade().is_none());
@@ -280,7 +280,7 @@ mod tests {
             analysis.pump(&jobs, &tx, &project);
             if let Ok(Completion::Analyzed { ticket, .. }) = rx.try_recv() { break ticket; }
             assert!(Instant::now() < until, "a stale reservation blocked the background predecessor");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         };
         assert_eq!(ticket.result().unwrap().fence.request, 2);
         assert!(analysis.acknowledge_result(ticket.result().unwrap()));
@@ -338,7 +338,7 @@ mod tests {
     }
     fn pump_until(analysis: &mut Analysis, jobs: &Jobs, tx: &async_channel::Sender<Completion>, project: &Arc<AtomicU64>, ready: impl Fn(&Analysis) -> bool) {
         let until = Instant::now() + Duration::from_secs(5);
-        while !ready(analysis) { assert!(Instant::now() < until, "result scheduler did not progress"); analysis.pump(jobs, tx, project); std::thread::yield_now(); }
+        while !ready(analysis) { assert!(Instant::now() < until, "result scheduler did not progress"); analysis.pump(jobs, tx, project); std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
 
     #[test]

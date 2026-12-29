@@ -275,6 +275,16 @@ pub struct CrumbHit {
 
 type StatusCell = (Bounds<Pixels>, String);
 
+/// What an open command menu shows: its rows, each row's keys and check mark, and why the highlighted one is disabled.
+#[derive(Default)]
+struct MenuParts {
+    rows: Vec<(String, Option<&'static str>)>,
+    shortcuts: Vec<(usize, String)>,
+    /// A setting's row, and whether it is on.
+    marks: Vec<(usize, bool)>,
+    help: Option<&'static str>,
+}
+
 /// A list modal as drawn and clicked (context menus and navigation have their own layout): its box, its lines
 /// (the [`ReaderView::modal_rows`] row each belongs to, text, disabled), the first line shown, how many show, and the
 /// highlighted row.
@@ -2624,7 +2634,8 @@ impl ReaderView {
             }
             Some(Modal::Commands { at }) => {
                 // The rows shown: hidden commands (a host's, or AI in a build without it) are not among them.
-                if let Some(id) = self.session.command_menu().get(at).map(|a| a.id) { self.run(id, window, cx); }
+                let id = self.session.command_menu_ids().nth(at);
+                if let Some(id) = id { self.run(id, window, cx); }
             }
             Some(m @ (Modal::AppMenu { at } | Modal::CommandGroup { at, .. })) => {
                 let group = match m { Modal::CommandGroup { group, .. } => Some(group), _ => None };
@@ -3512,7 +3523,7 @@ impl ReaderView {
             Some(Modal::Tools { .. } | Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. }) => 0,
             Some(Modal::ServerRuntime { .. }) => self.modal_rows().len().saturating_sub(FINDER_HEADER_ROWS),
             Some(Modal::LanguageServer { .. }) => self.server_rows().len(),
-            Some(Modal::Commands { .. }) => self.session.command_menu().len(),
+            Some(Modal::Commands { .. }) => self.session.command_menu_ids().count(),
             Some(Modal::AppMenu { .. }) => self.session.menu(None).len(),
             Some(Modal::CommandGroup { group, .. }) => self.session.menu(Some(*group)).len(),
             Some(Modal::Themes { ids, .. }) => ids.len(),
@@ -6546,7 +6557,7 @@ impl ReaderView {
     /// The modal's rows, each wrapped to the menu's width, with the index of the row each line belongs to.
     fn modal_shortcuts(&self) -> Vec<(usize, String)> {
         let ids: Vec<_> = match self.modal.as_ref() {
-            Some(Modal::Commands { .. }) => self.session.command_menu().into_iter().map(|a| a.id).enumerate().collect(),
+            Some(Modal::Commands { .. }) => self.session.command_menu_ids().enumerate().collect(),
             Some(Modal::LanguageServer { .. }) => self.server_rows().into_iter().enumerate().filter_map(|(row, r)| r.1.map(|id| (row, id))).collect(),
             Some(m @ (Modal::AppMenu { .. } | Modal::CommandGroup { .. })) => {
                 let group = match m { Modal::CommandGroup { group, .. } => Some(*group), _ => None };
@@ -6559,6 +6570,7 @@ impl ReaderView {
     }
 
     pub fn modal_lines(&self) -> Vec<(usize, String, bool)> {
+        if let Some(menu) = self.menu_parts() { return self.menu_lines(&menu); }
         let cols = self.pop_columns(self.modal_width() - 24.0);
         if let Some(Modal::Branches { query, .. }) = &self.modal {
             let mut lines = Vec::new();
@@ -6595,17 +6607,12 @@ impl ReaderView {
             lines.extend(model.map(|m| wrap(&m.message, cols)).unwrap_or_default().into_iter().filter(|l| !l.trim().is_empty()).map(|line| (usize::MAX, line, true)));
             return lines;
         }
-        let shortcuts = self.modal_shortcuts();
-        let actions = matches!(self.modal, Some(Modal::Commands { .. } | Modal::AppMenu { .. } | Modal::CommandGroup { .. } | Modal::LanguageServer { .. }));
         let (prose, width) = (matches!(self.modal, Some(Modal::StatusDetails { kind, .. }) if kind != Details::Change), self.modal_width() - 32.0);
-        // A command menu draws a setting's state as a check mark in its own two-cell column.
-        let cols = if self.modal_marks().is_empty() { cols } else { cols.saturating_sub(2).max(1) };
         self.modal_rows()
             .into_iter()
             .enumerate()
             .flat_map(|(i, (label, why))| {
-                let text = match why { Some(why) if !actions => format!("{label} — {why}"), _ if actions => code_core::chrome::toggle_split(&label).0.to_string(), _ => label };
-                let cols = shortcuts.iter().find(|(row, key)| *row == i && lenz_content::wrap::width(key) + 3 < cols / 2).map_or(cols, |(_, key)| cols.saturating_sub(lenz_content::wrap::width(key) + 3).max(1));
+                let text = match why { Some(why) => format!("{label} — {why}"), None => label };
                 text.split('\n').flat_map(|line| if prose { self.wrap_prose(line, width) } else { wrap(line, cols) }).collect::<Vec<_>>().into_iter().map(move |l| (i, l, why.is_some()))
             })
             .collect()
@@ -6630,16 +6637,29 @@ impl ReaderView {
         lines
     }
 
-    /// A command menu's settings: each one's row and whether it is on.
-    fn modal_marks(&self) -> Vec<(usize, bool)> {
-        if !matches!(self.modal, Some(Modal::Commands { .. } | Modal::AppMenu { .. } | Modal::CommandGroup { .. } | Modal::LanguageServer { .. })) { return Vec::new(); }
-        self.modal_rows().iter().enumerate().filter_map(|(row, (label, _))| code_core::chrome::toggle_split(label).1.map(|on| (row, on))).collect()
-    }
-
-    fn action_menu_help(&self) -> Option<&'static str> {
+    /// What an open command menu shows, worked out once for a layout: some 300 rows, each with its disabled reason.
+    /// `None` when no menu is open.
+    fn menu_parts(&self) -> Option<MenuParts> {
         let modal = self.modal.as_ref()?;
         if !matches!(modal, Modal::Commands { .. } | Modal::AppMenu { .. } | Modal::CommandGroup { .. } | Modal::LanguageServer { .. }) { return None; }
-        self.modal_rows().get(modal.at())?.1
+        let rows = self.modal_rows();
+        let marks = rows.iter().enumerate().filter_map(|(row, (label, _))| code_core::chrome::toggle_split(label).1.map(|on| (row, on))).collect();
+        let help = rows.get(modal.at()).and_then(|row| row.1);
+        Some(MenuParts { shortcuts: self.modal_shortcuts(), marks, help, rows })
+    }
+
+    fn action_menu_help(&self) -> Option<&'static str> { self.menu_parts()?.help }
+
+    fn menu_lines(&self, menu: &MenuParts) -> Vec<(usize, String, bool)> {
+        let cols = self.pop_columns(self.modal_width() - 24.0);
+        // A command menu draws a setting's state as a check mark in its own two-cell column.
+        let cols = if menu.marks.is_empty() { cols } else { cols.saturating_sub(2).max(1) };
+        let mut keys = menu.shortcuts.iter().peekable();
+        menu.rows.iter().enumerate().flat_map(|(i, (label, why))| {
+            let key = keys.next_if(|(row, _)| *row == i).map(|(_, key)| lenz_content::wrap::width(key) + 3).filter(|w| *w < cols / 2);
+            let cols = key.map_or(cols, |w| cols.saturating_sub(w).max(1));
+            code_core::chrome::toggle_split(label).0.split('\n').flat_map(|line| wrap(line, cols)).map(|line| (i, line, why.is_some())).collect::<Vec<_>>()
+        }).collect()
     }
 
     fn modal_width(&self) -> f32 {
@@ -6681,7 +6701,8 @@ impl ReaderView {
     fn modal_layout(&self) -> Option<ModalLayout> {
         if self.modal.as_ref().is_some_and(Modal::is_form) { return None; }
         let at = self.modal.as_ref().filter(|m| !matches!(m, Modal::Context { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. } | Modal::Tools { .. }))?.at();
-        let mut lines = self.modal_lines();
+        let menu = self.menu_parts();
+        let mut lines = menu.as_ref().map_or_else(|| self.modal_lines(), |menu| self.menu_lines(menu));
         let at = at.min(lines.last().map_or(0, |r| r.0));
         let mw = self.modal_width();
         if let Some(Modal::StatusDetails { title, kind, .. }) = &self.modal {
@@ -6812,7 +6833,7 @@ impl ReaderView {
             if matches!(self.modal, Some(Modal::Commands { .. })) {
                 // Each group under its menu path, a rule above every group but the first.
                 let mut group = None;
-                for (row, id) in self.session.command_menu().into_iter().map(|a| a.id).enumerate() {
+                for (row, id) in self.session.command_menu_ids().enumerate() {
                     if group.replace(id.group()) == Some(id.group()) { continue; }
                     let Some(at) = lines.iter().position(|r| r.0 == row) else { continue };
                     lines.insert(at, (usize::MAX, id.group().path(), true));
@@ -6825,14 +6846,14 @@ impl ReaderView {
         let top = if matches!(self.modal, Some(Modal::AppMenu { .. } | Modal::CommandGroup { .. })) { (self.bar_h() - ui_scale(4.0)).max(0.0).min((self.height - 16.0).max(0.0)) } else { 8.0 };
         let row_h = ui_scale(26.0);
         let capacity = ((self.height - top - body_top - 4.0) / row_h).floor().max(0.0) as usize;
-        let footer = self.action_menu_help().map(|help| wrap(help, self.pop_columns(mw - 24.0)).into_iter().take((capacity / 2).min(4)).collect::<Vec<_>>()).unwrap_or_default();
+        let MenuParts { shortcuts, marks, help, .. } = menu.unwrap_or_default();
+        let footer = help.map(|help| wrap(help, self.pop_columns(mw - 24.0)).into_iter().take((capacity / 2).min(4)).collect::<Vec<_>>()).unwrap_or_default();
         let visible = capacity.saturating_sub(footer.len()).min(lines.len());
         let start = lines.iter().position(|(i, _, _)| *i == at).unwrap_or(0);
         let end = lines.iter().rposition(|(i, _, _)| *i == at).map_or(0, |i| i + 1);
         let first = self.modal_first(at, start..end, lines.len(), visible);
         let bounds = Bounds { origin: gpui::point(px(if matches!(self.modal, Some(Modal::AppMenu { .. } | Modal::CommandGroup { .. })) { 4.0_f32.min((self.width - mw).max(0.0)) } else { (self.width - mw) / 2.0 }), px(top)), size: gpui::size(px(mw), px(((visible + footer.len()) as f32 * row_h + body_top + 4.0).min((self.height - top).max(0.0)))) };
-        let shortcuts = self.modal_shortcuts();
-        Some(ModalLayout { bounds, lines, first, visible, at, footer, heading, query: None, body_top, row_h, shortcuts, marks: self.modal_marks() })
+        Some(ModalLayout { bounds, lines, first, visible, at, footer, heading, query: None, body_top, row_h, shortcuts, marks })
     }
 
     /// The key chooser's rows after its prompt: the bookmarks that have a key (each label starts with it).

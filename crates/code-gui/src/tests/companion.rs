@@ -572,7 +572,7 @@ fn gui_ask_claude_by_the_key_and_from_both_menus(cx: &mut TestAppContext) {
     let press = |v: &mut VisualTestContext, position| v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
     let choose = |v: &mut VisualTestContext, id: CommandId| {
         let at = f.view.read_with(v, |r, _| r.modal_rows().iter().filter(|row| row.0 != "—").position(|row| row.0 == id.label()).unwrap());
-        for _ in 0..at { v.simulate_keystrokes("down"); }
+        v.press_times("down", at);
         v.simulate_keystrokes("enter");
     };
     press(&mut v, point(text.left() + px(4.0), text.top() + px(line_h() * 2.5)));

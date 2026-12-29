@@ -3,7 +3,7 @@ use super::*;
 fn menu(v: &mut VisualTestContext, f: &Fixture, command: CommandId) {
     v.simulate_keystrokes("f10");
     let row = f.view.read_with(v, |view, _| view.modal_rows().iter().position(|r| r.0 == command.label()).unwrap());
-    for _ in 0..row { v.simulate_keystrokes("down"); }
+    v.press_times("down", row);
     v.simulate_keystrokes("enter");
 }
 

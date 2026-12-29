@@ -222,7 +222,7 @@ fn gui_terminal_tab_and_explorer_drags_quote_saved_paths_without_execution(cx: &
             drop(v); settle(cx,&f,active_is("other.txt"));
             v = visual(cx,&f); draw(&mut v);
             assert!(f.view.read_with(&v,|r,_| matches!(r.modal,Some(Modal::Context {..}))),"the context remains open while its originating file loses focus");
-            for _ in 0..before {v.simulate_keystrokes("down");}
+            v.press_times("down", before);
             v.simulate_keystrokes("enter");
         } else { drag(&mut v,from,to); }
         assert!(f.view.read_with(&v,|r,_| r.session.state().terminal().focused()));

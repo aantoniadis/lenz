@@ -64,7 +64,7 @@ fn the_page_opens_from_the_menu_and_keeps_the_document(cx: &mut TestAppContext) 
     let (shop, mut v) = shop(cx);
     v.simulate_keystrokes("f2 home");
     let at = shop.f.view.read_with(&v, |r, _| r.server_rows().iter().position(|(_, id)| *id == Some(CommandId::LanguageTools)).unwrap());
-    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.press_times("down", at);
     v.simulate_keystrokes("enter");
     settle(cx, &shop.f, |r| r.session().state().tools().is_some_and(|page| !page.looking));
     draw(&mut v);
@@ -89,7 +89,7 @@ fn the_page_opens_from_the_menu_and_keeps_the_document(cx: &mut TestAppContext) 
     for (id, name) in [(CommandId::InstallDebugger, "Delve"), (CommandId::InstallServer, "gopls")] {
         v.simulate_keystrokes("escape f2 home");
         let at = shop.f.view.read_with(&v, |r, _| r.server_rows().iter().position(|(_, row)| *row == Some(id)).unwrap());
-        for _ in 0..at { v.simulate_keystrokes("down"); }
+        v.press_times("down", at);
         v.simulate_keystrokes("enter");
         settle(cx, &shop.f, |r| r.session().state().tools().is_some_and(|page| !page.looking));
         draw(&mut v);

@@ -3,7 +3,7 @@ use super::*;
 fn menu(v: &mut VisualTestContext, f: &Fixture, command: CommandId) {
     v.simulate_keystrokes("f10");
     let row = f.view.read_with(v, |view, _| view.modal_rows().iter().position(|r| r.0 == command.label()).unwrap());
-    for _ in 0..row { v.simulate_keystrokes("down"); }
+    v.press_times("down", row);
     v.simulate_keystrokes("enter");
 }
 
@@ -113,7 +113,7 @@ fn external_launch_survives_housekeeping_before_normal_notification_handling(cx:
                 assert!(std::time::Instant::now()<until);
                 let (cols,rows)=view.sent_size[0];
                 let _=view.session.dispatch(Command::SetTextSize {pane:0,cols,rows});
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             assert!(view.launched.is_empty());
         });

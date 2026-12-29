@@ -54,6 +54,13 @@ class RunTests(unittest.TestCase):
     def test_the_fake_language_server_of_this_build_is_handed_to_the_tests(self):
         self.assertEqual(self.run_with({'one': f'[ "$LENZ_FAKE_LSP" = {self.root}/examples/fake_lsp ] || exit 1; {PASSED}'}).returncode, 0)
 
+    def test_what_the_programs_leave_in_their_temporary_folder_is_removed(self):
+        done = self.run_with({'one': f'echo "$TMPDIR" > {self.root}/where; mkdir "$TMPDIR/left"; {PASSED}'})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        where = Path((self.root/'where').read_text().strip())
+        self.assertNotEqual(where, Path(tempfile.gettempdir()))
+        self.assertFalse(where.exists())
+
     def test_programs_run_at_the_same_time(self):
         # Each waits for the other to have started; one at a time, both would give up.
         meet = lambda me, other: (f'touch {self.root}/{me}; for _ in $(seq 100); do [ -e {self.root}/{other} ] && {{ {PASSED}; exit 0; }}; '

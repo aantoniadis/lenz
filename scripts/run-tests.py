@@ -7,6 +7,9 @@
 rather than compute, so most cores idle. The arguments go to `cargo test --no-run`; each program then runs as cargo
 runs it, from its package's folder with cargo's variables. Every program finishes even when one fails, and a failed
 program's output is printed in full. Documentation tests are not run: `cargo test --doc` does that.
+
+The programs' temporary files go to one folder, which is removed at the end: a save that ends after its test makes the
+test's removed folder again, about a thousand times in a full run.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -16,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 RESULT = re.compile(r'^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored', re.M)
@@ -69,7 +73,9 @@ def main():
     # code-core's test_profile::fake_lsp: tests that start the fake language server need not build it again.
     extra = {'LENZ_FAKE_LSP': server} if server else {}
     started, failed, total = time.monotonic(), [], [0, 0, 0]
-    with ThreadPoolExecutor(options.programs) as pool:
+    # A short name: tests make sockets in it, and a socket's path has room for about a hundred bytes.
+    with tempfile.TemporaryDirectory(prefix='lz', ignore_cleanup_errors=True) as scratch, ThreadPoolExecutor(options.programs) as pool:
+        extra['TMPDIR'] = scratch
         for done in as_completed([pool.submit(run, program, passed, extra) for program in found]):
             label, code, output, seconds = done.result()
             counts = [sum(map(int, column)) for column in zip(*RESULT.findall(output))] or [0, 0, 0]

@@ -316,7 +316,7 @@ mod tests {
             if let Ok(completion) = session.completions().try_recv() {
                 session.dispatch(completion);
             } else {
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
     }

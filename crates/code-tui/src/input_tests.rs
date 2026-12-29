@@ -140,7 +140,7 @@ pub(crate) fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
         if let Ok(c) = app.session.completions().try_recv() {
             app.apply(c);
         } else {
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }
@@ -993,7 +993,7 @@ fn theme_chooser_current_choice_navigation_and_enter_or_click_persist() {
                 break;
             }
             assert!(Instant::now() < deadline, "theme selection was not saved");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         a.run(CommandId::ChooseTheme);
         assert_eq!(a.highlighted_theme().as_deref(), Some(chosen.as_str()));
@@ -1405,7 +1405,7 @@ fn long_unicode_line_uses_exact_grapheme_cells_and_source_hits_across_projection
         if a.layout.panes[0].hits.iter().any(|hit| hit.byte == 50_001) { break; }
         assert!(Instant::now() < deadline, "the tail of the line never became usable");
         while let Ok(completion) = a.session.completions().try_recv() { a.apply(completion); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let pane = &a.layout.panes[0];
     let (x, y) = (pane.text.x, pane.text.y);
@@ -1493,7 +1493,7 @@ fn unicode_go_to_caret_repaints_after_native_overscroll_clamping() {
             let pane = &a.layout.panes[0];
             trace.push((a.session.state().column(), pane.hits.len(), pane.hits.first().map(|hit| hit.byte), pane.hits.last().map(|hit| hit.byte), a.next_deadline().is_some()));
             if trace.len() > 12 { trace.remove(0); }
-        } else { std::thread::yield_now(); }
+        } else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
     assert_eq!(a.session.state().selection().unwrap().head, expected);
     assert!(a.session.native_reveal(0).is_none());
@@ -1527,7 +1527,7 @@ fn resizing_a_pending_wrapped_reveal_keeps_its_exact_caret_row_visible() {
         if a.layout.panes[0].hits.iter().any(|hit| hit.byte == 3_501) { break; }
         assert!(Instant::now() < deadline, "resize lost the pending caret's logical row");
         while let Ok(done) = a.session.completions().try_recv() { a.apply(done); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(a.session.state().selection().unwrap().head, 3_501);
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
@@ -1579,7 +1579,7 @@ fn find_reveals_a_match_after_the_long_unwrapped_prefix() {
         if a.layout.panes[0].hits.iter().any(|hit| hit.byte == 20_001) { break; }
         assert!(Instant::now() < deadline, "found match stays outside the viewport");
         while let Ok(done) = a.session.completions().try_recv() { a.apply(done); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     // Escape closes the find; the match stays selected.
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
@@ -1606,7 +1606,7 @@ fn suppressed_zero_width_windows_keep_bounded_hits_and_exact_source_end() {
         if pane.hits.iter().any(|hit| hit.byte == source.len()) { break; }
         assert!(Instant::now() < deadline, "suppressed source tail never finished");
         while let Ok(completion) = a.session.completions().try_recv() { a.apply(completion); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(a.layout.panes[0].hits.first().map(|hit| hit.byte), Some(0));
     draw(&mut a, 1, 1);
@@ -1681,7 +1681,7 @@ fn wrapped_end_then_up_reaches_unicode_tail_and_copies_absolute_source_bytes() {
         if a.layout.panes[0].hits.iter().any(|hit| hit.byte == 50_001) { break; }
         assert!(Instant::now() < deadline, "wrapped End never exposed the uncapped source tail");
         while let Ok(completion) = a.session.completions().try_recv() { a.apply(completion); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let end_row = a.session.state().active().unwrap().top_row();
     assert!(end_row > 500);
@@ -1746,7 +1746,7 @@ fn cold_horizontal_seek_completes_every_visible_long_line_without_starving_later
         if (0..40).all(|line| pane.hits.iter().any(|hit| hit.line == line && hit.byte == 12_000)) { break; }
         assert!(Instant::now() < deadline, "visible cold lines did not finish");
         while let Ok(completion) = a.session.completions().try_recv() { a.apply(completion); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(a.session.projection(0).is_none(), "finished viewports must release the raw batch");
     key(&mut a, KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::ALT);

@@ -746,6 +746,8 @@ pub fn one_row(text: &str) -> String { visible(text.trim()).replace(['\n', '\t']
 
 /// `text` with every character that hides or reorders text as U+FFFD.
 pub(crate) fn visible(text: &str) -> std::borrow::Cow<'_, str> {
+    // Most text is plain, and a walkthrough's notes come through here in every frame.
+    if text.bytes().all(|b| matches!(b, b'\n' | b'\t' | b' '..=b'~')) { return text.into(); }
     let hidden = |c: char| !matches!(c, '\n' | '\t') && lenz_content::display::hides_text(c);
     if !text.contains(hidden) { return text.into(); }
     text.chars().filter(|&c| c != '\r').map(|c| if hidden(c) { '\u{FFFD}' } else { c }).collect::<String>().into()

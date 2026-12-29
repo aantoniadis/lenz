@@ -150,7 +150,7 @@ impl Replay {
                 self.gui.read_with(v, |r, _| r.session().status_message()),
                 self.tui.session.status_message()
             );
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
     fn open(

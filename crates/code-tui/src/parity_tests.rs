@@ -13,6 +13,7 @@ mod tools;
 #[cfg(all(feature = "ai", unix))]
 mod companion;
 
+use code_gui::testing::PressTimes as _;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};
 use code_core::session::{Command, CommandId, Config, Session, State};
@@ -131,7 +132,7 @@ fn editor_input_printables_paste_read_only_and_modal_precedence_match(cx: &mut T
     let mut tui = App::new(config(&dir.path().join("tui")), Some(path.clone()));
     let deadline = Instant::now() + Duration::from_secs(5);
     while gui.read_with(&visual, |v, _| v.session().state().current_source().is_none()) || tui.session.state().current_source().is_none() {
-        gui.update(&mut visual, |v, cx| v.poll(cx)); while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); } assert!(Instant::now() < deadline); std::thread::yield_now();
+        gui.update(&mut visual, |v, cx| v.poll(cx)); while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); } assert!(Instant::now() < deadline); std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     let draw = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| { visual.update(|w, cx| { let _ = w.draw(cx); }); terminal.draw(|f| tui.draw(f)).unwrap(); };
@@ -148,7 +149,7 @@ fn editor_input_printables_paste_read_only_and_modal_precedence_match(cx: &mut T
     visual.simulate_keystrokes("enter tab"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE); key(&mut tui, KeyCode::Tab, KeyModifiers::NONE); check(&visual, &tui, "e\u{301}👩🏽‍💻\r\nqjk/ qjk/ \r\n    ");
     visual.simulate_keystrokes("backspace ctrl-z"); key(&mut tui, KeyCode::Backspace, KeyModifiers::NONE); key(&mut tui, KeyCode::Char('z'), KeyModifiers::CONTROL); check(&visual, &tui, "e\u{301}👩🏽‍💻\r\nqjk/ qjk/ \r\n    ");
     // Real command menus toggle the same per-buffer permission in both adapters.
-    visual.simulate_keystrokes("f10"); let at = gui.read_with(&visual, |v, _| v.modal_rows().iter().position(|row| row.0.starts_with(CommandId::ReadOnlyMode.label())).unwrap()); for _ in 0..at { visual.simulate_keystrokes("down"); } visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("f10"); let at = gui.read_with(&visual, |v, _| v.modal_rows().iter().position(|row| row.0.starts_with(CommandId::ReadOnlyMode.label())).unwrap()); visual.press_times("down", at); visual.simulate_keystrokes("enter");
     key(&mut tui, KeyCode::F(10), KeyModifiers::NONE); let at = crate::app::tests::action_at(&tui, CommandId::ReadOnlyMode).unwrap(); for _ in 0..at { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); } key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     for disabled in [CommandId::Cut, CommandId::Paste, CommandId::Delete] { assert_eq!(tui.session.disabled(disabled), Some("Read-only mode is on")); assert_eq!(gui.read_with(&visual, |v, _| v.session().disabled(disabled)), Some("Read-only mode is on")); }
     let before = snapshot(tui.session.state()); visual.simulate_keystrokes("q delete ctrl-x ctrl-v"); key(&mut tui, KeyCode::Char('q'), KeyModifiers::NONE); key(&mut tui, KeyCode::Delete, KeyModifiers::NONE); key(&mut tui, KeyCode::Char('x'), KeyModifiers::CONTROL); tui.handle(Event::Paste("blocked".into())); assert_eq!(snapshot(tui.session.state()), before); assert_eq!(gui.read_with(&visual, |v, _| snapshot(v.session().state())), before); assert!(!tui.quit);
@@ -173,7 +174,7 @@ fn several_cursors_replay_the_same_text_and_selections_in_both_adapters(cx: &mut
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     let draw = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
@@ -225,7 +226,7 @@ fn search_everywhere_edits_its_query_at_the_caret_in_both_adapters(cx: &mut Test
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     let query = |s: &Session| s.state().navigation().map(|n| n.query.clone());
@@ -295,7 +296,7 @@ fn search_in_project_edits_its_fields_at_the_caret_in_both_adapters(cx: &mut Tes
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     visual.simulate_keystrokes("ctrl-shift-f");
     tui.run(CommandId::SearchProject);
@@ -375,7 +376,7 @@ fn word_and_document_motions_select_the_same_text_in_both_adapters(cx: &mut Test
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     visual.update(|window, cx| { let _ = window.draw(cx); });
@@ -440,7 +441,7 @@ fn mac_word_motion_moves_by_word_with_option_arrows_in_both_adapters(cx: &mut Te
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     visual.update(|window, cx| { let _ = window.draw(cx); });
@@ -488,7 +489,7 @@ fn gated_drafts_share_split_history_and_keep_views_and_sessions_independent(cx: 
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let draw = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
         visual.update(|window, cx| { let _ = window.draw(cx); });
@@ -614,7 +615,7 @@ fn new_scratch_file_kinds_show_their_icons_in_both_adapters(cx: &mut TestAppCont
         while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
         draw(&mut visual, &mut tui, &mut terminal);
         assert!(Instant::now() < deadline, "scratch_1.rb did not open in both");
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     // With File Icons off, neither shows them.
     gui.update(&mut visual, |view, cx| view.dispatch_for_test(Command::SetFileIcons(false), cx));
@@ -657,7 +658,7 @@ fn delete_line_block_enter_and_copy_reference_alike_in_both_adapters(cx: &mut Te
             draw(visual, tui, terminal);
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < deadline, "adapters did not settle: GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| snapshot(view.session().state())), snapshot(tui.session.state()));
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut visual, &mut tui, &mut terminal, &|state| state.current_source().is_some_and(|d| d.source() == path) && state.active().and_then(|t| state.view(t.id())).is_some_and(|v| v.declarations().is_some()));
@@ -744,7 +745,7 @@ fn ignored_env_files_show_in_the_explorer_finder_and_project_search_of_both_adap
             draw(visual, tui, terminal);
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < deadline, "adapters did not settle: GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| snapshot(view.session().state())), snapshot(tui.session.state()));
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut visual, &mut tui, &mut terminal, &|state| state.project().is_some_and(|project| matches!(project.coverage(), code_core::project::Coverage::Complete(_))));
@@ -814,7 +815,7 @@ fn replay_draft_project_query(cx: &mut TestAppContext, mode: DraftQuery) {
             draw(visual, tui, terminal);
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < deadline, "draft query adapters did not settle: GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| snapshot(view.session().state())), snapshot(tui.session.state()));
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut visual, &mut tui, &mut terminal, &|state| state.project().is_some_and(|project| matches!(project.coverage(), code_core::project::Coverage::Complete(_))) && state.index_coverage().complete());
@@ -1164,7 +1165,7 @@ fn gui_and_terminal_project_lsp_actions_save_and_reset_the_same_scope(cx: &mut T
                 visual.update(|w, cx| { let _ = w.draw(cx); });
             }
             let at = tui.session.language_server_rows().iter().position(|(_, action)| *action == Some(id)).unwrap();
-            for _ in 0..at { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down); }
+            visual.press_times("down", at); for _ in 0..at { key(&mut tui, KeyCode::Down); }
             visual.simulate_keystrokes("enter");
             key(&mut tui, KeyCode::Enter);
             settle(&mut visual, &mut tui, id == CommandId::ExcludeRubyTooling, excluded);
@@ -1210,7 +1211,7 @@ fn gui_and_terminal_index_settings_and_rebuild_are_accessible_through_f2(cx: &mu
                     visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height))); visual.update(|w, cx| { let _ = w.draw(cx); });
                 }
                 let at = tui.session.language_server_rows().iter().position(|(_, action)| *action == Some(id)).unwrap();
-                for _ in 0..at { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down); }
+                visual.press_times("down", at); for _ in 0..at { key(&mut tui, KeyCode::Down); }
                 visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter);
             }
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -1649,7 +1650,7 @@ fn workspace_reopens_from_tui_to_gui_and_back_with_real_input(cx: &mut TestAppCo
             if let Ok(c) = app.session.completions().try_recv() {
                 app.apply(c);
             } else {
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
     };
@@ -1801,7 +1802,7 @@ fn unified_name_search_replays_files_symbols_actions_caret_and_recents_in_both_a
                 break;
             }
             assert!(Instant::now() < until, "navigation adapters did not settle");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         visual.update(|w, cx| {
             let _ = w.draw(cx);
@@ -2072,7 +2073,7 @@ fn dependency_definitions_reveal_browsable_libraries_in_both_explorers(cx: &mut 
                 visual.simulate_keystrokes("ctrl-shift-e home");
                 tui.handle(Event::Key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)));
                 tui.handle(Event::Key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE)));
-                for _ in 0..at { visual.simulate_keystrokes("down"); tui.handle(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); }
+                visual.press_times("down", at); for _ in 0..at { tui.handle(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); }
             };
             select(&mut visual, &mut tui, &dep);
             visual.simulate_keystrokes("left right");
@@ -2378,7 +2379,7 @@ fn draft_bookmarks_and_back_follow_unicode_edits_in_both_adapters(cx: &mut TestA
             gui.update(&mut visual, |view, cx| view.poll(cx));
             while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
             assert!(Instant::now() < deadline);
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let draw = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
             visual.update(|window, cx| { let _ = window.draw(cx); });
@@ -2462,7 +2463,7 @@ fn semantic_draft_targets_keep_peek_and_activation_consistent_in_both_adapters(c
             draw(visual, tui, terminal);
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let key = |tui: &mut App, code, modifiers| { tui.handle(Event::Key(KeyEvent::new(code, modifiers))); };
@@ -2552,7 +2553,7 @@ fn long_line_split_edits_keep_absolute_unicode_coordinates_in_both_adapters(cx: 
     while gui.read_with(&visual, |view, _| view.session().state().current_source().is_none()) || tui.session.state().current_source().is_none() {
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
-        assert!(Instant::now() < deadline); std::thread::yield_now();
+        assert!(Instant::now() < deadline); std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let draw = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
         visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
@@ -2578,14 +2579,15 @@ fn long_line_split_edits_keep_absolute_unicode_coordinates_in_both_adapters(cx: 
     assert_eq!(snapshot(tui.session.state()), gui.read_with(&visual, |view, _| snapshot(view.session().state())));
     let expected = format!("{prefix}😀終😀e\u{301}\t\x07END\r\n");
     assert_eq!(snapshot(tui.session.state()).text.as_deref(), Some(expected.as_str()));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Each draw of this line takes a good part of a second in a test build, and longer beside other tests.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         draw(&mut visual, &mut tui, &mut terminal);
         let shown = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect::<String>();
         if shown.contains('終') && gui.read_with(&visual, |view, _| view.visible_rows().iter().any(|row| row.text.contains('終'))) { break; }
-        assert!(Instant::now() < deadline, "the edited Unicode tail must become visible in both split views"); std::thread::yield_now();
+        assert!(Instant::now() < deadline, "the edited Unicode tail must become visible in both split views"); std::thread::sleep(std::time::Duration::from_millis(1));
     }
     for pane in [0, 1] {
         let state = tui.session.state(); let tab = state.shown(pane).unwrap();
@@ -2609,7 +2611,7 @@ fn long_line_split_edits_keep_absolute_unicode_coordinates_in_both_adapters(cx: 
         if let Some(bounds) = input.bounds_for_range(unit..unit) && let Some(hit) = hit {
             break (gpui::point(bounds.origin.x + gpui::px(0.1), bounds.origin.y + gpui::px(5.0)), hit.x, hit.y);
         }
-        assert!(Instant::now() < deadline, "tail hit geometry never became current: target={target} GUI={:?} selected={:?} TUI={:?} rows={:?}", input.bounds_for_range(unit..unit), input.selected_text_range(false).map(|s|s.range), tui.layout.panes.iter().map(|p|(p.pane,p.hits.first().map(|h|h.byte),p.hits.last().map(|h|h.byte))).collect::<Vec<_>>(), gui.read_with(&visual, |view,_|view.visible_rows().iter().map(|r|r.text.clone()).collect::<Vec<_>>())); std::thread::yield_now();
+        assert!(Instant::now() < deadline, "tail hit geometry never became current: target={target} GUI={:?} selected={:?} TUI={:?} rows={:?}", input.bounds_for_range(unit..unit), input.selected_text_range(false).map(|s|s.range), tui.layout.panes.iter().map(|p|(p.pane,p.hits.first().map(|h|h.byte),p.hits.last().map(|h|h.byte))).collect::<Vec<_>>(), gui.read_with(&visual, |view,_|view.visible_rows().iter().map(|r|r.text.clone()).collect::<Vec<_>>())); std::thread::sleep(std::time::Duration::from_millis(1));
     };
     visual.simulate_click(point.0, gpui::Modifiers::default());
     tui.handle(Event::Mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: point.1, row: point.2, modifiers: KeyModifiers::NONE }));
@@ -2651,7 +2653,7 @@ fn new_file_save_as_and_replace_decisions_match_in_both_adapters(cx: &mut TestAp
     let deadline = Instant::now() + Duration::from_secs(5);
     let clean = |s: &State| s.active().is_some_and(|t| !t.untitled() && !s.tab_dirty(t.id()));
     while !gui.read_with(&visual, |v, _| clean(v.session().state())) || !clean(tui.session.state()) {
-        gui.update(&mut visual, |v, cx| v.poll(cx)); while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); } assert!(Instant::now() < deadline); std::thread::yield_now();
+        gui.update(&mut visual, |v, cx| v.poll(cx)); while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); } assert!(Instant::now() < deadline); std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(both(&visual, &tui).active.as_deref(), Some("note.txt"));
     for target in &targets { assert_eq!(std::fs::read(target).unwrap(), "draft λ\r\n".as_bytes()); }
@@ -2686,7 +2688,7 @@ fn completion_typing_acceptance_and_dismissal_match_in_both_adapters(cx: &mut Te
             visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let ready = |state: &State| state.provider().is_some_and(|p| p.status == code_core::semantics::Status::Ready) && state.view(state.active().unwrap().id()).is_some_and(|v| v.highlights().is_some());
@@ -2781,7 +2783,7 @@ fn problems_and_quick_fixes_show_navigate_and_apply_alike_in_both_adapters(cx: &
             visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let problems = |state: &State| state.active().and_then(|t| state.diagnostics(t.id())).map_or(0, |d| d.items.len());
@@ -2899,7 +2901,7 @@ fn enter_takes_the_language_servers_end_once_alike_in_both_adapters(cx: &mut Tes
             visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let ready = |state: &State| state.current_source().is_some_and(|d| d.source().ends_with("a.rb")) && state.provider().is_some_and(|p| p.status == code_core::semantics::Status::Ready);
@@ -2975,7 +2977,7 @@ fn template_assistance_routes_through_its_projections_alike_in_both_adapters(cx:
             visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     // Both views' problems: the markup's word (HTML server) and the output tag's code (Ruby server).
@@ -3189,7 +3191,7 @@ fn real_erb_template_assistance_matches_in_both_adapters(cx: &mut TestAppContext
     assert_eq!(gui.read_with(&visual, |view, _| rows(view.session().state())), Some(labels.clone()), "the same suggestions in both");
     assert!(gui.read_with(&visual, |view, _| view.completion_bounds().is_some()) && screen(&terminal).contains("greet"), "both draw them");
     let row = labels.iter().position(|l| l == "greet").unwrap();
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let accepted = text.replacen("<%=  %>", "<%= Greeter.greet %>", 1);
     wait(&mut visual, &mut tui, &mut terminal, 30, &|state| current(state).as_deref() == Some(accepted.as_str()));
@@ -3225,7 +3227,7 @@ fn real_erb_template_assistance_matches_in_both_adapters(cx: &mut TestAppContext
     let labels = rows(tui.session.state()).unwrap();
     assert_eq!(gui.read_with(&visual, |view, _| rows(view.session().state())), Some(labels.clone()));
     let row = labels.iter().position(|l| l == "span").unwrap();
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let named = text.replacen("<p>𝄞 </p>", "<p>𝄞 <span</p>", 1);
     wait(&mut visual, &mut tui, &mut terminal, 30, &|state| current(state).as_deref() == Some(named.as_str()));
@@ -3271,7 +3273,7 @@ fn formatting_organize_imports_and_format_on_save_match_in_both_adapters(cx: &mu
             visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let ready = |state: &State| state.provider().is_some_and(|p| p.status == code_core::semantics::Status::Ready && p.supports.contains(&code_core::semantics::Question::Formatting));
@@ -3316,7 +3318,7 @@ fn formatting_organize_imports_and_format_on_save_match_in_both_adapters(cx: &mu
     visual.simulate_keystrokes("escape"); key(&mut tui, KeyCode::Esc, KeyModifiers::NONE);
     assert!(tui.session.state().asking().is_none() && gui.read_with(&visual, |view, _| view.session().state().asking().is_none()));
     let until = Instant::now() + Duration::from_millis(700);
-    while Instant::now() < until { gui.update(&mut visual, |view, cx| view.poll(cx)); while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); } std::thread::yield_now(); }
+    while Instant::now() < until { gui.update(&mut visual, |view, cx| view.poll(cx)); while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); } std::thread::sleep(std::time::Duration::from_millis(1)); }
     same(&mut visual, &tui);
     assert_eq!(current(tui.session.state()), draft, "a late answer is dropped");
     for root in [&groot, &troot] { assert_eq!(std::fs::read_to_string(root.join("main.rs")).unwrap(), saved); }
@@ -3345,7 +3347,7 @@ fn server_details_explain_missing_assistance_alike_and_hide_environment_values(c
     while !(gui.read_with(&visual, |view, _| known(view.session().state())) && known(tui.session.state())) {
         gui.update(&mut visual, |view, cx| view.poll(cx)); while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
         visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
-        assert!(Instant::now() < until); std::thread::yield_now();
+        assert!(Instant::now() < until); std::thread::sleep(std::time::Duration::from_millis(1));
     }
     visual.update(|window, cx| gui.update(cx, |view, cx| view.run(CommandId::ServerDetails, window, cx)));
     tui.run(CommandId::ServerDetails);
@@ -3429,7 +3431,7 @@ fn real_jdtls_import_fix_and_format_match_in_both_adapters(cx: &mut TestAppConte
     let import = |state: &State| state.code_actions().and_then(|c| c.actions.iter().position(|a| a.title.contains("com.google.gson") && a.unavailable.is_none()));
     let row = import(tui.session.state()).expect("an import fix from the Maven dependency");
     assert_eq!(gui.read_with(&visual, |view, _| import(view.session().state())), Some(row));
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let imported = current(tui.session.state()).unwrap();
     assert!(imported.contains("import com.google.gson.Gson;"), "{imported}");
@@ -3475,7 +3477,7 @@ fn server_command_fixes_and_completion_apply_alike_in_both_adapters(cx: &mut Tes
             visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let problems = |state: &State| state.active().and_then(|t| state.diagnostics(t.id())).map_or(0, |d| d.items.len());
@@ -3505,7 +3507,7 @@ fn server_command_fixes_and_completion_apply_alike_in_both_adapters(cx: &mut Tes
     visual.simulate_keystrokes("ctrl-space"); key(&mut tui, KeyCode::Char(' '), KeyModifiers::CONTROL);
     wait(&mut visual, &mut tui, &mut terminal, &|state| state.completion().is_some_and(|c| c.rows().any(|r| r.label == "helper")));
     let row = tui.session.state().completion().unwrap().rows().position(|r| r.label == "helper").unwrap();
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let completed = text.replacen("    he\n", "    helper\n", 1);
     wait(&mut visual, &mut tui, &mut terminal, &|state| current(state).as_deref() == Some(completed.as_str()));
@@ -3570,7 +3572,7 @@ fn real_rust_analyzer_fix_and_format_match_in_both_adapters(cx: &mut TestAppCont
     wait(&mut visual, &mut tui, &mut terminal, 60, &|state| import(state).is_some());
     let row = import(tui.session.state()).unwrap();
     assert_eq!(gui.read_with(&visual, |view, _| import(view.session().state())), Some(row));
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let imported = format!("use std::collections::HashMap;\n\n{text}");
     assert_eq!(current(tui.session.state()).as_deref(), Some(imported.as_str()));
@@ -3710,7 +3712,7 @@ fn real_typescript_fix_and_format_match_in_both_adapters(cx: &mut TestAppContext
     wait(&mut visual, &mut tui, &mut terminal, 60, &|state| import(state).is_some());
     let row = import(tui.session.state()).unwrap();
     assert_eq!(gui.read_with(&visual, |view, _| import(view.session().state())), Some(row));
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let fixed = current(tui.session.state()).unwrap();
     assert!(fixed.starts_with("import { formatName } from \"./util\";"), "{fixed}");
@@ -3781,7 +3783,7 @@ fn real_ruby_lsp_fix_and_format_match_in_both_adapters(cx: &mut TestAppContext) 
     wait(&mut visual, &mut tui, &mut terminal, 60, &|state| fix(state).is_some());
     let row = fix(tui.session.state()).unwrap();
     assert_eq!(gui.read_with(&visual, |view, _| fix(view.session().state())), Some(row));
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let fixed = current(tui.session.state()).unwrap();
     assert!(!fixed.contains("unused = 1"), "{fixed}");
@@ -3954,7 +3956,7 @@ fn real_rails_assistance_matches_in_both_adapters(cx: &mut TestAppContext) {
     wait(&mut visual, &mut tui, &mut terminal, 60, &|state| fix(state).is_some());
     let row = fix(tui.session.state()).unwrap();
     assert_eq!(gui.read_with(&visual, |view, _| fix(view.session().state())), Some(row));
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let fixed = text.replacen("Time.now", "Time.zone.now", 1);
     assert_eq!(current(tui.session.state()).as_deref(), Some(fixed.as_str()));
@@ -4111,7 +4113,7 @@ fn real_rails_view_assistance_matches_in_both_adapters(cx: &mut TestAppContext) 
         assert_eq!(gui.read_with(visual, |view, _| rows(view.session().state())), Some(labels.clone()), "the same suggestions in both");
         assert!(gui.read_with(visual, |view, _| view.completion_bounds().is_some()) && screen(terminal).contains(label), "both draw them");
         let row = labels.iter().position(|l| l == label).unwrap();
-        for _ in 0..row { visual.simulate_keystrokes("down"); key(tui, KeyCode::Down, KeyModifiers::NONE); }
+        visual.press_times("down", row); for _ in 0..row { key(tui, KeyCode::Down, KeyModifiers::NONE); }
         visual.simulate_keystrokes("enter"); key(tui, KeyCode::Enter, KeyModifiers::NONE);
         let accepted = text.replacen("<%=  %>", &format!("<%= {label} %>"), 1);
         wait(visual, tui, terminal, 30, &|state| current(state).as_deref() == Some(accepted.as_str()));
@@ -4254,7 +4256,7 @@ fn real_html_assistance_matches_in_both_adapters(cx: &mut TestAppContext) {
     let shown = screen(&terminal);
     assert!(shown.contains(" span "), "{shown}");
     let row = labels.iter().position(|l| l == "span").unwrap();
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let named = text.replacen("<p>\n", "<p><span\n", 1);
     wait(&mut visual, &mut tui, &mut terminal, 30, &|state| current(state).as_deref() == Some(named.as_str()));
@@ -4684,7 +4686,7 @@ fn real_pyright_environment_and_ruff_match_in_both_adapters(cx: &mut TestAppCont
     assert!(gui.read_with(&visual, |view, _| view.completion_bounds().is_some()), "the GUI draws its suggestions");
     assert!(screen(&terminal).contains(" area"), "{}", screen(&terminal));
     let row = labels.iter().position(|l| l == "area").unwrap();
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let accepted = format!("{text}shapes_dep.area");
     wait(&mut visual, &mut tui, &mut terminal, 30, &|state| current(state).as_deref() == Some(accepted.as_str()));
@@ -4986,7 +4988,7 @@ fn keymap_presets_overrides_and_unsupported_delivery_match_across_adapters(cx: &
         gui.update(&mut visual, |v, cx| v.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     let key = |tui: &mut App, code, modifiers| { tui.handle(Event::Key(KeyEvent::new(code, modifiers))); };
@@ -5002,7 +5004,7 @@ fn keymap_presets_overrides_and_unsupported_delivery_match_across_adapters(cx: &
     // The same palette route: F10, the "Keymap: VS Code" row, Enter.
     visual.simulate_keystrokes("f10");
     let at = gui.read_with(&visual, |v, _| v.modal_rows().iter().position(|r| r.0.starts_with(CommandId::KeymapVsCode.label())).unwrap());
-    for _ in 0..at { visual.simulate_keystrokes("down"); }
+    visual.press_times("down", at);
     visual.simulate_keystrokes("enter");
     key(&mut tui, KeyCode::F(10), KeyModifiers::NONE);
     let at = crate::app::tests::action_at(&tui, CommandId::KeymapVsCode).unwrap();
@@ -5029,7 +5031,7 @@ fn keymap_presets_overrides_and_unsupported_delivery_match_across_adapters(cx: &
         gui.update(&mut visual, |v, cx| v.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline, "recent files did not arrive");
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     visual.simulate_keystrokes("enter");
     key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
@@ -5038,12 +5040,12 @@ fn keymap_presets_overrides_and_unsupported_delivery_match_across_adapters(cx: &
         gui.update(&mut visual, |v, cx| v.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline, "the recent file did not reopen");
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    visual.simulate_keystrokes("f10"); let at = gui.read_with(&visual, |v, _| v.modal_rows().iter().position(|r| r.0.starts_with(CommandId::Keymap.label())).unwrap()); for _ in 0..at { visual.simulate_keystrokes("down"); } visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("f10"); let at = gui.read_with(&visual, |v, _| v.modal_rows().iter().position(|r| r.0.starts_with(CommandId::Keymap.label())).unwrap()); visual.press_times("down", at); visual.simulate_keystrokes("enter");
     key(&mut tui, KeyCode::F(10), KeyModifiers::NONE); let at = crate::app::tests::action_at(&tui, CommandId::Keymap).unwrap(); for _ in 0..at { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); } key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let save = gui.read_with(&visual, |v, _| v.session().keymap().rows().iter().position(|r| r.command == CommandId::Save).unwrap());
-    for _ in 0..save { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", save); for _ in 0..save { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     visual.simulate_keystrokes("ctrl-alt-s"); key(&mut tui, KeyCode::Char('s'), KeyModifiers::CONTROL | KeyModifiers::ALT);
     draw(&mut visual, &mut tui, &mut terminal);
@@ -5176,7 +5178,7 @@ fn explorer_creation_of_a_file_and_a_folder_matches_in_both_adapters(cx: &mut Te
             gui.update(visual, |v, cx| v.poll(cx));
             while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
             assert!(Instant::now() < deadline, "timed out");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let scanned = |s: &State| s.project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_)));
@@ -5259,7 +5261,7 @@ fn explorer_rename_and_move_carry_the_draft_identically_in_both_adapters(cx: &mu
             gui.update(visual, |v, cx| v.poll(cx));
             while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
             assert!(Instant::now() < deadline, "timed out");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let scanned = |s: &State| s.project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_)));
@@ -5377,7 +5379,7 @@ fn explorer_delete_refuses_drafts_trashes_restores_and_deletes_permanently_alike
             gui.update(visual, |v, cx| v.poll(cx));
             while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
             assert!(Instant::now() < deadline, "timed out");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let scanned = |s: &State| s.project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_)) && !p.refreshing());
@@ -5554,7 +5556,7 @@ fn structural_edits_replay_the_same_text_and_selections_in_both_adapters(cx: &mu
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
     let draw = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
@@ -5690,7 +5692,7 @@ fn gui_and_terminal_reconcile_the_same_external_change_through_their_dialogs(cx:
     let menu = |visual: &mut VisualTestContext, tui: &mut App| {
         visual.simulate_keystrokes("f10");
         let row = gui.read_with(visual, |v, _| v.modal_rows().iter().position(|r| r.0 == CommandId::ResolveExternalChange.label()).unwrap());
-        for _ in 0..row { visual.simulate_keystrokes("down"); }
+        visual.press_times("down", row);
         visual.simulate_keystrokes("enter");
         tui.handle(Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)));
         let row = crate::app::tests::action_at(tui, CommandId::ResolveExternalChange).unwrap();
@@ -5940,7 +5942,7 @@ fn real_shell_assistance_matches_in_both_adapters(cx: &mut TestAppContext) {
     assert!(gui.read_with(&visual, |view, _| view.completion_bounds().is_some()), "the GUI draws its suggestions");
     assert!(screen(&terminal).contains("greeting"), "{}", screen(&terminal));
     let row = listed.iter().position(|l| l == "greeting").unwrap();
-    for _ in 0..row { visual.simulate_keystrokes("down"); key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
+    visual.press_times("down", row); for _ in 0..row { key(&mut tui, KeyCode::Down, KeyModifiers::NONE); }
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     let completed = format!("{text}echo $greeting");
     wait(&mut visual, &mut tui, &mut terminal, 30, &|state| current(state).as_deref() == Some(completed.as_str()));
@@ -6383,7 +6385,7 @@ fn haml_replay(cx: &mut TestAppContext, real: bool) {
             visual.update(|window, cx| { let _ = window.draw(cx); }); terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?} {:?}; TUI {:?} {:?}", gui.read_with(visual, |v, _| v.session().state().notices()), gui.read_with(visual, |v, _| v.session().state().servers().to_vec()), tui.session.state().notices(), tui.session.state().servers());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut visual, &mut tui, &mut terminal, &|s| s.current_source().is_some());
@@ -6510,7 +6512,7 @@ fn sql_offline_replay(cx: &mut TestAppContext, duck: bool) {
             visual.update(|w, cx| { let _ = w.draw(cx); }); terminal.draw(|f| tui.draw(f)).unwrap();
             if gui.read_with(visual, |v, _| done(v.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |v, _| v.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut visual, &mut tui, &mut terminal, &|s| s.current_source().is_some());
@@ -6695,7 +6697,7 @@ fn change_inspector_replay(cx:&mut TestAppContext,tracked:bool){
     };
     let wait_step=std::cell::Cell::new(0);
     let wait=|visual:&mut VisualTestContext,tui:&mut App,terminal:&mut ratatui::Terminal<ratatui::backend::TestBackend>,done:&dyn Fn(&State)->bool|{
-        wait_step.set(wait_step.get()+1);let until=Instant::now()+Duration::from_secs(15);loop{pump(visual,tui,terminal);if done(tui.session.state())&&gui.read_with(visual,|v,_|done(v.session().state())){break;}assert!(Instant::now()<until,"wait {} GUI {} {:?}; TUI {} {:?} {:?}",wait_step.get(),gui.read_with(visual,|v,_|v.session().status_details()),gui.read_with(visual,|v,_|v.modal_rows()),tui.session.status_details(),tui.modal_title(),tui.session.inspected_change_text());std::thread::yield_now();}
+        wait_step.set(wait_step.get()+1);let until=Instant::now()+Duration::from_secs(15);loop{pump(visual,tui,terminal);if done(tui.session.state())&&gui.read_with(visual,|v,_|done(v.session().state())){break;}assert!(Instant::now()<until,"wait {} GUI {} {:?}; TUI {} {:?} {:?}",wait_step.get(),gui.read_with(visual,|v,_|v.session().status_details()),gui.read_with(visual,|v,_|v.modal_rows()),tui.session.status_details(),tui.modal_title(),tui.session.inspected_change_text());std::thread::sleep(std::time::Duration::from_millis(1));}
     };
     let settled=|s:&State|s.active().and_then(|t|s.markers(t.id())).is_some_and(|m|!m.pending());
     wait(&mut visual,&mut tui,&mut terminal,&settled);gui.update(&mut visual,|v,_|v.enable_draft_input_for_test());tui.enable_draft_input_for_test();
@@ -6794,7 +6796,7 @@ fn bulk_tab_closure_cancel_and_discard_match_in_both_adapters(cx: &mut TestAppCo
     let close_all = |visual: &mut VisualTestContext, tui: &mut App| {
         visual.simulate_keystrokes("f10");
         let at = gui.read_with(visual, |v, _| v.modal_rows().iter().position(|r| r.0 == CommandId::CloseAllTabs.label()).unwrap());
-        for _ in 0..at { visual.simulate_keystrokes("down"); }
+        visual.press_times("down", at);
         visual.simulate_keystrokes("enter");
         key(tui, KeyCode::F(10), KeyModifiers::NONE); tui.handle(Event::Paste("Close All Tabs".into()));
         key(tui, KeyCode::Enter, KeyModifiers::NONE);
@@ -6972,7 +6974,7 @@ fn scrollbars_replay_the_same_drag_page_and_mark_outcomes_in_both_adapters(cx: &
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     visual.simulate_resize(size(px(800.0), px(400.0)));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
@@ -6996,7 +6998,7 @@ fn scrollbars_replay_the_same_drag_page_and_mark_outcomes_in_both_adapters(cx: &
         gui.update(&mut visual, |view, cx| view.poll(cx));
         while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
         assert!(Instant::now() < deadline);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let reset = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
         gui.update(visual, |view, cx| view.dispatch_for_test(Command::Scroll(0), cx));
@@ -7422,7 +7424,7 @@ fn ctrl_u_goes_to_super_from_the_symbol_index_in_both_adapters(cx: &mut TestAppC
             terminal.draw(|frame| tui.draw(frame)).unwrap();
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < deadline, "Go to Super did not settle: GUI {:?} {:?} {:?}; TUI {:?} {:?}", gui.read_with(visual, |view, _| snapshot(view.session().state())), gui.read_with(visual, |view, _| view.session().state().notices().to_vec()), gui.read_with(visual, |view, _| view.session().state().index_coverage().indexed), snapshot(tui.session.state()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut visual, &mut tui, &mut terminal, &|s| s.index_coverage().complete() && s.index_coverage().indexed >= 3);

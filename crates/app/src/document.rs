@@ -371,7 +371,7 @@ mod prepared_tests {
         let mut session = Session::from_set(set.clone(), spec, Default::default(), Default::default());
         let settle = |session: &mut Session| {
             let started = std::time::Instant::now();
-            while session.busy() { session.poll(); assert!(started.elapsed().as_secs() < 15); std::thread::yield_now(); }
+            while session.busy() { session.poll(); assert!(started.elapsed().as_secs() < 15); std::thread::sleep(std::time::Duration::from_millis(1)); }
         };
         settle(&mut session);
         session.open_file(at("dir/plain.txt"));

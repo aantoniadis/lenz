@@ -294,7 +294,7 @@ impl Session {
             while session.busy() {
                 session.poll();
                 assert!(Instant::now() < deadline, "refresh did not settle");
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         };
         settle(&mut session);
@@ -367,7 +367,7 @@ mod markdown_action_tests {
     use crate::{commands::Interaction, edit_session::EditMenuCommand, markdown::{MarkdownCommand,PresentationMode,RenderSelection}};
     fn settle(session: &mut Session) {
         let until=Instant::now()+std::time::Duration::from_secs(5);
-        while session.busy() { session.poll(); assert!(Instant::now()<until); std::thread::yield_now(); }
+        while session.busy() { session.poll(); assert!(Instant::now()<until); std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
     #[test]
     fn markdown_session_blocks_pending_ready_writes_and_restores_source_undo() {
@@ -442,7 +442,7 @@ mod find_option_tests {
         let request=crate::cli::parse(&["--no-index","left.txt","right.txt"].map(str::to_owned),dir.path()).unwrap();
         let mut s=Session::open(request,dir.path().into());
         let until=Instant::now()+std::time::Duration::from_secs(15);
-        while s.busy() { s.poll(); assert!(Instant::now()<until); std::thread::yield_now(); }
+        while s.busy() { s.poll(); assert!(Instant::now()<until); std::thread::sleep(std::time::Duration::from_millis(1)); }
         s.search("foo".into(),Side::Left);
         assert_eq!(s.find().unwrap().hits().len(),2);
         s.toggle_find_option(FindOption::Case);
@@ -464,7 +464,7 @@ mod archive_tests {
         let spec = Spec::Plain { left, right: right.clone() };
         let set = Arc::new(ChangeSet::load(&spec, d.path()).unwrap());
         let mut session = Session::from_set(set, spec, Options::default(), ScrollMode::Shared);
-        let settle = |s: &mut Session| { let until = Instant::now() + std::time::Duration::from_secs(10); while s.busy() { s.poll(); assert!(Instant::now() < until); std::thread::yield_now(); } };
+        let settle = |s: &mut Session| { let until = Instant::now() + std::time::Duration::from_secs(10); while s.busy() { s.poll(); assert!(Instant::now() < until); std::thread::sleep(std::time::Duration::from_millis(1)); } };
         settle(&mut session);
         assert_eq!(session.document().unwrap().text(Side::Right), "new\n");
         std::fs::write(&right, tar(b"updated\n")).unwrap();
@@ -479,7 +479,7 @@ mod archive_tests {
         std::fs::write(d.path().join("right.txt"), "new\n").unwrap();
         let args = ["--no-index", "left.txt", "right.txt"].map(str::to_owned);
         let mut session = Session::open(crate::cli::parse(&args, d.path()).unwrap(), d.path().into());
-        let settle = |s: &mut Session| { let until = Instant::now() + std::time::Duration::from_secs(10); loop { s.poll(); if !s.busy() { break; } assert!(Instant::now() < until); std::thread::yield_now(); } };
+        let settle = |s: &mut Session| { let until = Instant::now() + std::time::Duration::from_secs(10); loop { s.poll(); if !s.busy() { break; } assert!(Instant::now() < until); std::thread::sleep(std::time::Duration::from_millis(1)); } };
         settle(&mut session); session.show_folder_of(0); settle(&mut session);
         assert_eq!(session.folders.stat(0), Some(&crate::folders::Stat::Lines { added: 1, removed: 1 }));
         std::fs::write(d.path().join("right.txt"), "new\nmore\nlast\n").unwrap();

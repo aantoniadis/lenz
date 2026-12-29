@@ -526,14 +526,14 @@ fn gui_a_switch_moves_the_stops_and_ends_as_a_still_canvas(cx: &mut TestAppConte
         for (label, open) in [("View ›", "enter"), ("Editor Appearance ›", "right")] {
             let at = f.view.read_with(&v, |r, _| r.modal_rows().iter().position(|(l, _)| l == label)).unwrap_or_else(|| panic!("no {label}"));
             v.simulate_keystrokes("home");
-            for _ in 0..at { v.simulate_keystrokes("down"); }
+            v.press_times("down", at);
             v.simulate_keystrokes(open);
         }
         let rows = f.view.read_with(&v, |r, _| r.modal_rows());
         let at = rows.iter().position(|(l, _)| l.starts_with("Animations")).unwrap_or_else(|| panic!("{rows:?}"));
         assert_eq!(rows[at], ("Animations (on)".to_owned(), None));
         v.simulate_keystrokes("home");
-        for _ in 0..at { v.simulate_keystrokes("down"); }
+        v.press_times("down", at);
         v.simulate_keystrokes("enter");
         assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && !r.session().state().animations()));
         v.simulate_keystrokes("s");
@@ -743,7 +743,7 @@ fn gui_sheet_from_the_menu(cx: &mut TestAppContext) {
     };
     let (at, label) = row(&mut v);
     assert_eq!(label, "Show Canvases as Sheet (off)");
-    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.press_times("down", at);
     v.simulate_keystrokes("enter");
     assert!(sheet_on(&v, &f) && canvas(&mut v, &f).chart.sheet);
     assert_eq!(row(&mut v).1, "Show Canvases as Sheet (on)");

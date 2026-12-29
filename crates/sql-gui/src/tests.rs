@@ -1,5 +1,6 @@
 //! Lenz SQL's window through GPUI's test platform: Lenz Code's whole view over the consoles folder with real SQLite
 //! databases, keys and clicks reaching the core only as commands, and files on disk unchanged unless saved.
+use lenz_gpui::testing::PressTimes as _;
 use std::path::{Path, PathBuf};
 
 use code_core::session::{Command as Code, Selection};
@@ -309,7 +310,7 @@ fn the_grid_follows_the_cursor_to_a_column_past_its_right_edge_and_back(cx: &mut
     let number = f.v.debug_bounds("row-0").expect("the first row's number");
     assert!(number.left() >= pane.left(), "the row numbers back in view: {number:?} in {pane:?}");
     // Down the rows the cursor's stays inside the pane.
-    for _ in 0..40 { f.v.simulate_keystrokes("down"); }
+    f.v.press_times("down", 40);
     draw(&mut f.v);
     let cell = f.v.debug_bounds("value-40-0").expect("the cursor's row");
     assert!(cell.bottom() <= pane.bottom() + px(1.0), "{cell:?} below the pane {pane:?}");
@@ -371,7 +372,7 @@ fn the_menu_lists_lenz_sqls_commands_and_a_dialog_holds_the_keys(cx: &mut TestAp
     f.v.simulate_resize(size(px(260.0), px(160.0)));
     let about = MENU.iter().position(|c| *c == Command::About).unwrap();
     f.v.simulate_keystrokes("f7");
-    for _ in 0..about { f.v.simulate_keystrokes("down"); }
+    f.v.press_times("down", about);
     f.v.simulate_keystrokes("enter");
     assert_eq!(dialog(&mut f), Some(Dialog::About));
     draw(&mut f.v);
@@ -984,8 +985,8 @@ fn every_kind_of_chart_draws_and_is_pointed_at(cx: &mut TestAppContext) {
             let mut seen = Vec::new();
             for n in 1..20 {
                 let at = canvas.origin + gpui::point(canvas.size.width * (n % 7) as f32 / 7.0, canvas.size.height * n as f32 / 20.0);
+                // The window draws itself when what the pointer is on changes.
                 f.v.simulate_mouse_move(at, None, Modifiers::none());
-                draw(&mut f.v);
                 seen.extend(read(&mut f, |w, _| w.chart_hover));
             }
             if w > 900.0 {
@@ -1185,7 +1186,7 @@ fn the_grid_leaves_room_for_the_transaction_row_and_keeps_the_cursor_above_the_s
     assert!(f.v.debug_bounds("transaction").is_some(), "the transaction's row shows");
     f.v.simulate_keystrokes("f6 ]");
     click(&mut f, "value-0-0");
-    for _ in 0..40 { f.v.simulate_keystrokes("down"); }
+    f.v.press_times("down", 40);
     draw(&mut f.v);
     let cell = f.v.debug_bounds("value-40-0").expect("the cursor's row is drawn");
     let pane = f.v.debug_bounds("pane").expect("the pane");
@@ -1247,8 +1248,8 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     settle(&mut f, |w, _| w.sql.notice() == Some("Rolled back Numbers"));
     assert!(f.v.debug_bounds("transaction").is_none());
     assert_eq!(label(&f), "one");
-    editor(&mut f, Code::Open(path));
-    settle(&mut f, |_, _| true);
+    editor(&mut f, Code::Open(path.clone()));
+    settle(&mut f, move |w, cx| w.session(cx).state().active().is_some_and(|t| t.source() == path && t.loaded()));
     f.v.simulate_keystrokes("ctrl-enter enter");
     settle(&mut f, |_, _| true);
     click(&mut f, "Commit");
