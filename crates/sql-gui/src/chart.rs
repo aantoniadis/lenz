@@ -88,6 +88,7 @@ impl SqlWindow {
         Some(div().flex().flex_none().items_center().gap(px(2.0 * k))
             .child(div().flex().flex_none().p(px(1.0)).mr(px(6.0 * k)).rounded(px(6.0)).border_1().border_color(color(chrome.line)).child(table).child(chart))
             .child(self.tool("filter", crate::glyphs::FILTER, label("Filter"), Command::EditFilter, look(false), palette, cx))
+            .when(charted, |d| d.child(self.tool("save-chart", crate::glyphs::SAVE, label("Save"), Command::SaveChart, look(false), palette, cx)))
             .child(self.tool("export", crate::glyphs::EXPORT, label("Export"), Command::ExportResult, look(false), palette, cx)))
     }
 

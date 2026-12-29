@@ -26,6 +26,9 @@ pub enum Item {
     Consoles,
     /// A console file.
     Console(PathBuf),
+    Charts,
+    /// A saved chart's file.
+    Chart(PathBuf),
     Schema,
     /// A server database's schema (namespace), by its name, holding its tables and views.
     Namespace(String),
@@ -122,6 +125,8 @@ impl Row {
             Item::Connection(kind) => return kind_icon(*kind),
             Item::Consoles => (if self.expanded == Some(true) { '\u{eaf7}' } else { '\u{ea83}' }, palette.accent, None),
             Item::Console(_) => ('\u{eae9}', s.keyword, None),
+            Item::Charts => ('\u{eb03}', palette.accent, None),
+            Item::Chart(_) => ('\u{ebe2}', s.number, None),
             Item::Schema => ('\u{eace}', palette.dim, None),
             Item::Namespace(_) => ('\u{ea8b}', palette.dim, None),
             Item::Relation(_) => ('\u{ebb7}', palette.accent, None),
@@ -204,6 +209,8 @@ pub struct Panel {
     rows: Vec<Row>,
     /// Each connection's console file names, read when its Consoles node shows.
     consoles: HashMap<String, Vec<String>>,
+    /// The saved charts of each expanded connection, by its id.
+    charts: HashMap<String, Vec<String>>,
     path: Option<PathBuf>,
 }
 
@@ -213,7 +220,7 @@ impl Panel {
         let saved: Option<Saved> = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok());
         let (shown, width, expanded, hidden) = saved.map_or((true, WIDTH, BTreeSet::new(), BTreeMap::new()),
             |s| (s.shown, s.width.clamp(MIN_WIDTH, MAX_WIDTH), s.expanded, s.hidden));
-        Self { shown, width, expanded, hidden, selected: None, reveal: 0, filter: None, rows: Vec::new(), consoles: HashMap::new(), path }
+        Self { shown, width, expanded, hidden, selected: None, reveal: 0, filter: None, rows: Vec::new(), consoles: HashMap::new(), charts: HashMap::new(), path }
     }
 
     pub fn rows(&self) -> &[Row] { &self.rows }
@@ -344,16 +351,19 @@ impl Panel {
         } else {
             self.expanded.iter().filter_map(|id| id.strip_suffix("/consoles")).filter(|c| self.expanded.contains(*c)).map(str::to_owned).collect()
         };
-        self.consoles.retain(|c, _| shown.contains(c));
-        for c in shown {
-            let mut names: Vec<String> = std::fs::read_dir(root.join(&c)).into_iter().flatten().flatten()
+        let files = |folder: PathBuf| {
+            let mut names: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
                 .filter_map(|e| e.file_name().into_string().ok())
                 .filter(|n| n.to_ascii_lowercase().ends_with(".sql"))
                 .collect();
             names.sort_by_key(|n| n.to_lowercase());
-            self.consoles.insert(c, names);
-        }
+            names
+        };
+        // Whether a connection has charts at all shows as soon as it is expanded.
+        let charted: Vec<String> = if self.filter.is_some() { shown.clone() } else { self.expanded.iter().filter(|id| !id.contains('/')).cloned().collect() };
+        self.charts = charted.into_iter().map(|c| { let names = files(root.join(&c).join(crate::saved::CHARTS)); (c, names) }).filter(|(_, names)| !names.is_empty()).collect();
+        self.consoles = shown.into_iter().map(|c| { let names = files(root.join(&c)); (c, names) }).collect();
     }
 
     /// The rows again from `connections`, their consoles under `root` (as last read) and `schema`; the selection stays
@@ -390,6 +400,13 @@ impl Panel {
                 if names.is_empty() { rows.push(note(format!("{consoles}/"), 2, "No consoles".into(), &id)); }
                 for name in names {
                     rows.push(Row { id: format!("{consoles}/{name}"), depth: 2, label: name.clone(), item: Item::Console(root.join(&id).join(name)), connection: id.clone(), expanded: None, problem: None, detail: String::new() });
+                }
+            }
+            if let Some(names) = self.charts.get(&id) {
+                let charts = format!("{id}/{}", crate::saved::CHARTS);
+                rows.push(Row { id: charts.clone(), depth: 1, label: "Charts".into(), item: Item::Charts, connection: id.clone(), expanded: Some(open(&charts)), problem: None, detail: String::new() });
+                for name in names.iter().filter(|_| open(&charts)) {
+                    rows.push(Row { id: format!("{charts}/{name}"), depth: 2, label: name.strip_suffix(".sql").unwrap_or(name).to_owned(), item: Item::Chart(root.join(&id).join(crate::saved::CHARTS).join(name)), connection: id.clone(), expanded: None, problem: None, detail: String::new() });
                 }
             }
             let tables = format!("{id}/schema");
@@ -624,11 +641,11 @@ mod tests {
             assert_eq!(icon(Item::Column(Family::Number), None).rgb, palette.syntax.number);
             assert_eq!(icon(Item::Column(Family::Text), None).rgb, palette.syntax.string);
             assert_ne!(icon(Item::Consoles, Some(true)).glyph, icon(Item::Consoles, Some(false)).glyph, "an open folder");
-            let glyphs: BTreeSet<char> = [Item::Consoles, Item::Console(PathBuf::new()), Item::Schema, Item::Namespace(String::new()), Item::Relation(String::new()),
+            let glyphs: BTreeSet<char> = [Item::Consoles, Item::Console(PathBuf::new()), Item::Charts, Item::Chart(PathBuf::new()), Item::Schema, Item::Namespace(String::new()), Item::Relation(String::new()),
                 Item::View(String::new()), Item::Column(Family::Number), Item::Column(Family::Text), Item::Column(Family::Time), Item::Column(Family::Boolean),
                 Item::Column(Family::Structured), Item::Column(Family::Binary), Item::Column(Family::Other), Item::AddConnection]
                 .into_iter().map(|item| icon(item, None).glyph).collect();
-            assert_eq!(glyphs.len(), 14, "a glyph of its own for each");
+            assert_eq!(glyphs.len(), 16, "a glyph of its own for each");
             assert!(glyphs.iter().all(|g| ('\u{ea60}'..='\u{ec1e}').contains(g)), "codicons, one weight");
             assert!(icon(Item::Connection(Kind::Sqlite), None).logo.is_some());
             // A theme colour stays itself on a light theme too: no brand darkening.

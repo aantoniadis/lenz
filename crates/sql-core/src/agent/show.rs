@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::*;
-use crate::{Results, answer::{Answer as Shown, CHECKS, Check}, chart::{Chart, Kind as Draws, Measure, Sort, Stack, TOPS}, dates::Period, group::Aggregate,
-    result::Rows, statement::{MAX_KEPT, Statement}};
+use crate::{Results, answer::{Answer as Shown, CHECKS, Check}, chart::{Kind as Draws, Measure, Stack, TOPS}, dates::Period, group::Aggregate,
+    saved::{self, Named, SORTS, Wish}, statement::{MAX_KEPT, Statement}};
 
 /// The Agent Console's file name.
 pub(crate) const CONSOLE: &str = "agent.sql";
@@ -53,11 +53,7 @@ Give a chart when the answer is a trend, a comparison or a distribution, and let
     }
 }
 
-const SORTS: [(&str, Sort); 3] = [("fetched", Sort::Fetched), ("value", Sort::Value), ("name", Sort::Name)];
 const STACKS: [(&str, Stack); 3] = [("beside", Stack::Beside), ("stacked", Stack::Stacked), ("percent", Stack::Percent)];
-
-/// A label as an argument spells it: `count_distinct`.
-fn word(label: &str) -> String { label.to_lowercase().replace([' ', '-'], "_") }
 
 /// Text of the agent's on one line, at most [`WORDS`] long: nothing in it can end a comment.
 fn one_line(text: &str) -> String {
@@ -65,91 +61,38 @@ fn one_line(text: &str) -> String {
     match line.char_indices().nth(WORDS) { Some((at, _)) => format!("{}…", line.get(..at).unwrap_or_default()), None => line }
 }
 
+/// A label as an agent's argument spells it: `count_distinct`.
+fn word(label: &str) -> String { label.to_lowercase().replace([' ', '-'], "_") }
+
 /// The chart an agent asked for, its columns by name.
-#[derive(Debug, Default)]
-pub(super) struct Wish {
-    kind: Option<Draws>,
-    x: Option<String>,
-    ys: Vec<String>,
-    series: Option<String>,
-    value: Option<Measure>,
-    by: Option<Period>,
-    sort: Option<Sort>,
-    top: Option<usize>,
-    stack: Option<Stack>,
-}
-
-impl Wish {
-    fn of(given: &Json) -> Result<Self, String> {
-        let given = given.as_object().ok_or("`chart` is an object.")?;
-        fn one<T>(name: &str, given: &Json, all: impl IntoIterator<Item = (String, T)>) -> Result<T, String> {
-            let asked = given.as_str().map(word).ok_or_else(|| format!("`chart.{name}` is a word."))?;
-            let mut names = Vec::new();
-            for (word, value) in all {
-                if word == asked { return Ok(value); }
-                names.push(word);
-            }
-            Err(format!("There is no `chart.{name}` {asked}: it is one of {}.", names.join(", ")))
+fn wish(given: &Json) -> Result<Wish, String> {
+    let given = given.as_object().ok_or("`chart` is an object.")?;
+    fn one<T>(name: &str, given: &Json, all: impl IntoIterator<Item = (String, T)>) -> Result<T, String> {
+        let asked = given.as_str().map(word).ok_or_else(|| format!("`chart.{name}` is a word."))?;
+        let mut names = Vec::new();
+        for (word, value) in all {
+            if word == asked { return Ok(value); }
+            names.push(word);
         }
-        let text = |name: &str, given: &Json| given.as_str().map(str::to_owned).ok_or_else(|| format!("`chart.{name}` is a column's name."));
-        let mut wish = Self::default();
-        for (name, given) in given {
-            match name.as_str() {
-                "kind" => wish.kind = Some(one(name, given, Draws::ALL.map(|k| (word(k.label()), k)))?),
-                "x" => wish.x = Some(text(name, given)?),
-                "y" => wish.ys = match given.as_array() { Some(list) => list.iter().map(|y| text(name, y)).collect::<Result<_, _>>()?, None => vec![text(name, given)?] },
-                "series" => wish.series = Some(text(name, given)?),
-                "value" => wish.value = Some(one(name, given, [("each".to_owned(), Measure::Each)].into_iter().chain(Aggregate::ALL.map(|a| (word(a.label()), Measure::With(a)))))?),
-                "by" => wish.by = Some(one(name, given, Period::ALL.map(|p| (word(p.label()), p)))?),
-                "sort" => wish.sort = Some(one(name, given, SORTS.map(|(w, s)| (w.to_owned(), s)))?),
-                "stack" => wish.stack = Some(one(name, given, STACKS.map(|(w, s)| (w.to_owned(), s)))?),
-                "top" => wish.top = Some(given.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| TOPS.contains(n)).ok_or_else(|| format!("`chart.top` is one of {TOPS:?}."))?),
-                other => return Err(format!("`chart` has no {other}.")),
-            }
-        }
-        Ok(wish)
+        Err(format!("There is no `chart.{name}` {asked}: it is one of {}.", names.join(", ")))
     }
-
-    /// The chart for `s`'s rows, or why they cannot be drawn so.
-    fn on(&self, s: &Statement) -> Result<Chart, String> {
-        let rows = &s.rows;
-        let mut chart = s.first_chart();
-        if let Some(kind) = self.kind { chart.kind = kind; }
-        if let Some(x) = &self.x {
-            chart.x = column(rows, x)?;
-            chart.ys.retain(|y| *y != chart.x || chart.kind == Draws::Histogram);
+    let text = |name: &str, given: &Json| given.as_str().map(|c| Named::Name(c.to_owned())).ok_or_else(|| format!("`chart.{name}` is a column's name."));
+    let mut wish = Wish::default();
+    for (name, given) in given {
+        match name.as_str() {
+            "kind" => wish.kind = Some(one(name, given, Draws::ALL.map(|k| (word(k.label()), k)))?),
+            "x" => wish.x = Some(text(name, given)?),
+            "y" => wish.ys = match given.as_array() { Some(list) => list.iter().map(|y| text(name, y)).collect::<Result<_, _>>()?, None => vec![text(name, given)?] },
+            "series" => wish.series = Some(text(name, given)?),
+            "value" => wish.value = Some(one(name, given, [("each".to_owned(), Measure::Each)].into_iter().chain(Aggregate::ALL.map(|a| (word(a.label()), Measure::With(a)))))?),
+            "by" => wish.by = Some(one(name, given, Period::ALL.map(|p| (word(p.label()), p)))?),
+            "sort" => wish.sort = Some(one(name, given, SORTS.map(|(w, s)| (w.to_owned(), s)))?),
+            "stack" => wish.stack = Some(one(name, given, STACKS.map(|(w, s)| (w.to_owned(), s)))?),
+            "top" => wish.top = Some(given.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| TOPS.contains(n)).ok_or_else(|| format!("`chart.top` is one of {TOPS:?}."))?),
+            other => return Err(format!("`chart` has no {other}.")),
         }
-        if let Some(series) = &self.series {
-            let at = column(rows, series)?;
-            chart.series = Some(at);
-            chart.ys.retain(|y| *y != at);
-        }
-        if !self.ys.is_empty() { chart.ys = self.ys.iter().map(|y| column(rows, y)).collect::<Result<_, _>>()?; }
-        if let Some(value) = self.value { chart.value = value; }
-        if let Some(stack) = self.stack { chart.stack = stack; }
-        if let Some(sort) = self.sort { chart.sort = sort; }
-        (chart.by, chart.top) = (self.by, self.top);
-        let named = |i: usize| rows.columns().get(i).map_or("?", |c| c.name.as_str());
-        for &y in &chart.ys { chart.y_ready(rows, y).map_err(|why| format!("`{}` as a Y column: {why}.", named(y)))?; }
-        let plot = chart.plot(rows, &s.order);
-        if let Some(why) = plot.problem { return Err(format!("{why}.")); }
-        let set = [self.series.as_ref().map(|_| ("series", Command::ChartSeries(chart.series))), self.value.map(|v| ("value", Command::ChartValue(v))), self.by.map(|b| ("by", Command::ChartBy(Some(b)))),
-            self.sort.map(|s| ("sort", Command::ChartSort(s))), self.top.map(|t| ("top", Command::ChartTop(Some(t)))), self.stack.map(|s| ("stack", Command::ChartStack(s)))];
-        for (name, command) in set.into_iter().flatten() { chart.setting_ready(&command, rows, &plot).map_err(|why| format!("`{name}`: {why}."))?; }
-        Ok(chart)
     }
-}
-
-/// The column of this name: as it is written, else the one that differs in case alone.
-fn column(rows: &Rows, name: &str) -> Result<usize, String> {
-    let at = |same: &dyn Fn(&str) -> bool| rows.columns().iter().enumerate().filter(|(_, c)| same(&c.name)).map(|(i, _)| i).collect::<Vec<_>>();
-    let exact = at(&|c| c == name);
-    let found = if exact.is_empty() { at(&|c| c.eq_ignore_ascii_case(name)) } else { exact };
-    match found.as_slice() {
-        [one] => Ok(*one),
-        [] => Err(format!("There is no column `{name}`.")),
-        _ => Err(format!("Several columns are called `{name}`: name them apart with AS.")),
-    }
+    Ok(wish)
 }
 
 /// A `show_result` that waits or runs.
@@ -178,7 +121,7 @@ impl Show {
         let id = Some(one_line(text("id"))).filter(|i| !i.is_empty()).unwrap_or_else(|| title.clone());
         let assumptions: Vec<String> = given.get("assumptions").and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_str).map(one_line).filter(|a| !a.is_empty()).collect()).unwrap_or_default();
         if assumptions.len() > ASSUMES { return Err(format!("At most {ASSUMES} assumptions: name the ones that would change the answer.")); }
-        let chart = given.get("chart").filter(|c| !c.is_null()).map(Wish::of).transpose()?;
+        let chart = given.get("chart").filter(|c| !c.is_null()).map(wish).transpose()?;
         Ok(Self { id, title, sql, assumptions, chart, prepared: false, problem: None, fetching: None })
     }
 
@@ -236,8 +179,8 @@ impl Answers {
 }
 
 /// An answer's text in the Agent Console: its title and assumptions as comments, then its statement.
-fn block(answer: &Shown, sql: &str) -> String {
-    let mut text = format!("-- {}\n", answer.title);
+fn block(answer: &Shown, chart: Option<&str>, sql: &str) -> String {
+    let mut text = match chart { Some(line) => format!("-- chart: {}\n-- {line}\n", answer.title), None => format!("-- {}\n", answer.title) };
     for a in &answer.assumptions { text += &format!("-- Assumes: {a}\n"); }
     // [`readable`] leaves no comment at its end, which would take the semicolon.
     format!("{text}{sql};\n")
@@ -451,7 +394,7 @@ impl Sql {
             let mut s = held.statement;
             let Some(answer) = &s.answer else { continue };
             let key = (id.clone(), answer.id.clone());
-            let text = block(answer, &s.sql);
+            let text = block(answer, s.chart_line().as_deref(), &s.sql);
             let Some(view) = editor.session().state().view(tab) else { continue };
             if let Some(why) = view.edit_disabled() { self.notice = Some(format!("The answer's SQL is not in {CONSOLE}: {why}")); }
             else {
@@ -466,6 +409,7 @@ impl Sql {
                     editor.dispatch(Code::GoToLine(lenz_content::goto::LineColumn { line: line as u32 + 1, column: None }));
                 }
                 editor.dispatch(Code::Select(code_core::session::Selection { anchor: place.start, head: place.start }));
+                s.saved = editor.session().state().view(tab).and_then(|v| { let now = v.snapshot(); saved::above(&now.copy_range(0..now.len_bytes())?, place.start) }).map(Box::new);
                 s.range = place;
                 self.desk.answers.written.insert(key, text);
             }
@@ -473,6 +417,11 @@ impl Sql {
         }
         self.desk.answers.placing = None;
         if !near { self.area = crate::Area::Results; }
+    }
+
+    /// The user changed the chart of an answer: its block is found by its new text from now on.
+    pub(crate) fn agent_rewrote(&mut self, old: &str, new: &str) {
+        for text in self.desk.answers.written.values_mut().filter(|t| t.starts_with(old)) { *text = format!("{new}{}", text.get(old.len()..).unwrap_or_default()); }
     }
 
     /// Shows `s` in `file`'s results: in the place of the answer of the same id, else after the others.
@@ -532,7 +481,7 @@ mod tests {
     fn an_answer_takes_its_place_in_the_users_text_and_stays_a_statement_of_its_own() {
         let answer = Shown { id: "a".into(), session: 1, mark: '✻', by: "Claude", title: one_line("Revenue\n; drop table t; --\r\u{2028}*/"), assumptions: vec![one_line("One\nselect 2")], checks: Vec::new() };
         let sql = "select 1 -- one\n + 1";
-        let text = block(&answer, sql);
+        let text = block(&answer, None, sql);
         assert_eq!(text, "-- Revenue ; drop table t; -- */\n-- Assumes: One select 2\nselect 1 -- one\n + 1;\n");
         for before in ["", "select 9;\n", "select 9", "select 9;", "-- mine\n", "select 'open", "/* open"] {
             for kind in Kind::ALL {

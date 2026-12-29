@@ -39,7 +39,8 @@ pub mod panel;
 pub mod params;
 pub mod postgres;
 pub mod result;
-pub mod secrets;
+pub mod saved;
+mod secrets;
 pub mod split;
 pub mod snippets;
 pub mod sqlite;
@@ -471,6 +472,10 @@ pub enum Command {
     MarkChart(Option<mark::Marked>),
     /// Move the chart's mark by an arrow key; `extend` moves one end of it.
     MoveMark { to: GridMove, extend: bool },
+    /// Keep the shown chart with its statement as a file of the connection's charts: asks for its name.
+    SaveChart,
+    /// Move the selected saved chart's file to the trash.
+    DeleteChart,
     /// The table with only the rows behind the chart's mark; the chart comes back with its mark.
     ShowTheseRows,
     /// Keep the shown result through later runs of its file, or let it go.
@@ -579,7 +584,7 @@ pub const MENU: &[Command] = &[
     Command::NewConsole, Command::LocateConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::CompareSchemas,
     Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::Connect, Command::Disconnect, Command::ConnectionProblem, Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback, Command::Reload,
-    Command::History, Command::Snippets, Command::SaveSnippet,
+    Command::History, Command::Snippets, Command::SaveSnippet, Command::SaveChart,
     Command::About, Command::Quit,
 ];
 
@@ -599,7 +604,7 @@ pub fn menu_group(command: &Command) -> &'static str {
         Command::ChooseConnection | Command::AddConnection | Command::EditConnection | Command::DeleteConnection | Command::Connect
             | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
-        Command::History | Command::Snippets | Command::SaveSnippet => "Library",
+        Command::History | Command::Snippets | Command::SaveSnippet | Command::SaveChart | Command::DeleteChart => "Library",
         Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
@@ -746,6 +751,8 @@ impl Command {
             Command::MarkChart(Some(_)) => "Mark on Chart",
             Command::MarkChart(None) => "Clear Chart Mark",
             Command::MoveMark { .. } => "Move Chart Mark",
+            Command::SaveChart => "Save Chart…",
+            Command::DeleteChart => "Move Chart to Trash",
             Command::ShowTheseRows => "Show These Rows",
             Command::KeepResult => "Keep / Let Go of Result",
             Command::AskAgent => "Ask Agent About This",
@@ -817,6 +824,7 @@ impl Command {
             Command::FilterColumn => Some("F in the grid"),
             Command::KeepResult => Some("k in the grid"),
             Command::ShowTheseRows => Some("r on the chart"),
+            Command::SaveChart => Some("S on the chart"),
             _ => None,
         }
     }
@@ -1002,6 +1010,8 @@ pub struct Waiting {
     pub statements: Vec<(Range<usize>, String)>,
     /// The bind parameters' values, once typed.
     pub values: Option<Vec<(String, String)>>,
+    /// The chart the lines above each hold.
+    saved: Vec<Option<saved::Saved>>,
 }
 
 /// What a [`Dialog::Prompt`] asks for.
@@ -1015,6 +1025,8 @@ pub enum PromptKind {
     ConfirmApply,
     /// A name for this SQL.
     SaveSnippet { sql: String },
+    /// A name for the chart of result `statement` of this file.
+    SaveChart { file: PathBuf, statement: u64 },
     /// A file to import into connection `connection`'s `table`, or into a new table.
     Import { connection: String, table: Option<meta::TableRef> },
     /// The text a column of result `statement` must hold.
@@ -1494,7 +1506,7 @@ impl Sql {
         let Some(at) = self.panel.selected() else { return Effect::None };
         match row.item {
             _ if row.expanded.is_some() => { if !self.panel.is_expanded(&row.id) { self.panel_toggle(at); } }
-            panel::Item::Console(_) => return self.apply(Command::PanelActivate(at), editor),
+            panel::Item::Console(_) | panel::Item::Chart(_) => return self.apply(Command::PanelActivate(at), editor),
             _ => {}
         }
         Effect::None
@@ -1512,7 +1524,7 @@ impl Sql {
                 self.describe(link, table, work::Then::Nothing);
             }
             if let Some(c) = id.strip_suffix("/schema") { self.open(c); }
-            if id.ends_with("/consoles") || self.connections.iter().any(|c| c.id == id) { self.panel.read_consoles(&self.consoles); }
+            if id.ends_with("/consoles") || id.ends_with("/charts") || self.connections.iter().any(|c| c.id == id) { self.panel.read_consoles(&self.consoles); }
         }
         self.panel_dirty = true;
     }
@@ -1981,7 +1993,7 @@ impl Sql {
                 None => Err(NO_ROW),
                 Some(r) if r.expanded.is_some() => Ok(()),
                 Some(r) => match r.item {
-                    panel::Item::Console(_) | panel::Item::Problem => Ok(()),
+                    panel::Item::Console(_) | panel::Item::Chart(_) | panel::Item::Problem => Ok(()),
                     panel::Item::AddConnection => self.ready(&Command::AddConnection, editor),
                     panel::Item::Column(_) => Err("A column has nothing to open"),
                     _ => Err("Nothing to open here"),
@@ -2040,6 +2052,16 @@ impl Sql {
             Command::MoveMark { to, extend } => {
                 let (s, plot) = shown.and_then(|s| Some((s, s.plot.as_ref()?))).ok_or(CHART_HIDDEN)?;
                 plot.step(s.mark.as_ref().map(|m| m.0), *to, *extend).map(|_| ()).ok_or("Nothing to mark on this chart")
+            }
+            Command::SaveChart => {
+                let s = shown.filter(|s| s.plot.is_some()).ok_or(CHART_HIDDEN)?;
+                if s.plot.as_ref().is_some_and(|p| p.problem.is_some()) { return Err("This chart draws nothing yet"); }
+                active_file(editor).and_then(|f| self.connection_of(&f)).map(|_| ()).ok_or("This file has no connection")
+            }
+            Command::DeleteChart => {
+                let Some(panel::Item::Chart(file)) = self.panel.selected_row().map(|r| &r.item) else { return Err("Select a saved chart in the Database panel first") };
+                if !cfg!(target_os = "linux") { return Err("This platform has no trash Lenz SQL can use"); }
+                if editor.state().tabs().iter().any(|t| t.is_file() && t.source() == file.as_path()) { Err("Close its tab first") } else { Ok(()) }
             }
             Command::ShowTheseRows => shown.filter(|s| s.plot.is_some()).ok_or(CHART_HIDDEN)?.mark.as_ref().map(|_| ()).ok_or(NO_MARK),
             Command::KeepResult => match shown {
@@ -2363,11 +2385,14 @@ impl Sql {
                 if command == Command::ChooseChartKind { self.choose_chart_kind(false, editor.session()); }
             }
             Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
-            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) => self.with_shown(editor.session(), |s| {
-                let Some(chart) = &mut s.chart else { return };
-                chart.set(&command);
-                s.replot();
-            }),
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) => {
+                self.with_shown(editor.session(), |s| {
+                    let Some(chart) = &mut s.chart else { return };
+                    chart.set(&command);
+                    s.replot();
+                });
+                self.rewrite_chart(editor);
+            }
             Command::ShowTable => self.with_shown(editor.session(), |s| s.plot = None),
             Command::ExportResult => {
                 let file = active_file(editor.session()).unwrap_or_default();
@@ -2433,6 +2458,7 @@ impl Sql {
                         editor.dispatch(Code::Open(path));
                         self.area = Area::Editor;
                     }
+                    panel::Item::Chart(path) => self.open_chart(&row.connection, path, editor),
                     panel::Item::AddConnection => return self.apply(Command::AddConnection, editor),
                     panel::Item::Problem => return self.apply(Command::ConnectionProblem, editor),
                     _ => {}
@@ -2521,7 +2547,8 @@ impl Sql {
             Command::LocateConsole => {
                 let Some(file) = active_file(editor.session()) else { return Effect::None };
                 let (Some(id), Some(name)) = (consoles::folder_of(&self.consoles, &file), file.file_name().and_then(|n| n.to_str())) else { return Effect::None };
-                self.panel.select_id(format!("{id}/consoles/{name}"), &[id.clone(), format!("{id}/consoles")]);
+                let folder = if file.parent().is_some_and(|p| p.ends_with(Path::new(&id).join(saved::CHARTS))) { saved::CHARTS } else { "consoles" };
+                self.panel.select_id(format!("{id}/{folder}/{name}"), &[id.clone(), format!("{id}/{folder}")]);
                 if !self.panel.shown { self.panel.set_shown(true); }
                 self.panel.read_consoles(&self.consoles);
                 self.panel_dirty = true;
@@ -2540,6 +2567,8 @@ impl Sql {
                 let next = s.plot.as_ref().and_then(|p| p.step(s.mark.as_ref().map(|m| m.0), to, extend));
                 if next.is_some() { s.set_mark(next); }
             }),
+            Command::SaveChart => self.ask_chart_name(editor.session()),
+            Command::DeleteChart => self.delete_chart(),
             Command::ShowTheseRows => self.with_shown(editor.session(), Statement::show_marked),
             Command::KeepResult => {
                 self.with_shown(editor.session(), |s| s.kept = !s.kept);
@@ -2970,6 +2999,7 @@ impl Sql {
             Some(panel::Item::Relation(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Insert),
                 Command::GenerateSql(G::Update), Command::GenerateSql(G::Delete), Command::GenerateSql(G::Ddl), Command::ImportCsv],
             Some(panel::Item::View(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Ddl)],
+            Some(panel::Item::Chart(_)) => &[Command::DeleteChart],
             _ => return PANEL_MENU.iter().chain(&[Command::ImportCsvTable]).chain(agents).cloned().collect(),
         };
         own.iter().chain(PANEL_MENU).chain(agents).cloned().collect()
@@ -3486,9 +3516,10 @@ impl Sql {
             RunKind::Selection | RunKind::File => {}
         }
         if ranges.is_empty() { self.notice = Some("No statement to run here".into()); return; }
-        let statements = ranges.into_iter().map(|r| (r.start + offset..r.end + offset, part.get(r).unwrap_or_default().to_owned())).collect();
+        let saved = ranges.iter().map(|r| saved::above(&text, r.start + offset)).collect();
+        let statements: Vec<_> = ranges.into_iter().map(|r| (r.start + offset..r.end + offset, part.get(r).unwrap_or_default().to_owned())).collect();
         let _ = now;
-        self.launch(Waiting { file, key: snapshot.key(), statements, values: None }, false);
+        self.launch(Waiting { file, key: snapshot.key(), statements, values: None, saved }, false);
     }
 
     /// Runs `waiting`'s statements: first asking for its bind parameters' values, then, on a Production connection
@@ -3506,8 +3537,10 @@ impl Sql {
                 return;
             }
         }
+        let mut written = Vec::new();
         if let Some(values) = &waiting.values {
             let kind = connection.kind;
+            written = waiting.statements.iter().map(|(_, sql)| Some(sql.clone())).collect();
             for (_, sql) in &mut waiting.statements {
                 let found = params::placeholders(sql, kind);
                 *sql = params::substitute(sql, &found, |name| values.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()));
@@ -3530,6 +3563,8 @@ impl Sql {
             let mut s = Statement::new(self.serial, range, sql, now);
             s.source = table::source_of(&s.sql, kind);
             if i == 0 { s.view.sort = sort; }
+            s.written = written.get_mut(i).and_then(Option::take).filter(|w| *w != s.sql);
+            s.saved = waiting.saved.get_mut(i).and_then(Option::take).map(Box::new);
             s
         });
         let new: Vec<Statement> = statements.collect();
@@ -3750,9 +3785,16 @@ impl Sql {
                 }
             },
             Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
+                // What still waits in its run has the session next.
+                let last = self.run.as_ref().and_then(|r| self.results.get(&r.file)).is_none_or(|r| !r.statements.iter().any(|s| s.state == State::Queued));
                 let Some(s) = self.find(statement) else { return };
                 let first = columns.is_some();
                 let keep = s.page(columns, rows, more, changes, elapsed);
+                if first && s.saved.is_some() {
+                    s.draw_saved();
+                    // A chart of the first page alone would mislead.
+                    s.fetch_all = s.plot.is_some() && more && last;
+                }
                 let (count, sql) = (s.changes.unwrap_or(s.rows.len() as u64), s.sql.clone());
                 let all = s.fetch_all && keep;
                 if !keep { s.fetch_all = false; }

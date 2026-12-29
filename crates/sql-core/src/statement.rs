@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use crate::{answer::{ANSWERED, Answer}, chart::{Chart, Plot}, export, mark::Marked, result::{Column, Only, Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
+use crate::{answer::{ANSWERED, Answer}, chart::{Chart, Plot}, export, mark::Marked, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
 
 /// Why a result kept through a run of its file cannot reach its table or fetch.
 pub(crate) const EARLIER: &str = "Kept from an earlier run";
@@ -66,6 +66,10 @@ pub struct Statement {
     pub at: Instant,
     /// What an agent said of it, when it is an agent's.
     pub answer: Option<Box<Answer>>,
+    /// The chart the lines above it in its file hold, which it draws.
+    pub saved: Option<Box<Saved>>,
+    /// Its text in the file, where values were put in for its parameters.
+    pub(crate) written: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +86,7 @@ pub enum State {
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String, at: Instant) -> Self {
         Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None }
+            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None, saved: None, written: None }
     }
 
     /// Its file runs again while it is kept: its rows, view and chart stay, and nothing reaches its table any more.
@@ -165,8 +169,36 @@ impl Statement {
     /// The tab's title: an answer's, its table's name for a plain SELECT of one table, else its text on one line.
     pub fn title(&self) -> String {
         if let Some(answer) = &self.answer { return format!("{} {}", answer.mark, answer.title); }
+        if let Some(saved) = self.saved.as_ref().filter(|s| !s.title.is_empty()) { return saved.title.clone(); }
         if let Some(source) = &self.source { return source.table.name().to_owned(); }
         self.sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Its text as its file has it.
+    pub(crate) fn text(&self) -> &str { self.written.as_deref().unwrap_or(&self.sql) }
+
+    /// The line above its rows, if something is to be said of them: an answer's, which opens in full, or why the chart its
+    /// file holds is not drawn.
+    pub fn strip(&self) -> Option<(String, Option<crate::Command>)> {
+        if let Some(answer) = &self.answer { return Some((answer.line(), Some(crate::Command::AboutAnswer))); }
+        let why = self.saved.as_ref()?.problem.as_ref()?;
+        Some((format!("The saved chart is not drawn: {why}"), None))
+    }
+
+    /// Its chart as a file's line, while it draws one.
+    pub(crate) fn chart_line(&self) -> Option<String> {
+        let (plot, chart) = (self.plot.as_ref().filter(|p| p.problem.is_none())?, self.chart.as_ref()?);
+        Some(crate::saved::line(chart, self.rows.columns(), &chart.settings(plot)))
+    }
+
+    /// Draws the chart its file holds, once its first rows came.
+    pub(crate) fn draw_saved(&mut self) {
+        let Some(mut saved) = self.saved.take() else { return };
+        match saved.wish.clone().and_then(|w| w.on(self)) {
+            Ok(chart) => { self.chart = Some(chart); self.replot(); }
+            Err(why) => saved.problem = Some(why),
+        }
+        self.saved = Some(saved);
     }
 
     /// What result column `column` is to its table, once the table was described.

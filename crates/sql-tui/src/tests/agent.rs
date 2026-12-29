@@ -129,7 +129,7 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     let shown = |a: &App| a.sql.results(a.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.plot.is_some());
     settle_until(&mut app, shown);
     let rows = screen(&mut app, 160, 40);
-    assert!(active_text(&app).starts_with("-- Doubles\n-- Assumes: Every row counts\n") && app.sql.area() == Area::Results, "{rows:#?}");
+    assert!(active_text(&app).starts_with("-- chart: Doubles\n-- bar, x x, y y\n-- Assumes: Every row counts\n") && app.sql.area() == Area::Results, "{rows:#?}");
     assert!(shows(&rows, "✻ Doubles") && shows(&rows, "✻ Claude assumes: Every row counts") && !rows.last().unwrap().contains("New answer"), "{rows:#?}");
     assert!(shows(&rows, "-- Assumes: Every row counts") && app.editor.session().state().top_line() == 0, "the block is in view: {rows:#?}");
     click_control(&mut app, &Command::AboutAnswer);
@@ -161,7 +161,7 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     screen(&mut app, 160, 40);
     settle_until(&mut app, |a| keys_are_the_agents(a) && a.editor.session().state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
     let call = calls(&mut app, given("Again"));
-    settle_until(&mut app, |a| call.is_finished() && active_text(a).contains("-- Again\n"));
+    settle_until(&mut app, |a| call.is_finished() && active_text(a).contains("-- chart: Again\n"));
     let (said, refused) = call.join().unwrap();
     assert!(!refused && said.contains("The user sees “Again” now"), "{said}");
     assert!(keys_are_the_agents(&app) && app.sql.results(app.editor.session()).unwrap().statements.len() == 2);

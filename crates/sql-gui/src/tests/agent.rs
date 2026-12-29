@@ -116,7 +116,7 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     assert!(read(&mut f, text).starts_with("select x") && f.v.debug_bounds("answer").is_none());
     click(&mut f, "status-answer");
     settle(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).is_some_and(|s| s.plot.is_some()));
-    assert!(read(&mut f, text).starts_with("-- Doubles\n-- Assumes: Every row counts\n") && read(&mut f, |w, _| w.sql.area()) == Area::Results);
+    assert!(read(&mut f, text).starts_with("-- chart: Doubles\n-- bar, x x, y y\n-- Assumes: Every row counts\n") && read(&mut f, |w, _| w.sql.area()) == Area::Results);
     assert!(f.v.debug_bounds("status-answer").is_none());
     assert_eq!(read(&mut f, |w, cx| w.session(cx).state().top_line()), 0, "the block is in view");
     // The chart stands under the answer's line.
@@ -147,7 +147,7 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     run(&mut f, CommandId::StartClaudeCode);
     settle(&mut f, |w, cx| keys_are_the_agents(w, cx) && w.session(cx).state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
     let call = calls(&mut f, given("Again"));
-    settle(&mut f, |w, cx| call.is_finished() && text(w, cx).contains("-- Again\n"));
+    settle(&mut f, |w, cx| call.is_finished() && text(w, cx).contains("-- chart: Again\n"));
     let (said, refused) = call.join().unwrap();
     assert!(!refused && said.contains("The user sees “Again” now"), "{said}");
     assert!(read(&mut f, keys_are_the_agents) && read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().statements.len()) == 2);

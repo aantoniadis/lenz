@@ -3,6 +3,7 @@ use super::*;
 
 #[cfg(all(feature = "ai", unix))]
 mod agent;
+mod saved;
 mod extras;
 mod fields;
 mod work;

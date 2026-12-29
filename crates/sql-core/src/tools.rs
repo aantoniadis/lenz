@@ -236,6 +236,11 @@ impl Sql {
             PromptKind::ConfirmApply => self.ready(&Command::ApplyEdits, editor),
             PromptKind::SaveSnippet { .. } if p.fields.first().is_none_or(|f| f.value.trim().is_empty()) => Err("Give the snippet a name"),
             PromptKind::SaveSnippet { .. } => Ok(()),
+            PromptKind::SaveChart { file, .. } => {
+                let name = p.fields.first().map_or("", |f| f.value.trim());
+                if name.is_empty() { return Err("Give the chart a name"); }
+                match self.chart_file(file, name) { None => Err("Its connection is gone"), Some(f) if f.exists() => Err("There is a chart of this name"), Some(_) => Ok(()) }
+            }
             PromptKind::ColumnFilter { .. } | PromptKind::Terminate { .. } => Ok(()),
             PromptKind::Import { connection, table } => {
                 if p.fields.first().is_none_or(|f| f.value.trim().is_empty()) { return Err("Give the file to import"); }
@@ -263,6 +268,7 @@ impl Sql {
                 let name = p.fields[0].value.trim().to_owned();
                 self.notice = Some(match self.snippets.add(name.clone(), sql) { Ok(()) => format!("Saved snippet {name}"), Err(e) => format!("Snippet kept until Lenz SQL quits: {e}") });
             }
+            PromptKind::SaveChart { file, statement } => self.save_chart(&file, statement, p.fields.first().map_or("", |f| f.value.trim())),
             PromptKind::Import { connection, table } => self.start_import(&connection, table, &p.fields),
             PromptKind::ColumnFilter { statement, column } => {
                 let text = p.fields.first().map_or(String::new(), |f| f.value.trim().to_owned());

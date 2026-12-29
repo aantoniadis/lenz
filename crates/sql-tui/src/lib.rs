@@ -511,7 +511,7 @@ impl App {
                     Item::Connection(_) if mouse.column == mark && mark > at.x + 1 => Command::PanelEdit(i),
                     _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
                     _ if row.expanded.is_some() => Command::PanelActivate(i),
-                    Item::Console(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
+                    Item::Console(_) | Item::Chart(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
                     _ => Command::PanelSelect(i),
                 };
                 self.command(command);
@@ -601,6 +601,7 @@ impl App {
             KeyCode::Char('e') => Command::ExportResult,
             KeyCode::Char('k') => Command::KeepResult,
             KeyCode::Char('r') => Command::ShowTheseRows,
+            KeyCode::Char('S') => Command::SaveChart,
             KeyCode::Char('f') => Command::FetchMore,
             KeyCode::Char('/') => Command::EditFilter,
             KeyCode::Char('[') => Command::PreviousResult,
@@ -1303,16 +1304,16 @@ impl App {
             for x in head.left()..head.right() { if let Some(cell) = buf.cell_mut((x, head.y)) && cell.bg == Color::from_u32(p.header_bg) { cell.set_bg(bg); } }
         }
         // An agent's answer says what it takes for granted, and opens in full; a pane too low for it keeps its rows.
-        let answer = s.answer.as_ref().filter(|_| area.height >= 5);
-        if let Some(answer) = answer {
+        let strip = s.strip().filter(|_| area.height >= 5);
+        if let Some((line, opens)) = &strip {
             let at = row(area, 1);
-            let more = format!(" {} ", Command::AboutAnswer.label());
+            let more = opens.as_ref().map_or(String::new(), |c| format!(" {} ", c.label()));
             let more_w = if usize::from(at.width) >= more.width() + 24 { more.width() as u16 } else { 0 };
-            put(buf, at, &format!(" {}", clip(&answer.line(), usize::from((at.width - more_w).saturating_sub(2)))), base.fg(Color::from_u32(p.dim)));
+            put(buf, at, &format!(" {}", clip(line, usize::from((at.width - more_w).saturating_sub(2)))), base.fg(Color::from_u32(p.dim)));
             put(buf, Rect { x: at.right() - more_w, width: more_w, ..at }, &more, parts::on(p));
-            controls_at.push((at, Command::AboutAnswer));
+            if let Some(command) = opens { controls_at.push((at, command.clone())); }
         }
-        let above = 1 + u16::from(answer.is_some());
+        let above = 1 + u16::from(strip.is_some());
         let content = Rect { y: area.y + above, height: area.height.saturating_sub(above + u16::from(foot)), ..area };
         let mut grid = None;
         self.cells_at.clear();
@@ -1338,10 +1339,11 @@ impl App {
         if foot {
             let line = format!(" {summary}{filter}");
             put(buf, row(area, area.height - 1), &line, base.fg(Color::from_u32(p.dim)));
-            // What can be done with the chart's mark, at the line's end.
-            if s.plot.is_some() && s.mark.is_some() && !typing {
+            // What can be done with the chart or its mark, at the line's end.
+            if s.plot.is_some() && !typing {
                 let last = row(area, area.height - 1);
-                let labels = [(format!(" {} ", Command::ShowTheseRows.label()), Command::ShowTheseRows), (" × ".to_owned(), Command::MarkChart(None))];
+                let labels = if s.mark.is_some() { vec![(format!(" {} ", Command::ShowTheseRows.label()), Command::ShowTheseRows), (" × ".to_owned(), Command::MarkChart(None))] }
+                    else { vec![(format!(" {} ", Command::SaveChart.label()), Command::SaveChart)] };
                 let mut x = last.right().saturating_sub(labels.iter().map(|l| l.0.width() as u16).sum()).max(last.x);
                 for (label, command) in labels {
                     let at = Rect { x, width: (label.width() as u16).min(last.right() - x), ..last };
@@ -1862,7 +1864,8 @@ impl App {
                 let focused = rows.iter().find(|(_, i)| *i == pr.focus).map_or(buttons_at, |(l, _)| *l);
                 let first = (focused + 1).saturating_sub(usize::from(inner.height));
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
-                if focused != buttons_at { current(frame.buffer_mut(), inner, focused - first..focused - first + 1, p); }
+                // A window too small for a dialog has no row for it.
+                if let Some(at) = focused.checked_sub(first).filter(|_| focused != buttons_at) { current(frame.buffer_mut(), inner, at..at + 1, p); }
                 self.dialog_at.clear();
                 for (line, i) in rows {
                     let row = field_row(inner, line.checked_sub(first), 0);

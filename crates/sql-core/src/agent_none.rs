@@ -14,6 +14,7 @@ impl Sql {
     pub(crate) fn agent_fetch(&mut self, _: u64, _: u64, _: u64) {}
     pub(crate) fn agent_stop_fetch(&mut self, _: u64, _: u64) {}
     pub fn answer_waiting(&self) -> Option<String> { None }
+    pub(crate) fn agent_rewrote(&mut self, _: &str, _: &str) {}
     pub fn agent_about(&self) -> Option<String> { None }
     pub(crate) fn agent_ask_about(&mut self, _: &mut dyn Editor) {}
     pub fn agent_connections(&self, _: &Session) -> Option<String> { None }

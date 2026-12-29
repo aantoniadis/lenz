@@ -606,7 +606,7 @@ impl SqlWindow {
             Item::Connection(_) if (mark - 0.5 * char_w..mark + 1.5 * char_w).contains(&x) => Command::PanelEdit(i),
             _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
             _ if row.expanded.is_some() => Command::PanelActivate(i),
-            Item::Console(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
+            Item::Console(_) | Item::Chart(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
             _ => Command::PanelSelect(i),
         };
         self.command(command, window, cx);
@@ -762,7 +762,7 @@ impl SqlWindow {
     /// above its last row.
     fn rows_shown(&self, cx: &App) -> usize {
         let one = |shows: bool| f32::from(u8::from(shows));
-        let answer = self.sql.results(self.session(cx)).and_then(Results::shown).is_some_and(|s| s.answer.is_some());
+        let answer = self.sql.results(self.session(cx)).and_then(Results::shown).is_some_and(|s| s.strip().is_some());
         let heads = 1.0 + one(self.sql.transaction(self.session(cx)).is_some()) + one(self.footer(cx)) + one(answer);
         ((self.pane_h - heads * self.head_h()) / self.grid_h() - 1.0).floor().max(1.0) as usize
     }
@@ -851,6 +851,7 @@ impl SqlWindow {
             (_, Some("e")) => Command::ExportResult,
             (_, Some("k")) => Command::KeepResult,
             (_, Some("r")) => Command::ShowTheseRows,
+            (_, Some("S")) => Command::SaveChart,
             (_, Some("f")) => Command::FetchMore,
             (_, Some("/")) => Command::EditFilter,
             (_, Some("[")) => Command::PreviousResult,
@@ -1815,13 +1816,14 @@ impl SqlWindow {
             }
             None => div().child(header),
         };
-        // An agent's answer says what it takes for granted, and opens in full.
-        let header = header.flex().flex_col().children(shown.and_then(|s| s.answer.as_ref()).map(|answer| {
-            div().id("answer").debug_selector(|| "answer".into()).h(px(self.head_h())).flex_none().flex().items_center().px(px(12.0 * k)).gap(px(8.0 * k)).cursor_pointer()
-                .border_b_1().border_color(color(chrome.line)).text_size(self.small()).text_color(color(chrome.ink.secondary)).hover(move |d| d.bg(color(chrome.hover)))
-                .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(answer.line()))
-                .child(div().flex_none().text_color(color(chrome.ink.normal)).child(Command::AboutAnswer.label()))
-                .on_click(cx.listener(|this, _, window, cx| this.command(Command::AboutAnswer, window, cx)))
+        // An agent's answer says what it takes for granted, and opens in full; a saved chart, why it is not drawn.
+        let header = header.flex().flex_col().children(shown.and_then(|s| s.strip()).map(|(line, opens)| {
+            div().id("answer").debug_selector(|| "answer".into()).h(px(self.head_h())).flex_none().flex().items_center().px(px(12.0 * k)).gap(px(8.0 * k))
+                .border_b_1().border_color(color(chrome.line)).text_size(self.small()).text_color(color(chrome.ink.secondary))
+                .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(line))
+                .when_some(opens, |d, command| d.cursor_pointer().hover(move |d| d.bg(color(chrome.hover)))
+                    .child(div().flex_none().text_color(color(chrome.ink.normal)).child(command.label()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx))))
         }));
         let body = div().flex_1().min_h(px(0.0)).flex().flex_col().overflow_hidden();
         let Some(s) = shown else {
@@ -2135,6 +2137,7 @@ fn menu_icon(command: &Command) -> Option<char> {
         Command::RevertEdits => glyphs::DISCARD,
         Command::FollowReference => glyphs::LINK,
         Command::ExportResult => glyphs::EXPORT,
+        Command::SaveChart => glyphs::SAVE,
         Command::OpenTable => glyphs::TABLE,
         Command::ObjectDetails => glyphs::INFO,
         Command::NewConsole => glyphs::NEW_FILE,

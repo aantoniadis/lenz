@@ -1501,3 +1501,37 @@ fn a_failed_connections_reason_connect_and_disconnect_by_clicks(cx: &mut TestApp
         assert!(read(&mut f, |w, _| w.sql.panel().rows().iter().all(|r| r.item != sql_core::panel::Item::Problem)));
     }
 }
+
+/// A chart is kept from the results' heading, listed in the panel, and drawn again by a click there.
+#[gpui::test]
+fn a_chart_is_saved_from_its_heading_and_opened_in_the_panel(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(SALES));
+    console(&mut f, "select day, total, city from d;", 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    assert!({ draw(&mut f.v); f.v.debug_bounds("save-chart").is_none() }, "a table has no chart to save");
+    click(&mut f, "view-chart");
+    click(&mut f, "chart-kind-bar");
+    click(&mut f, "save-chart");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Prompt(p)) if matches!(p.kind, sql_core::PromptKind::SaveChart { .. })));
+    f.v.simulate_input("Sales by day");
+    f.v.simulate_keystrokes("enter");
+    let file = read(&mut f, |w, _| w.sql.consoles().join("Numbers/charts/Sales by day.sql"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "-- chart: Sales by day\n-- bar, x day, y total\nselect day, total, city from d;\n");
+    settle(&mut f, |w, _| w.sql.panel().rows().iter().any(|r| r.label == "Sales by day"));
+    let at = panel_row(&mut f, "Sales by day");
+    click_row(&mut f, at);
+    let p = file.clone();
+    settle(&mut f, move |w, cx| w.session(cx).state().active().is_some_and(|t| t.source() == p) && w.sql.results(w.session(cx)).and_then(|r| r.shown()).is_some_and(|s| s.plot.is_some()));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("chart").is_some() && f.v.debug_bounds("answer").is_none());
+    // One whose column is gone shows its table, and why above it; the line opens nothing.
+    std::fs::write(file.with_file_name("Gone.sql"), "-- chart: Gone\n-- bar, x region, y total\nselect day, total from d;\n").unwrap();
+    editor(&mut f, Code::Open(file.with_file_name("Gone.sql")));
+    let p = file.with_file_name("Gone.sql");
+    settle(&mut f, move |w, cx| w.session(cx).state().active().is_some_and(|t| t.source() == p && t.loaded()));
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).is_some_and(|s| s.strip().is_some()));
+    click(&mut f, "answer");
+    assert!(dialog(&mut f).is_none() && f.v.debug_bounds("value-0-0").is_some());
+}

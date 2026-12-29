@@ -371,7 +371,7 @@ fn an_answer_opens_as_a_chart_beside_its_sql_with_what_was_run_before_it() {
     assert!(f.text() == "select 1" && f.sql.results(&f.editor).is_none());
     assert_eq!(f.sql.answer_waiting().as_deref(), Some("✻ New answer: Total by customer"));
     f.shows();
-    assert_eq!(f.text(), "-- Total by customer\n-- Assumes: Orders without a customer are left out\nselect c.name, sum(o.total) as total from orders o join customers c on c.id = o.customer_id group by 1 order by 1;\n");
+    assert_eq!(f.text(), "-- chart: Total by customer\n-- horizontal bar, x name, y total, sort value\n-- Assumes: Orders without a customer are left out\nselect c.name, sum(o.total) as total from orders o join customers c on c.id = o.customer_id group by 1 order by 1;\n");
     let s = f.results().shown().unwrap();
     assert_eq!((s.title().as_str(), &f.text()[s.range.clone()]), ("✻ Total by customer", s.sql.as_str()));
     let (chart, answer) = (s.chart.as_ref().unwrap(), s.answer.as_ref().unwrap());
@@ -398,7 +398,7 @@ fn an_answer_opens_as_a_chart_beside_its_sql_with_what_was_run_before_it() {
     (again["title"], again["assumptions"]) = (json!("Total by customer, again"), json!([]));
     f.ask(&agent, "show_result", again.clone());
     f.shows();
-    assert!(f.text().starts_with("-- Total by customer, again\nselect") && f.text().matches("select").count() == 1, "{}", f.text());
+    assert!(f.text().starts_with("-- chart: Total by customer, again\n-- horizontal bar, x name, y total, sort value\nselect") && f.text().matches("select").count() == 1, "{}", f.text());
     assert_eq!(f.results().statements.len(), 1);
     assert_eq!(f.results().shown().unwrap().answer.as_ref().unwrap().line(), "✻ Claude · 1 query before this answer");
     // Text the user changed stays, and the new one comes after it.

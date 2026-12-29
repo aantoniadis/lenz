@@ -1323,3 +1323,46 @@ fn places_are_marked_by_the_pointer_and_show_their_rows() {
 }
 
 fn marked_name(app: &App) -> Option<String> { app.sql.results(app.editor.session())?.shown()?.mark.as_ref().map(|m| m.1.clone()) }
+
+/// A chart is kept from the line under it, listed in the panel, and drawn again by a click there.
+#[test]
+fn a_chart_is_saved_from_its_line_and_opened_in_the_panel() {
+    let dir = folder(Some(SALES));
+    let mut app = App::new(config(dir.path()));
+    let open = |app: &mut App, path: std::path::PathBuf| {
+        app.editor.0.dispatch(Code::Open(path.clone()));
+        settle_until(app, move |app| app.editor.session().state().active().is_some_and(|t| t.source() == path && t.loaded()) && app.sql.ready(&Command::Run, app.editor.session()) != Err("Still connecting"));
+        caret(app, 0);
+    };
+    let path = app.sql.consoles().join("Numbers/console.sql");
+    std::fs::write(&path, "select day, total, city from d;").unwrap();
+    open(&mut app, path);
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle(&mut app);
+    keys(&mut app, &[KeyCode::F(6), KeyCode::Char('c')]);
+    screen(&mut app, 100, 30);
+    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Area));
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows[28].contains(" Save Chart… "), "{rows:#?}");
+    click_control(&mut app, &Command::SaveChart);
+    type_text(&mut app, "Sales by day");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let file = app.sql.consoles().join("Numbers/charts/Sales by day.sql");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "-- chart: Sales by day\n-- area, x day, y total\nselect day, total, city from d;\n");
+    settle_until(&mut app, |a| a.sql.panel().rows().iter().any(|r| r.label == "Sales by day"));
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Charts") && shows(&rows, "Sales by day"), "{rows:#?}");
+    let y = rows.iter().position(|r| r.contains("Sales by day")).unwrap() as u16;
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] { app.handle(Event::Mouse(MouseEvent { kind, column: 85, row: y, modifiers: KeyModifiers::NONE })); }
+    let p = file.clone();
+    settle_until(&mut app, move |a| a.editor.session().state().active().is_some_and(|t| t.source() == p) && a.sql.results(a.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.plot.is_some()));
+    // One whose column is gone shows its table, and why above it.
+    std::fs::write(file.with_file_name("Gone.sql"), "-- chart: Gone\n-- bar, x region, y total\nselect day, total from d;\n").unwrap();
+    open(&mut app, file.with_file_name("Gone.sql"));
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle_until(&mut app, |a| a.sql.results(a.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.strip().is_some()));
+    let rows = screen(&mut app, 120, 30);
+    assert!(shows(&rows, "There is no column `region`.") && shows(&rows, "2026-01-01"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+}
