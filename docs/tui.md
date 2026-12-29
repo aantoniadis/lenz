@@ -398,6 +398,10 @@ Language Servers menu, F10 and Find Action open it again; **Trust Project Tools 
 Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
+**Language Tools** ([guide](code/providers.md#language-tools)) is in both adapters with the same rows, states, buttons and offers, all
+from the core; there is no gap. The terminal has keys where the GUI has tabs and buttons (`A` for all languages, `R` for the runtime),
+and takes clicks on both; under 50 columns or 14 lines the page fills the screen.
+
 ## AI features
 
 To turn them on and start, see [AI features](ai.md); this is the reference for both adapters.

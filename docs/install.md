@@ -22,6 +22,9 @@ Lenz runs the first `git` on its `PATH`, then one installed where an app started
 
 Linux tarballs include three desktop entries, each with its own icon, **Lenz Code** (`lenz.desktop`), **Lenz Diff** (`lenz-diff.desktop`, which opens the comparison/repository chooser described below) and **Lenz SQL** (`lenz-sql.desktop`); the AUR and Linux Homebrew packages install them.
 
+Language servers and debuggers are not part of Lenz. **Language Tools…** in Lenz Code installs most of them
+([which, and where they go](code/providers.md#language-tools)).
+
 ## Terminal icons (Nerd Fonts)
 
 Both terminal apps (`lenz --tui` and `lenz diff --tui`) show file-type icons by default. They are [Nerd Font](https://www.nerdfonts.com/) glyphs, so the terminal needs a Nerd Font, ideally a **Mono** variant so each icon takes one cell. Without one you see boxes or question marks. Lenz never installs fonts. Any Nerd Font Mono works; JetBrainsMono is used below.
