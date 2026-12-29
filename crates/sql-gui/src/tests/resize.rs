@@ -131,8 +131,10 @@ fn the_chart_bar_resizes_from_its_edge_resets_on_a_double_click_and_hides_from_t
 fn drawn_icons() -> Vec<char> {
     use lenz_content::find::FindOption;
     use lenz_gpui::find::Control;
-    let panel = ['\u{eaf7}', '\u{ea83}', '\u{eae9}', '\u{eace}', '\u{ea8b}', '\u{ebb7}', '\u{ea70}', '\u{ea90}', '\u{eb8d}', '\u{eab0}', '\u{ea8f}',
-        '\u{ea91}', '\u{eae8}', '\u{eb5f}', '\u{ea60}'];
+    // The panel's from its source, so a row added there cannot be left out here.
+    let panel: Vec<char> = include_str!("../../../sql-core/src/panel.rs").split("#[cfg(test)]").next().unwrap_or("").split("'\\u{").skip(1).filter_map(|s| char::from_u32(u32::from_str_radix(s.split('}').next()?, 16).ok()?))
+        .filter(|c| ('\u{e000}'..'\u{f8ff}').contains(c)).collect();
+    assert!(panel.contains(&'\u{eacd}') && panel.len() > 15, "{panel:?}");
     let controls = [Control::Option(FindOption::Case), Control::Option(FindOption::Word), Control::Option(FindOption::Regex), Control::Previous,
         Control::Next, Control::InSelection, Control::Close, Control::PreserveCase, Control::Replace, Control::ReplaceAll];
     let find = controls.iter().map(|c| c.glyph(false).0).chain([Control::ToggleReplace.glyph(true).0, Control::ToggleReplace.glyph(false).0]);

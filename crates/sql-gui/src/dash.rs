@@ -79,6 +79,7 @@ struct Pen<'a, 'w> {
     pal: &'a Palette,
     mouse: (f32, f32),
     hits: Vec<(Rect, Dash)>,
+    dots: &'a crate::dots::Dots,
 }
 
 impl Pen<'_, '_> {
@@ -236,7 +237,7 @@ impl SqlWindow {
         let live = self.sql.area() == Area::Results && self.sql.dialog().is_none() && self.editor.read(cx).modal.is_none();
         page.tiles.clear();
         if let Some(b) = self.sql.board(self.editor.read(cx).session()) {
-            let mut pen = Pen { window, cx, ui: &self.ui, font: &self.font, font_size: self.font_size, k: self.k(1.0), line: self.line_h(), pal: &palette, mouse: page.mouse, hits: Vec::new() };
+            let mut pen = Pen { window, cx, ui: &self.ui, font: &self.font, font_size: self.font_size, k: self.k(1.0), line: self.line_h(), pal: &palette, mouse: page.mouse, hits: Vec::new(), dots: &self.dots };
             pen.fill(page.at, palette.bg);
             paint_head(&mut pen, &page.head);
             let mask = ContentMask { bounds: page.body.bounds() };
@@ -550,7 +551,7 @@ fn paint_tile(pen: &mut Pen, b: &Board, i: usize, area: Rect, (on, _): (bool, bo
                 // Room between the title and the plot, where nothing stands there.
                 let at = Rect { top: body.top + if matches!(plot.shape, Shape::Grid(_)) || plot.second.is_some() || plot.kind == Kind::HorizontalBar { 5.0 * k } else { 0.0 }, ..body };
                 let hover = b.hover(i).map(|h| h.at);
-                let (at, named) = chart::paint(pen.window, pen.cx, plot, (hover, &b.marks(i)), first, at.bounds(), m, p, Dress { ui: Some(pen.ui), quiet: b.full.is_none() && b.at.is_none_or(|(at, _)| at != i), names });
+                let (at, named) = chart::paint(pen.window, pen.cx, plot, (hover, &b.marks(i)), first, at.bounds(), m, p, Dress { ui: Some(pen.ui), quiet: b.full.is_none() && b.at.is_none_or(|(at, _)| at != i), names, dots: Some(pen.dots) });
                 hit = at;
                 pen.hits.extend(named.into_iter().map(|(series, at)| (at, Dash::PickSeries { tile: i, series, add: false })));
             }

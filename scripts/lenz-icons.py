@@ -12,7 +12,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 CODEPOINTS = [
     # The Database panel (sql-core panel.rs) and a connection's Edit mark.
     0xeaf7, 0xea83, 0xeae9, 0xeace, 0xea8b, 0xebb7, 0xea70, 0xea90, 0xeb8d, 0xeab0, 0xea8f, 0xea91, 0xeae8, 0xeb5f, 0xea60,
-    0xea73,
+    0xea73, 0xeacd,
     # The Database panel's filter button.
     0xea6d,
     # The results pane: Table | Chart, CSV, and the chart kinds (bar, line, scatter, pie, number).

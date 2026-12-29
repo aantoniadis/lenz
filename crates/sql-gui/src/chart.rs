@@ -53,6 +53,8 @@ pub(crate) struct Dress<'a> {
     pub ui: Option<&'a lenz_gpui::ui::Ui>,
     /// The values pointed at stand beside the chart: no box over it.
     pub quiet: bool,
+    /// Where charts of many points are kept as pictures.
+    pub dots: Option<&'a crate::dots::Dots>,
     /// A series, its name and its ink.
     pub names: Vec<(usize, String, u32)>,
 }
@@ -280,7 +282,7 @@ impl SqlWindow {
     /// values in a small box. The wheel scrolls one that is read down.
     fn chart(&self, plot: Arc<Plot>, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (font, font_size, line_h, pal) = (self.font.clone(), self.font_size, self.line_h(), *palette);
-        let shared = self.chart_frame.clone();
+        let (shared, dots) = (self.chart_frame.clone(), self.dots.clone());
         let hover = self.chart_hover;
         let mark = self.shown_mark(cx);
         let painted = plot.clone();
@@ -288,7 +290,7 @@ impl SqlWindow {
             let mut first = shared.first.get().max(0.0) as usize;
             let before = first;
             let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
-            shared.hit.set(paint(window, cx, &painted, (hover, mark.as_slice()), &mut first, bounds, m, &pal, Dress::default()).0);
+            shared.hit.set(paint(window, cx, &painted, (hover, mark.as_slice()), &mut first, bounds, m, &pal, Dress { dots: Some(&dots), ..Default::default() }).0);
             if first != before { shared.first.set(first as f32); }
         }).size_full();
         div()
@@ -497,16 +499,46 @@ impl Brush<'_, '_> {
     }
 
     fn stroke(&mut self, points: impl Iterator<Item = (f32, f32)>, width: f32, c: u32) {
+        let points = thinned(points, self.window.scale_factor());
         let mut path = gpui::PathBuilder::stroke(px(width));
-        for (n, (x, y)) in points.enumerate() { if n == 0 { path.move_to(point(px(x), px(y))) } else { path.line_to(point(px(x), px(y))) } }
+        for (n, (x, y)) in points.into_iter().enumerate() { if n == 0 { path.move_to(point(px(x), px(y))) } else { path.line_to(point(px(x), px(y))) } }
         if let Ok(path) = path.build() { self.window.paint_path(path, color(c)); }
     }
+}
+
+/// A line without the points that change no pixel of it: of those in one column of the screen's pixels, the first, the
+/// lowest, the highest and the last stay.
+fn thinned(points: impl Iterator<Item = (f32, f32)>, scale: f32) -> Vec<(f32, f32)> {
+    let mut kept: Vec<(f32, f32)> = Vec::new();
+    // The column, and in it: how many were kept, the lowest and the highest and which came first, the last.
+    let mut column = f32::NAN;
+    let (mut low, mut high, mut last) = ((0, (0.0, 0.0)), (0, (0.0, 0.0)), (0, (0.0, 0.0)));
+    let close = |kept: &mut Vec<_>, low: (usize, _), high: (usize, _), last: (usize, _)| {
+        let (a, b) = if low.0 <= high.0 { (low, high) } else { (high, low) };
+        if a.0 > 0 { kept.push(a.1); }
+        if b.0 > a.0 { kept.push(b.1); }
+        if last.0 > b.0 { kept.push(last.1); }
+    };
+    for p in points {
+        let at = (p.0 * scale).floor();
+        if at == column {
+            last = (last.0 + 1, p);
+            if p.1 < low.1.1 { low = last; }
+            if p.1 > high.1.1 { high = last; }
+        } else {
+            close(&mut kept, low, high, last);
+            kept.push(p);
+            (column, low, high, last) = (at, (0, p), (0, p), (0, p));
+        }
+    }
+    close(&mut kept, low, high, last);
+    kept
 }
 
 /// Paints `plot` in `bounds`, each shape in its own way. `first` is the first line of one that scrolls, kept within it.
 /// Returns where it went, for the pointer.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Plot, (hover, marks): (Option<Spot>, &[Marked]), first: &mut usize,
+pub(crate) fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Arc<Plot>, (hover, marks): (Option<Spot>, &[Marked]), first: &mut usize,
     bounds: Bounds<gpui::Pixels>, m: lenz_gpui::Metrics, pal: &Palette, dress: Dress) -> (Option<Hit>, Vec<(usize, Area)>) {
     let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let area = Area { left, top, right: left + f32::from(bounds.size.width), bottom: top + f32::from(bounds.size.height) };
@@ -529,7 +561,7 @@ pub(crate) fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Plot, 
 
 /// Round Y ticks with faint gridlines, every category labelled when the labels fit, the Y and X columns' names, and the
 /// series as bars with rounded ends, areas, lines or points.
-fn paint_axes(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, area: Area) -> Option<Hit> {
+fn paint_axes(b: &mut Brush, plot: &Arc<Plot>, shown: Option<chart::Hover>, area: Area) -> Option<Hit> {
     let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
     let y_title = plot.drawn_titles().0;
     let grid = mix(pal.bg, pal.dim, 0.18);
@@ -587,7 +619,14 @@ fn paint_axes(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, area: Are
             b.fill(x.round(), top, 1.0, bottom - top, axis);
         }
     }
-    // shortcut: every point is painted, up to the result's 200,000 rows; thin them per pixel if that is slow.
+    let picture = match b.dress.dots {
+        Some(dots) if plot.kind == Kind::Scatter && plot.series.iter().map(|s| s.points.len()).sum::<usize>() >= crate::dots::MANY => {
+            let colors = (0..plot.series.len()).map(|i| b.series(plot, i)).collect();
+            dots.paint(b.window, plot, ((left, top), (right - left, bottom - top)), |&(x, y)| (sx(x) - left, sy(y) - top), 2.5, colors);
+            true
+        }
+        _ => false,
+    };
     let stacked = plot.series.iter().any(|s| !s.from.is_empty());
     let count = if stacked { 1.0 } else { plot.series.iter().filter(|s| !s.line).count().max(1) as f32 };
     for (i, s) in plot.series.iter().enumerate() {
@@ -602,6 +641,7 @@ fn paint_axes(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, area: Are
                     if few || run.len() == 1 { for &(x, y) in run { b.dot(sx(x), on(y, range), 2.5, c); } }
                 }
             }
+            Kind::Scatter if picture => {}
             Kind::Scatter => for &(x, y) in &s.points { b.dot(sx(x), sy(y), 2.5, c); },
             Kind::Area => for run in plot.bands(i) {
                 let edge = |y: fn(&(f64, f64, f64)) -> f64| run.iter().map(move |p| (sx(p.0), sy(y(p))));
@@ -610,8 +650,9 @@ fn paint_axes(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, area: Are
                     b.fill(sx(x) - 1.5, sy(to), 3.0, sy(from) - sy(to), c);
                     continue;
                 }
-                let mut outline: Vec<(f32, f32)> = edge(|p| p.2).collect();
-                outline.extend(edge(|p| p.1).rev());
+                let scale = b.window.scale_factor();
+                let mut outline = thinned(edge(|p| p.2), scale);
+                outline.extend(thinned(edge(|p| p.1).rev(), scale));
                 b.polygon(&outline, mix(pal.bg, c, 0.5));
                 // Its edge, but not where it is nothing on top of the one under it.
                 for part in run.windows(2).collect::<Vec<_>>().split(|w| w.iter().all(|p| p.1 == p.2)) {
@@ -956,5 +997,31 @@ fn tooltip(b: &mut Brush, plot: &Plot, h: &chart::Hover, at: (f32, f32), room: A
             tx += 16.0;
         }
         b.text(tx, y, text, if n == 0 { pal.dim } else { pal.fg });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thinned;
+
+    #[test]
+    fn a_line_keeps_every_point_that_can_be_seen_and_its_order() {
+        assert!(thinned(std::iter::empty(), 1.0).is_empty());
+        let few = [(0.0, 5.0), (3.0, 1.0), (9.0, 4.0)];
+        assert_eq!(thinned(few.into_iter(), 1.0), few);
+        // In one column: the first, the highest, the lowest and the last, as they came.
+        let column = [(4.0, 5.0), (4.1, 6.0), (4.2, 9.0), (4.3, 2.0), (4.4, 1.0), (4.5, 3.0), (4.6, 4.0), (5.2, 7.0)];
+        assert_eq!(thinned(column.into_iter(), 1.0), [(4.0, 5.0), (4.2, 9.0), (4.4, 1.0), (4.6, 4.0), (5.2, 7.0)]);
+        // A denser screen has more columns.
+        assert_eq!(thinned(column.into_iter(), 2.0).len(), 6);
+        // Many points become at most four for each column, and the extremes stay.
+        let many: Vec<(f32, f32)> = (0..50_000).map(|i| (i as f32 / 100.0, (i * 7919 % 1000) as f32)).collect();
+        let kept = thinned(many.iter().copied(), 1.0);
+        assert!(kept.len() <= 2000, "{}", kept.len());
+        assert!(kept.contains(&many[0]) && kept.contains(&many[49_999]) && kept.windows(2).all(|w| w[0].0 <= w[1].0));
+        for column in 0..500 {
+            let of = |points: &[(f32, f32)]| points.iter().filter(|p| p.0.floor() == column as f32).fold((f32::MAX, f32::MIN), |r, p| (r.0.min(p.1), r.1.max(p.1)));
+            assert_eq!(of(&kept), of(&many));
+        }
     }
 }

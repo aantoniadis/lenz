@@ -218,3 +218,43 @@ fn colours_are_chosen_from_a_list_that_shows_them() {
     let drawn = terminal.backend().buffer().content.iter().filter(|c| c.fg == ratatui::style::Color::from_u32(warm) || c.bg == ratatui::style::Color::from_u32(warm)).count();
     assert!(drawn > 20, "{drawn} cells in the second colour");
 }
+
+/// A dashboard of 20 charts of 10,000 rows each, drawn as the pointer moves over a chart, a series is picked and the page
+/// scrolls. Run in release, `-- --ignored --nocapture`.
+#[test]
+#[ignore = "a benchmark"]
+fn dashboard_bench() {
+    let dir = folder(Some(SALES));
+    let own = dir.path().join("data/lenz-sql");
+    std::fs::create_dir_all(own.join("consoles/Numbers/charts")).unwrap();
+    std::fs::create_dir_all(own.join("dashboards")).unwrap();
+    let lines = ["area, x day by month, y sum v, series few, stacked", "line, x day by day, y sum v", "horizontal bar, x few, y sum v", "bar, x day by week, y sum v, series few, stacked", "scatter, x day, y v"];
+    let mut page = String::from("[lenz-dashboard]\ntitle = \"Large\"\n");
+    for i in 0..20 {
+        let sql = format!("-- chart: C{i}\n-- {}\nwith recursive n(i) as (select 0 union all select i + 1 from n where i < 9999) select date('2025-01-01', '+' || (i % 700) || ' days') as day, (i * 7919 + {i}) % 1000 as v, 'k' || (i % 6) as few from n;\n", lines[i % 5]);
+        std::fs::write(own.join(format!("consoles/Numbers/charts/c{i}.sql")), sql).unwrap();
+        page += &format!("\n[[chart]]\nfile = \"../consoles/Numbers/charts/c{i}.sql\"\nheight = 8\n");
+    }
+    let file = own.join("dashboards/Large.toml");
+    std::fs::write(&file, page).unwrap();
+    let mut app = App::new(config(dir.path()));
+    app.editor.0.dispatch(Code::Open(file));
+    settle_until(&mut app, |a| read(a) && a.sql.board(a.editor.session()).is_some_and(|b| b.cells.len() == 20));
+    for (w, h) in [(160, 50), (240, 120)] {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        for what in ["point", "pick", "scroll"] {
+            let mut ms: Vec<f64> = (0..41).map(|n| {
+                let t = std::time::Instant::now();
+                match what {
+                    "point" => { app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: 12 + n, row: 8, modifiers: KeyModifiers::NONE })); }
+                    "pick" => app.command(Command::Dash(Dash::PickSeries { tile: 0, series: usize::from(n) % 6, add: false })),
+                    _ => app.command(Command::Dash(Dash::Scroll(n))),
+                }
+                terminal.draw(|frame| app.draw(frame)).unwrap();
+                t.elapsed().as_secs_f64() * 1e3
+            }).collect();
+            ms.sort_by(f64::total_cmp);
+            println!("BENCH dashboard in {w} x {h}, {what:<7} median {:.2} ms, p95 {:.2}, max {:.2}", ms[20], ms[38], ms[40]);
+        }
+    }
+}

@@ -21,6 +21,7 @@ use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Field, Form, GridM
 mod chart;
 mod dash;
 mod diagram;
+mod dots;
 mod frame;
 mod glyphs;
 #[cfg(test)]
@@ -211,6 +212,7 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 font,
                 font_size: fonts.font_size,
                 chart_frame: Default::default(),
+                dots: Default::default(),
                 chart_hover: None,
                 marking: false, page: dash::Page::default(),
                 field_boxes: Default::default(),
@@ -323,6 +325,7 @@ pub struct SqlWindow {
     ui_size: f32,
     /// Where the chart's X axis was last painted, and the X value under the pointer, snapped to its category or point.
     chart_frame: chart::Shared,
+    dots: std::rc::Rc<dots::Dots>,
     chart_hover: Option<sql_core::chart::Spot>,
     /// Whether a mark on the chart is being dragged.
     marking: bool,
@@ -2171,6 +2174,7 @@ pub(crate) fn tip_view(text: String, palette: &Palette) -> impl Fn(&mut Window, 
 impl Render for SqlWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.field_boxes.borrow_mut().clear();
+        self.dots.begin();
         if self.sql.area() != self.area_seen {
             self.area_seen = self.sql.area();
             self.settle_focus(window, cx);
@@ -2301,6 +2305,9 @@ impl Render for SqlWindow {
             self.kind_uploads.keep(Vec::new(), window);
         }
         if !matches!(self.sql.dialog(), Some(Dialog::Diagram(_))) { (self.diagram_seen, self.diagram_scroll) = (None, (0.0, 0.0)); }
+        // After every chart is painted: the pictures none of them used go.
+        let dots = self.dots.clone();
+        let root = root.child(gpui::canvas(|_, _, _| (), move |_, _, window, _| dots.end(window)).absolute().size_0());
         let Some(dialog) = self.sql.dialog().cloned() else { return root };
         let mut max_w = 560.0;
         let panel = match &dialog {

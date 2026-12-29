@@ -131,7 +131,7 @@ impl Row {
             Item::Charts => ('\u{eb03}', palette.accent, None),
             Item::Chart(_) => ('\u{ebe2}', s.number, None),
             Item::Dashboards => ('\u{eacd}', palette.accent, None),
-            Item::Dashboard(_) => ('\u{eb23}', palette.accent, None),
+            Item::Dashboard(_) => ('\u{eacd}', s.number, None),
             Item::Schema => ('\u{eace}', palette.dim, None),
             Item::Namespace(_) => ('\u{ea8b}', palette.dim, None),
             Item::Relation(_) => ('\u{ebb7}', palette.accent, None),

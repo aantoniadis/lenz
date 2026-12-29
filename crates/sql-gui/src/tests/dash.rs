@@ -183,3 +183,44 @@ fn colours_are_chosen_from_the_side_bar_a_name_and_the_page(cx: &mut TestAppCont
     assert_eq!(dialog(&mut f), None);
     for size in [(320.0, 240.0), (120.0, 90.0)] { f.window.update(&mut f.v, |w, window, cx| w.command(Command::ChooseColors, window, cx)).unwrap(); f.v.simulate_resize(gpui::size(px(size.0), px(size.1))); draw(&mut f.v); f.v.simulate_keystrokes("escape"); }
 }
+
+#[gpui::test]
+fn a_chart_of_many_points_is_one_picture_until_it_changes_or_goes(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(SALES));
+    let own = f._dir.path().join("data/lenz-sql");
+    std::fs::create_dir_all(own.join("consoles/Numbers/charts")).unwrap();
+    std::fs::create_dir_all(own.join("dashboards")).unwrap();
+    std::fs::write(own.join("consoles/Numbers/charts/Many.sql"), "-- chart: Many\n-- scatter, x i, y v, series k\nwith recursive n(i) as (select 0 union all select i + 1 from n where i < 1999) select i, (i * 7919) % 1000 as v, 'k' || (i % 2) as k from n;\n").unwrap();
+    let page = own.join("dashboards/Points.toml");
+    std::fs::write(&page, "[lenz-dashboard]\ntitle = \"Points\"\n\n[[chart]]\nfile = \"../consoles/Numbers/charts/Many.sql\"\nheight = 12\n").unwrap();
+    editor(&mut f, Code::Open(page.clone()));
+    settle(&mut f, all_read);
+    f.v.simulate_resize(size(px(1200.0), px(800.0)));
+    draw(&mut f.v);
+    let images = |f: &mut Fixture| { draw(&mut f.v); read(f, |w, _| w.dots.images()) };
+    let first = images(&mut f);
+    assert_eq!(first.len(), 1);
+    let same = |a: &[std::sync::Weak<gpui::RenderImage>], b: &[std::sync::Weak<gpui::RenderImage>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.ptr_eq(b));
+    // Pointing at it paints the same one.
+    let (full, _) = tile(&mut f, 0);
+    f.v.simulate_mouse_move(point(px(mid(full).0), px(mid(full).1)), None, Modifiers::none());
+    assert!(same(&first, &images(&mut f)));
+    // Another size is another picture, and the old one is gone.
+    f.v.simulate_resize(size(px(1000.0), px(800.0)));
+    let second = images(&mut f);
+    assert!(second.len() == 1 && !same(&first, &second) && first[0].upgrade().is_none());
+    // Colours too.
+    f.window.update(&mut f.v, |w, window, cx| w.command(Command::Dash(Dash::Colors), window, cx)).unwrap();
+    f.v.simulate_input("warm");
+    f.v.simulate_keystrokes("enter");
+    let third = images(&mut f);
+    assert!(third.len() == 1 && second[0].upgrade().is_none());
+    // A page that is closed keeps none; GPUI lets go of a texture with the frame after the last that showed it.
+    f.window.update(&mut f.v, |w, window, cx| w.command(Command::Dash(Dash::Save), window, cx)).unwrap();
+    settle(&mut f, |_, _| std::fs::read_to_string(&page).is_ok_and(|t| t.contains("warm")));
+    editor(&mut f, Code::Close);
+    f.v.run_until_parked();
+    assert!(images(&mut f).is_empty());
+    images(&mut f);
+    assert!(third[0].upgrade().is_none());
+}
