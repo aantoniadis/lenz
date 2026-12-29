@@ -50,15 +50,29 @@ pub static ENVIRONMENT: Environment = Environment {
     server: Some(Server { provider: "rust-analyzer", takes: Takes::Program(analyzer) }),
 };
 
-/// rust-analyzer for the toolchain `home`: the one that `launch` names or that its `PATH` has, the toolchain's own first. rustup's
-/// stand-in starts only the toolchain's own.
+/// The rust-analyzer on the `PATH` of `launch`. rustup's stand-in is one only when a toolchain has the component.
+pub(crate) fn analyzer_on_path(launch: &Launch) -> Result<Option<PathBuf>, String> {
+    let var = |name: &str| launch.env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| OsString::from(v)).or_else(|| std::env::var_os(name)).filter(|v| !v.is_empty());
+    let rustup = var("RUSTUP_HOME").map(PathBuf::from).or_else(|| Some(Path::new(&lenz_content::dirs::home()?).join(".rustup")));
+    let has = || rustup.and_then(|home| std::fs::read_dir(home.join("toolchains")).ok()).is_some_and(|mut all| all.any(|t| t.is_ok_and(|t| t.path().join("bin").join(&launch.executable).is_file())));
+    let path = var("PATH").unwrap_or_default();
+    let mut found = std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join(&launch.executable)).filter(|p| p.is_file());
+    let Some(first) = found.next() else { return Ok(None) };
+    if stand_in(&first) != Some("rustup") || has() { return Ok(Some(first)) }
+    found.find(|p| stand_in(p) != Some("rustup")).map(Some).ok_or_else(|| "`rust-analyzer` on PATH is rustup's, and no toolchain has it: run rustup component add rust-analyzer".into())
+}
+
+/// rust-analyzer for the toolchain `home`: the user's own that `launch` names, else the toolchain's, the copy that Lenz
+/// installed, or another on `PATH`. rustup's stand-in starts only the toolchain's own.
 fn analyzer(home: &Home, look: &Look, launch: &Launch) -> Result<PathBuf, String> {
     const NAME: &str = "rust-analyzer";
-    if launch.executable != Path::new(NAME) { return Ok(launch.executable.clone()) }
+    let kept = crate::semantics::installer::kept(NAME, &launch.executable);
+    if launch.executable != Path::new(NAME) && !kept { return Ok(launch.executable.clone()) }
     let path = launch.path().map(ToOwned::to_owned).or_else(|| (look.var)("PATH")).unwrap_or_default();
     let found = std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join(NAME)).find(|p| p.is_file() && stand_in(p) != Some("rustup"));
     let toolchain = home.folder.file_name().filter(|_| home.folder.parent().is_some_and(|p| p.ends_with("toolchains")));
-    found.ok_or_else(|| toolchain.map_or_else(|| "This toolchain has no rust-analyzer, and there is none on the PATH".into(),
+    let copy = Some(&launch.executable).filter(|copy| kept && copy.is_file()).cloned();
+    found.clone().filter(|p| p.starts_with(&home.folder)).or(copy).or(found).ok_or_else(|| toolchain.map_or_else(|| "This toolchain has no rust-analyzer, and there is none on the PATH".into(),
         |name| format!("This toolchain has no rust-analyzer: run rustup component add rust-analyzer --toolchain {}", name.to_string_lossy())))
 }
 

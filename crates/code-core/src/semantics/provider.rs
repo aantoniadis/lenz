@@ -1143,6 +1143,39 @@ pub fn find_executable(name: &Path, path: Option<&std::ffi::OsStr>) -> Option<Pa
     std::env::split_paths(path.or(inherited.as_deref())?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+/// Where a server's program is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Program {
+    At(PathBuf),
+    /// The server that an installed VS Code ships, run with this `node`, and what says its version.
+    Bundled { script: PathBuf, version: String, node: PathBuf },
+}
+
+/// The program that `launch` starts for the workspace `root`, or why there is none. It starts nothing: what Lenz says
+/// about a server before its start comes from here too.
+pub fn program(provider: &'static Provider, root: &Path, launch: &Launch) -> Result<Program, String> {
+    if let Some(why) = &launch.lacks { return Err(why.clone()) }
+    let mut launch = std::borrow::Cow::Borrowed(launch);
+    // The one that Lenz installed was deleted by hand: as if it had not been installed.
+    if !launch.executable.is_file() && super::installer::kept(provider.id, &launch.executable) { launch.to_mut().executable = provider.executable.into() }
+    let usual = launch.executable == Path::new(provider.executable);
+    // Its own lookup for this workspace (typescript-go: the project's tsc, in a trusted folder) when the settings
+    // name none. It searches PATH too, for a version it can run.
+    if let Some(locate) = provider.locate.filter(|_| usual) { return locate(root, &launch).map(Program::At) }
+    let found = if usual && provider.id == "rust-analyzer" { crate::run_config::rust::analyzer_on_path(&launch)? } else { find_executable(&launch.executable, launch.path()) };
+    if let Some(found) = found { return Ok(Program::At(found)) }
+    // Not on PATH and not named in the settings: the server an installed VS Code ships, run with `node`.
+    if let Some((script, version)) = provider.bundled.filter(|_| usual).and_then(|s| bundled_server(&VSCODE_EXTENSIONS, s)) {
+        return match find_executable(Path::new("node"), launch.path()) {
+            Some(node) => Ok(Program::Bundled { script, version, node }),
+            None => Err(format!("VS Code's built-in server ({}) needs Node.js, and `node` was not found on PATH (set `env.PATH` for it in providers.json if your shell adds it)", script.display())),
+        };
+    }
+    let path = launch.path().map_or_else(|| std::env::var_os("PATH").unwrap_or_default(), |p| p.to_owned());
+    let searched = std::env::split_paths(&path).count();
+    Err(format!("`{}` was not found on PATH ({searched} directories searched; the reader does not read shell startup files, so set `executable` or `env.PATH` for it in providers.json if your shell adds it)", launch.executable.display()))
+}
+
 /// How a server is launched, as settings make it: part of a server's identity, so a change starts another.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Launch {
@@ -2774,6 +2807,59 @@ mod tests {
         let settings = choosing(&s, json!({}), &[("shop", "go", "home/sdk/go1.26.0"), ("shop", "python", "shop/.venv")]);
         assert!(launched(&s, &settings, "gopls", "shop").lacks.unwrap().ends_with("is gone. Choose another with Run › Choose Tools for This Project…"));
         assert!(launched(&s, &settings, "pyright", "shop").lacks.is_some());
+    }
+
+    #[test]
+    fn a_toolchains_own_rust_analyzer_goes_before_the_copy_of_lenz() {
+        let mut s = Scratch::new();
+        let copy = s.path("config/servers/rust-analyzer/2026-12-28/rust-analyzer");
+        s.programs(&["home/.rustup/toolchains/1.90.0/bin/cargo", "home/.rustup/toolchains/1.90.0/bin/rust-analyzer", "home/.rustup/toolchains/1.80.0/bin/cargo", "elsewhere/bin/rust-analyzer",
+            "config/providers.json", "config/servers/rust-analyzer/2026-12-28/rust-analyzer"]);
+        s.set("PATH", "elsewhere/bin");
+        let of = |executable: &Path, toolchain: &str| {
+            let settings = choosing(&s, json!({ "providers": { "rust-analyzer": { "executable": executable } } }), &[("shop", "rust", toolchain)]);
+            let launch = launched(&s, &settings, "rust-analyzer", "shop");
+            assert_eq!(launch.lacks, None);
+            launch.executable
+        };
+        let (with, without) = ("home/.rustup/toolchains/1.90.0", "home/.rustup/toolchains/1.80.0");
+        assert_eq!(of(&copy, with), s.path(with).join("bin/rust-analyzer"));
+        assert_eq!(of(&copy, without), copy, "before any other on PATH");
+        for toolchain in [with, without] { assert_eq!(of(Path::new("/own/rust-analyzer"), toolchain), Path::new("/own/rust-analyzer")) }
+        // Deleted by hand: as if it had not been installed.
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(of(&copy, without), s.path("elsewhere/bin/rust-analyzer"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustups_stand_in_without_the_component_is_no_program() {
+        let s = Scratch::new();
+        s.programs(&["home/.cargo/bin/rustup", "home/.rustup/toolchains/1.90.0/bin/cargo"]);
+        s.link("home/.cargo/bin/rust-analyzer", "rustup");
+        let ra = by_id("rust-analyzer");
+        let launch = |path: &[&str]| Launch { env: vec![("PATH".into(), std::env::join_paths(path.iter().map(|p| s.path(p))).unwrap().into_string().unwrap()), ("RUSTUP_HOME".into(), s.path("home/.rustup").display().to_string())], ..Settings::default().launch(ra) };
+        assert_eq!(program(ra, &s.path("shop"), &launch(&["home/.cargo/bin"])), Err("`rust-analyzer` on PATH is rustup's, and no toolchain has it: run rustup component add rust-analyzer".into()));
+        s.programs(&["elsewhere/bin/rust-analyzer"]);
+        assert_eq!(program(ra, &s.path("shop"), &launch(&["home/.cargo/bin", "elsewhere/bin"])), Ok(Program::At(s.path("elsewhere/bin/rust-analyzer"))));
+        s.programs(&["home/.rustup/toolchains/1.90.0/bin/rust-analyzer"]);
+        assert_eq!(program(ra, &s.path("shop"), &launch(&["home/.cargo/bin", "elsewhere/bin"])), Ok(Program::At(s.path("home/.cargo/bin/rust-analyzer"))));
+    }
+
+    #[test]
+    fn a_program_that_the_settings_name_and_is_gone_is_looked_for() {
+        let s = Scratch::new();
+        s.programs(&["config/providers.json", "bin/gopls"]);
+        let gopls = by_id("gopls");
+        let launch = |executable: PathBuf, path: &str| Launch { executable, env: vec![("PATH".into(), s.path(path).display().to_string())], ..Settings::default().launch(gopls) };
+        let kept = s.path("config/servers/gopls/bin/gopls");
+        assert_eq!(program(gopls, &s.path("shop"), &launch(kept.clone(), "bin")), Ok(Program::At(s.path("bin/gopls"))));
+        assert!(program(gopls, &s.path("shop"), &launch(kept.clone(), "none")).unwrap_err().starts_with("`gopls` was not found on PATH (1 directories searched;"));
+        // One of the user's own is not replaced by another.
+        let own = s.path("own/gopls");
+        assert!(program(gopls, &s.path("shop"), &launch(own.clone(), "bin")).unwrap_err().starts_with(&format!("`{}` was not found", own.display())));
+        s.programs(&["config/servers/gopls/bin/gopls"]);
+        assert_eq!(program(gopls, &s.path("shop"), &launch(kept.clone(), "bin")), Ok(Program::At(kept)));
     }
 
     #[test]

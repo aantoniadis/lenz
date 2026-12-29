@@ -2687,48 +2687,14 @@ fn spawn_server(key: Key, provider: &'static Provider, data: Option<(&'static st
         if key.launch.trusted.is_none() && let Some(runs) = provider::untrusted_program(provider, &key.root) {
             send(Event::Restricted { session, runs, held: false });
         }
-        // Not on PATH and not named in the settings: the server an installed VS Code ships, run with `node`.
         let mut args: Vec<String> = provider.fixed_args.iter().map(|a| a.to_string()).chain(key.launch.args.iter().cloned()).collect();
-        let mut bundled_version = None;
-        let fallback = provider.bundled.filter(|_| key.launch.executable == Path::new(provider.executable)).and_then(|s| provider::bundled_server(&provider::VSCODE_EXTENSIONS, s));
-        // Its own lookup for this workspace (typescript-go: the project's tsc, in a trusted folder) when the settings
-        // name none.
-        let locate = provider.locate.filter(|_| key.launch.executable == Path::new(provider.executable));
-        let found = match locate {
-            // Its own lookup decides (it searches PATH too, for a version it can run).
-            Some(locate) => match locate(&key.root, &key.launch) {
-                Ok(found) => Some(found),
-                Err(why) => {
-                    send(Event::Detected { session, version: Err(why) });
-                    return;
-                }
-            },
-            None => provider::find_executable(&key.launch.executable, key.launch.path()),
-        };
-        let found = found.or_else(|| {
-            let (script, version) = fallback.clone()?;
-            let node = provider::find_executable(Path::new("node"), key.launch.path())?;
-            args.insert(0, script.display().to_string());
-            bundled_version = Some(version);
-            Some(node)
-        });
-        if found.is_none()
-            && let Some((script, _)) = &fallback
-        {
-            send(Event::Detected { session, version: Err(format!("VS Code's built-in server ({}) needs Node.js, and `node` was not found on PATH (set `env.PATH` for it in providers.json if your shell adds it)", script.display())) });
-            return;
-        }
-        let Some(exe) = found else {
-            let path = key.launch.path().map_or_else(|| std::env::var_os("PATH").unwrap_or_default(), |p| p.to_owned());
-            let searched = std::env::split_paths(&path).count();
-            send(Event::Detected {
-                session,
-                version: Err(format!(
-                    "`{}` was not found on PATH ({searched} directories searched; the reader does not read shell startup files, so set `executable` or `env.PATH` for it in providers.json if your shell adds it)",
-                    key.launch.executable.display()
-                )),
-            });
-            return;
+        let (exe, bundled_version) = match provider::program(provider, &key.root, &key.launch) {
+            Ok(provider::Program::At(exe)) => (exe, None),
+            Ok(provider::Program::Bundled { script, version, node }) => { args.insert(0, script.display().to_string()); (node, Some(version)) }
+            Err(why) => {
+                send(Event::Detected { session, version: Err(why) });
+                return;
+            }
         };
         // A server that runs the project's code starts only in a folder the user trusts: nothing of it runs, not even
         // its version. (Not installed, it says so above, as anywhere.)

@@ -143,7 +143,7 @@ pub static RDBG: Debugger = Debugger {
     tidy: true,
     library,
     hint: " (`,info` runs a debugger command)",
-    way: Way::Server { wait: WAIT, start: debug },
+    way: Way::Server { wait: WAIT, start: |plan, root, socket, _| debug(plan, root, socket) },
 };
 
 /// The bundle and the gem load before the socket opens.

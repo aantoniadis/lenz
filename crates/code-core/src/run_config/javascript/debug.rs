@@ -130,10 +130,14 @@ fn script(which: (&str, &str), aid: &Aid) -> Result<OsString, String> {
 
 fn text(a: &OsString) -> String { a.to_string_lossy().into_owned() }
 
+pub(in crate::run_config) fn server(settings: &crate::semantics::provider::Settings) -> Result<PathBuf, String> {
+    crate::semantics::installer::js_debug(settings).ok_or_else(|| "Install js-debug first: Install Debugger… on a JavaScript or TypeScript file".into())
+}
+
 /// js-debug, told of `plan`'s command. Of the variables it is told Node's options, beside which it lays its own; they are for
 /// the program, not for the script that runs js-debug.
 fn node(plan: &Plan, aid: &Aid) -> Result<Begin, String> {
-    let server = crate::semantics::installer::js_debug(aid.settings).ok_or("Install js-debug first: Install Debugger… on a JavaScript or TypeScript file")?;
+    let server = server(aid.settings)?;
     let node = runtime("node", plan)?;
     let mut launch = json!({"runtimeExecutable": text(&plan.program), "runtimeArgs": plan.args.iter().map(text).collect::<Vec<_>>(), "cwd": plan.cwd.to_string_lossy()});
     let options = plan.env.iter().find(|(k, _)| k == NODE_OPTIONS).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(NODE_OPTIONS));

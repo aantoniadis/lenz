@@ -23,6 +23,11 @@ pub(super) fn set(provider: &Provider, settings: &Settings) -> Option<PathBuf> {
     settings.providers.get(provider.id)?.debugger.clone().filter(|jar| provider.id == "jdtls" && jar.is_file())
 }
 
+/// The java-debug that JDT LS loads, or how to get it.
+pub(crate) fn jar(settings: &Settings) -> Result<PathBuf, String> {
+    PROVIDERS.iter().find(|p| p.id == "jdtls").and_then(|jdtls| set(jdtls, settings)).ok_or_else(|| NEEDED.into())
+}
+
 /// Adds java-debug (`jar`) and Lenz's plugin to the bundles that JDT LS loads, after the user's own.
 pub(super) fn add_bundles(options: &mut Value, jar: &Path, cache: &Path) {
     if options.is_null() { *options = json!({}) }

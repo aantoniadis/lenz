@@ -1058,7 +1058,7 @@ impl Session {
         match with.way {
             Way::Server { wait, start } => {
                 let socket = self.socket_path(id)?;
-                *plan = start(plan.clone(), root, &socket)?;
+                *plan = start(plan.clone(), root, &socket, self.state.semantics.settings())?;
                 Ok(Reach::Socket(socket, wait))
             }
             Way::Adapter { begin, .. } | Way::Held { begin, .. } => {

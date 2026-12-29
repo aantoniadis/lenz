@@ -105,10 +105,10 @@ pub static DLV: Debugger = Debugger {
 };
 
 /// `plan`'s program or tests, built and run by Delve, which listens on `socket`.
-fn debug(plan: Plan, _: &Path, socket: &Path) -> Result<Plan, String> {
+fn debug(plan: Plan, _: &Path, socket: &Path, settings: &Settings) -> Result<Plan, String> {
     let build = plan.build.clone().ok_or("Delve debugs only Go programs and tests")?;
     let package = build.package.ok_or("Delve debugs the tests of one package: name it in the configuration")?;
-    let program = delve(&plan.env).ok_or("Debugging Go needs Delve: run go install github.com/go-delve/delve/cmd/dlv@latest")?;
+    let program = delve(&plan.env, settings)?;
     let of = |option: &str, path: &Path| { let mut all = OsString::from(option); all.push(path); all };
     let mut args: Vec<OsString> = vec![if build.test { "test" } else { "debug" }.into(), package.into(), "--headless".into(), of("--listen=unix:", socket), of("--output=", &built(socket))];
     if !build.flags.is_empty() { args.push(format!("--build-flags={}", build.flags.iter().map(|f| quoted(f)).collect::<Vec<_>>().join(" ")).into()) }
@@ -132,14 +132,16 @@ fn quoted(flag: &str) -> String {
     format!("'{}'", flag.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// The `dlv` of `env`: on its `PATH`, else where `go install` puts it.
-fn delve(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+/// The `dlv` that the settings name, else the one of `env`: on its `PATH`, or where `go install` puts it.
+pub(super) fn delve(env: &[(OsString, OsString)], settings: &Settings) -> Result<PathBuf, String> {
+    if let Some(own) = settings.providers.get("gopls").and_then(|p| p.debugger.as_ref()).filter(|dlv| dlv.is_file()) { return Ok(own.clone()) }
     let var = |name: &str| env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(name)).filter(|v| !v.is_empty());
     let paths = var("GOPATH").unwrap_or_default();
     let installed = var("GOBIN").map(PathBuf::from).into_iter()
         .chain(std::env::split_paths(&paths).filter(|p| p.is_absolute()).map(|p| p.join("bin")))
         .chain(var("HOME").map(|home| Path::new(&home).join("go/bin")));
     find_executable(Path::new("dlv"), var("PATH").as_deref()).or_else(|| installed.map(|dir| dir.join("dlv")).find(|dlv| dlv.is_file()))
+        .ok_or_else(|| "Debugging Go needs Delve: run go install github.com/go-delve/delve/cmd/dlv@latest".into())
 }
 
 /// The `flags` that build the tests, and those that are `go test`'s own as the tests themselves take them.
@@ -661,6 +663,28 @@ mod tests {
         let run = std::process::Command::new("go").args(["test", "-v", "./..."]).current_dir(d.path()).output().unwrap();
         let text = String::from_utf8_lossy(&run.stdout);
         assert!(run.status.success() && text.contains("--- PASS: TestMain2") && text.contains("--- PASS: TestHttpClient"), "{text}");
+    }
+
+    #[test]
+    fn delve_of_the_settings_comes_first() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "bin/dlv", "#!/bin/sh\n");
+        put(d.path(), "servers/delve/1.28.0/dlv", "#!/bin/sh\n");
+        let own = d.path().join("servers/delve/1.28.0/dlv");
+        let mut settings = crate::semantics::provider::Settings::default();
+        settings.providers.entry("gopls".into()).or_default().debugger = Some(own.clone());
+        let env = vec![("PATH".into(), d.path().join("bin").into())];
+        let Way::Server { start, .. } = DLV.way else { panic!() };
+        let program = |settings: &_| {
+            let c = Configuration::new("Api", &GO).with("package", Value::Text(".".into()));
+            let made = plan(&c, d.path(), &with_go(d.path()), Path::new("")).unwrap();
+            start(Plan { env: env.clone(), ..made }, d.path(), Path::new("/run/1.sock"), settings).unwrap().program
+        };
+        assert_eq!(program(&settings), own.as_os_str());
+        // Gone, or never set: the one on PATH.
+        std::fs::remove_file(&own).unwrap();
+        assert_eq!(program(&settings), d.path().join("bin/dlv").as_os_str());
+        assert_eq!(program(&Default::default()), d.path().join("bin/dlv").as_os_str());
     }
 
     #[test]
