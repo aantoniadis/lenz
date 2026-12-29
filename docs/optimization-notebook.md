@@ -34,6 +34,13 @@ The clippy and panic-site figures before are somewhat high: the two ran at the s
   runs had only failures of the code before (nine, most of them from running as root or from that container's variables). The third
   also had a test that read the settings before their background save was done. That test, and one like it, now wait for the save;
   each then passed 36 of 36 runs, twelve at once.
+- **Fixed: tests that ran the same tests again too soon.** They waited for the results of a run, not for its tab to end, and until then
+  the next run is refused. With 16 test threads on the 4 cores, 5 of 20 runs of four languages' tests failed on `main`; with the
+  wait for the tab, 1 of 24 runs of nine files' tests did, in another test (`stop_during_the_build_leaves_nothing`), which is left as it is.
+- **Random failures are older than the second program.** After those fixes, one of four full runs failed at random with one program
+  at a time, and two of four with two. Five more tests were mended: each looked at a tab, a menu or a screen before it was
+  ready, or named a program that does not exist. One was only slow: three find tests parsed 50,000 lines to reach a limit of
+  10,000 matches, and use 20,000 lines now (2.5 s in place of about 15). One program at a time takes about 265 s, two about 175 s.
 - **Discarded: `opt-level = 1` for the workspace's crates in the dev profile.** `code-core` alone had compiled for more than 165 s
   when it was stopped, against 53 s for all the test programs after a change to it without the option.
 - **Left out: `lenz-tui`'s own `gui-test` feature.** No gate has run its tests, and two of them fail

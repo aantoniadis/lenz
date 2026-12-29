@@ -124,8 +124,10 @@ fn scratch_commands_and_tab_context_menu_use_real_terminal_input() {
     assert_eq!(a.session.state().active().unwrap().source(), scratch);
     let screen = draw_screen(&mut a, 100, 18);
     assert!(screen.contains("Close Other Tabs") && screen.contains("Close Tabs to Right"), "{screen}");
-    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
-    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    // Rows that run a Ruby file's tests come first once the file is parsed.
+    let others = a.choices().iter().position(|c| c.label == "Close Other Tabs").unwrap();
+    for _ in 0..a.choices().len() { if a.modal.as_ref().unwrap().at == others { break; } key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    assert_eq!(a.modal.as_ref().unwrap().at, others);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(a.session.state().tabs().len(), 1);
     assert_eq!(a.session.state().active().unwrap().source(), scratch);

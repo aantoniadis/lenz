@@ -2,6 +2,7 @@
 //! show.
 
 use super::*;
+use super::test_runs::tests_ended;
 
 const CART_TEST: &str = "import { describe, expect, test } from 'vitest';
 
@@ -48,7 +49,7 @@ pub(super) fn open(s: &mut Session, path: &Path) {
 fn ran(s: &mut Session, root: &Path, command: Command) -> Vec<String> {
     let _ = std::fs::remove_file(root.join("ran"));
     s.dispatch(command);
-    settle(s, |s| !s.state().test_results().running());
+    settle(s, tests_ended);
     std::fs::read_to_string(root.join("ran")).unwrap_or_default().lines().map(str::to_owned).collect()
 }
 

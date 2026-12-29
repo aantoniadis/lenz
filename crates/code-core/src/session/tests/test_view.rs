@@ -1,5 +1,5 @@
 //! The Tests tab of the Run and Debug windows: its rows, what is selected, and what its commands do.
-use super::test_runs::{caret_to, project_with_test_configuration, project_with_two_frameworks, ruby_provider_env, run_tabs, screen, stand_in_runner, test_run_over};
+use super::test_runs::{caret_to, project_with_test_configuration, project_with_two_frameworks, ruby_provider_env, run_tabs, screen, stand_in_runner, test_run_over, tests_ended};
 use super::*;
 use crate::actions::CatalogAction;
 use crate::session::{DebugCommand, DebugTab, Detail, On, TestCommand, TestTab};
@@ -266,11 +266,11 @@ fn debugging_a_row_debugs_that_test_again_on_rerun() {
     let args = |s: &Session| s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).filter(|a| !a.contains(".sock")).collect::<Vec<_>>();
     s.dispatch(Command::Tests(TestCommand::Run { debug: true }));
     assert!(s.state().test_results().running(), "{:?}", s.state().messages);
-    settle(&mut s, |s| !s.state().test_results().running() && s.disabled(CommandId::StopLaunch).is_some());
+    settle(&mut s, |s| tests_ended(s) && s.disabled(CommandId::StopLaunch).is_some());
     let first = args(&s);
     assert!(first.iter().any(|a| a.contains("api_spec.rb:4")), "{first:?}");
     s.dispatch(Command::Relaunch(On::Session));
-    settle(&mut s, |s| !s.state().test_results().running() && s.disabled(CommandId::StopLaunch).is_some());
+    settle(&mut s, |s| tests_ended(s) && s.disabled(CommandId::StopLaunch).is_some());
     assert_eq!(args(&s), first);
 }
 
@@ -482,7 +482,7 @@ fn a_row_of_a_go_subtest_follows_an_edit_above_its_test() {
     let mut s = super::go_tests::go_project(&root, &[]);
     super::go_tests::go_says(&root, ">=== RUN   TestTax\n>=== RUN   TestTax/one\n    cart_test.go:10: no\n>--- FAIL: TestTax/one (0.00s)\n>--- FAIL: TestTax (0.00s)\n>=== NAME  \n");
     s.dispatch(Command::RunTests(RunScope::File));
-    settle(&mut s, |s| !s.state().test_results().running());
+    settle(&mut s, tests_ended);
     listed(&mut s, "TestTax/one");
     tests(&mut s, TestCommand::GoToFailure);
     assert_eq!(place(&s), ("cart_test.go".into(), 10));

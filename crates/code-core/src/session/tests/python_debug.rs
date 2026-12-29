@@ -2,6 +2,7 @@
 //! two is given, and how both end.
 
 use super::*;
+use super::test_runs::tests_ended;
 use super::{python_tests::python_project, run_debug::{at, lines, run_tabs, said, wait}};
 use crate::session::{DebugCommand, On, PaneRow, RunScope};
 use serde_json::{Value, json};
@@ -39,7 +40,7 @@ case \"$1\" in
   for a in \"$@\"; do echo \"$a\" >> '{0}/tab'; done; env > '{0}/tab-env'
   [ ! -e '{0}/out' ] || cat '{0}/out' > \"$LENZ_TEST_REPORT\"
   echo .
-  until [ -e '{0}/code' ]; do sleep 0.02; done
+  until [ -s '{0}/code' ]; do sleep 0.02; done
   code=$(cat '{0}/code'); rm '{0}/code'; exit \"$code\" ;;
 *)
   env > '{0}/plain-env' ;;
@@ -446,7 +447,7 @@ fn debugged_python_tests_report_their_results() {
     assert!(over(&s) && !s.state().test_results().running());
     all_go(&mut s, &root);
     s.dispatch(Command::RunTests(RunScope::File));
-    settle(&mut s, |s| !s.state().test_results().running());
+    settle(&mut s, tests_ended);
     assert!(!lines(&root.join("plain-env")).iter().any(|l| l.starts_with("LENZ_TEST_DEBUG")) && holds(&root, "plain-env", "PYTEST_PLUGINS=lenz_pytest"));
 }
 

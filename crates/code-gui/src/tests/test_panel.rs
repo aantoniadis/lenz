@@ -12,7 +12,7 @@ const SPEC: &str = "RSpec.describe \"Api\" do\n  it \"matches\" do\n    n = 1\n 
 fn tested(cx: &mut TestAppContext, message: &str, waits: bool) -> (Fixture, PathBuf) {
     let (f, root) = project(cx, message, waits);
     run(cx, &f, Command::RunTests(RunScope::File));
-    if waits { settle(cx, &f, |r| r.session().state().test_results().last_summary().passed == 1) } else { settle(cx, &f, |r| !r.session().state().test_results().running()) }
+    if waits { settle(cx, &f, |r| r.session().state().test_results().last_summary().passed == 1) } else { settle(cx, &f, super::test_runs::tests_ended) }
     (f, root)
 }
 
@@ -137,7 +137,7 @@ fn gui_the_run_window_lists_tests_and_shows_a_failure(cx: &mut TestAppContext) {
     v.simulate_click(middle(only), Modifiers::default());
     let again = drawn(&mut v, &f).unwrap().buttons[0].0;
     v.simulate_click(middle(again), Modifiers::default());
-    settle(&mut v, &f, |r| !r.session().state().test_results().running());
+    settle(&mut v, &f, super::test_runs::tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap().lines().last().unwrap().split(' ').next_back(), Some("spec/api_spec.rb:2"));
     // And its tabs.
     let output = drawn(&mut v, &f).unwrap().tabs[1].0;
@@ -199,7 +199,7 @@ fn gui_the_test_list_s_keys_and_menu(cx: &mut TestAppContext) {
     assert_eq!((entries, chosen(&v, &f).as_str()), (expected, "passes"));
     // The menu has the keys while it is open.
     v.simulate_keystrokes("down up enter");
-    settle(&mut v, &f, |r| !r.session().state().test_results().running());
+    settle(&mut v, &f, super::test_runs::tests_ended);
     assert!(std::fs::read_to_string(root.join("args")).unwrap().lines().last().unwrap().ends_with("spec/api_spec.rb:7"));
 }
 
@@ -229,7 +229,7 @@ fn gui_typing_in_the_list_never_reaches_the_program(cx: &mut TestAppContext) {
     assert!(!shows(&v, "typed") && !shows(&v, "pasted"));
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().current_source().unwrap().key()), source, "nor the file");
     std::fs::write(root.join("go"), "").unwrap();
-    settle(&mut v, &f, |r| !r.session().state().test_results().running());
+    settle(&mut v, &f, super::test_runs::tests_ended);
 }
 
 #[gpui::test]
@@ -248,7 +248,7 @@ fn gui_changing_the_test_tab_keeps_the_program_s_size(cx: &mut TestAppContext) {
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |r, _| (cells(r), r.terminal_layout(Panel::Run).unwrap().grid)), (before, grid));
     std::fs::write(root.join("go"), "").unwrap();
-    settle(&mut v, &f, |r| !r.session().state().test_results().running());
+    settle(&mut v, &f, super::test_runs::tests_ended);
 }
 
 #[gpui::test]

@@ -1,6 +1,7 @@
 //! Shell scripts and their Bats tests, run from the editor.
 
 use super::*;
+use super::test_runs::tests_ended;
 use super::{java_debug::test_marks, js_tests::open, run_debug::{run_tabs, said}};
 use crate::session::RunScope;
 
@@ -39,7 +40,7 @@ fn shop(root: &Path) -> Session {
 fn ran(s: &mut Session, root: &Path, command: Command) -> Vec<String> {
     let _ = std::fs::remove_file(root.join("ran"));
     s.dispatch(command);
-    settle(s, |s| !s.state().test_results().running());
+    settle(s, tests_ended);
     std::fs::read_to_string(root.join("ran")).unwrap_or_default().lines().skip(4).map(str::to_owned).collect()
 }
 
@@ -123,7 +124,7 @@ fn the_installed_bats_runs_tests_and_marks_them() {
     let mut s = shop(&root);
     let file = root.join("test/cart.bats");
     open(&mut s, &file);
-    let run = |s: &mut Session, command| { s.dispatch(command); settle(s, |s| !s.state().test_results().running()); said(s).to_owned() };
+    let run = |s: &mut Session, command| { s.dispatch(command); settle(s, tests_ended); said(s).to_owned() };
     assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(2))), "Bats: adds two prices: 1 passed, 0 failed", "{:?}", s.state().messages);
     assert_eq!(test_marks(&s), [(2, '✓'), (7, '▶'), (12, '▶')]);
     assert_eq!(run(&mut s, Command::RunTests(RunScope::File)), "Bats: test/cart.bats: 2 passed, 1 failed");

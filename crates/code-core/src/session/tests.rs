@@ -6951,7 +6951,7 @@ fn typing_finds_selects_the_first_match_at_or_after_the_caret_and_f3_wraps() {
 #[test]
 fn stale_find_results_are_dropped() {
     let d = tempfile::tempdir().unwrap();
-    let mut s = folded(d.path(), &"foo bar\n".repeat(50_000));
+    let mut s = folded(d.path(), &"foo bar\n".repeat(20_000));
     s.dispatch(Command::Find("fo".into()));
     s.dispatch(Command::Find("bar".into()));
     settle(&mut s, found);
@@ -7155,7 +7155,7 @@ fn large_files_refuse_wrap_and_wrapping_resets_then_clamps_native_pan() {
 #[test]
 fn finds_in_two_panes_run_independently() {
     let d = tempfile::tempdir().unwrap();
-    let mut s = folded(d.path(), &"foo bar\n".repeat(50_000));
+    let mut s = folded(d.path(), &"foo bar\n".repeat(20_000));
     s.dispatch(Command::Split(Split::Columns));
     s.dispatch(Command::FocusPane(1));
     s.dispatch(Command::Find("foo".into()));
@@ -7171,7 +7171,7 @@ fn finds_in_two_panes_run_independently() {
 #[test]
 fn a_running_find_keeps_the_last_matches_and_never_says_no_matches() {
     let d = tempfile::tempdir().unwrap();
-    let mut s = folded(d.path(), &"foo bar\n".repeat(50_000));
+    let mut s = folded(d.path(), &"foo bar\n".repeat(20_000));
     s.dispatch(Command::Find("fo".into()));
     let f = s.state().active().unwrap().find().unwrap();
     assert!(f.pending());
