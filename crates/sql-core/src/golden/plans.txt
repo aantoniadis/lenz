@@ -1,0 +1,628 @@
+-- postgresql: one table
+  Read orders | 14 orders
+-- postgresql: quoted names and a schema
+  Join  | 56 on o.id = n.id
+    Read Order Notes | 23 "Order Notes"
+    Read orders | 44 s2.orders
+-- postgresql: the same table in two schemas
+  Join  | 43 on a.id = b.id
+    Read orders stopped | 17 orders
+    Sort  stopped | 43 on a.id = b.id
+      Read orders | 31 s2.orders
+-- postgresql: same table name, no alias, two schemas
+  Group  | Nowhere
+    Join  | 40 (select id from s2.orders where total = 7)
+      Group  | Nowhere
+        Read orders | 56 s2.orders
+      Read orders | 21 orders
+-- postgresql: joined to itself
+  Join  | 66 on p.id = c.parent_id
+    Read customers stopped | 54 customers
+    Sort  stopped | 66 on p.id = c.parent_id
+      Read customers | 37 customers
+-- postgresql: joined to itself, conditions on both
+  Join  | 52 on a.parent_id = b.id
+    Read customers stopped | 40 customers
+    Sort  stopped | 52 on a.parent_id = b.id
+      Read customers | 23 customers
+-- postgresql: joined to itself, three times
+  Join  | 113 on c.id = b.parent_id
+    Read customers stopped | 101 customers
+    Sort  stopped | 113 on c.id = b.parent_id
+      Join  | 69 on b.id = a.parent_id
+        Read customers stopped | 57 customers
+        Sort  stopped | 69 on b.id = a.parent_id
+          Read customers | 35 customers
+-- postgresql: pairs of a kind: nothing tells them apart
+  Group  | Nowhere
+    Join  | 52 a.name = b.name
+      Read customers | 21 customers
+      Read customers | 34 customers
+-- postgresql: one alias in two scopes
+  Limit  | 403 limit 10
+    Sort  stopped | 381 order by b.spent desc
+      Join  | 316 on o.customer_id = c.id and o.total > 990
+        Join  | 273 on b.customer_id = c.id
+          Group  | 133 group by o.customer_id
+            Read orders | 62 orders
+          Read customers | 250 customers
+        Read orders | 307 orders
+    Subquery  stopped | 181 (select count(*) from orders x where x.customer_id = c.id)
+      Group  stopped | Nowhere
+        Read orders | 203 orders
+-- postgresql: one alias in three scopes
+  Group  | Nowhere
+    Subquery  | 7 (select max(o.total) from orders o where o.product_id = 3)
+      Group  stopped | Nowhere
+        Read orders | 33 orders
+    Subquery  | Nowhere
+      Subquery  stopped | 67 (select min(o.id) from orders o where o.total = 5)
+        Limit  stopped | Nowhere
+          Read orders stopped | 90 orders
+    Read orders | 133 orders
+-- postgresql: a CTE used once
+  Limit  | 183 limit 5
+    Sort  stopped | 167 order by 2 desc
+      Group  | 151 group by c.name
+        Join  | 127 on c.id = g.customer_id
+          Read orders | 43 orders
+          Read customers | 115 customers
+-- postgresql: a CTE used twice
+  Join  | 117 on a.s = b.s and a.customer_id < b.customer_id
+    Cte  | 5 t
+      Group  | 56 group by customer_id
+        Read orders | 49 orders
+    Sort  stopped | 117 on a.s = b.s and a.customer_id < b.customer_id
+      Read t | 104 t
+    Sort  stopped | 117 on a.s = b.s and a.customer_id < b.customer_id
+      Read t | 113 t
+-- postgresql: a CTE named like a table
+  Join  | 104 on c.id = o.customer_id
+    Read orders | 30 s2.orders
+    Read customers | 92 customers
+-- postgresql: nested CTEs
+  Join  | Nowhere
+    Join  | Nowhere
+      Read orders | 224 orders
+      Group  | 123 group by customer_id
+        Read orders | 46 orders
+    Read customers | 196 customers
+-- postgresql: a view
+  Group  | 75 group by g.name
+    Sort  | 75 group by g.name
+      Join  | 51 on o.customer_id = g.id
+        Read orders | 42 orders
+        Read customers | Outside
+-- postgresql: a view beside its own table
+  Join  | 48 on c.id = b.id
+    Group  | Outside
+      Join  | Outside
+        Read orders | Outside
+        Read customers | Outside
+    Read customers | 36 customers
+-- postgresql: a view beside its own table, nothing said of either
+  Join  | Nowhere
+    Read customers | Unsure
+    Group  | Nowhere
+      Join  | Nowhere
+        Read orders | Outside
+        Read customers | Unsure
+-- postgresql: a view, and its table joined to itself
+  Join  | 41 on p.id = g.parent_id
+    Read customers stopped | 29 customers
+    Sort  stopped | 41 on p.id = g.parent_id
+      Read customers | Outside
+-- postgresql: partitions
+  Group  | 67 group by kind
+    Other  | Nowhere
+      Read events_a | 27 events
+      Read events_b | 27 events
+-- postgresql: one partition left
+  Group  | Nowhere
+    Read events_a | 21 events
+-- postgresql: partitions twice
+  Group  | Nowhere
+    Join  | 52 on a.id = b.id
+      Read events_b | 43 events
+      Other  | Nowhere
+        Read events_a | 29 events
+        Read events_b | 29 events
+-- postgresql: UNION ALL of one table
+  Other  | Nowhere
+    Read orders | 136 orders
+    Read orders | 78 orders
+    Read orders | 22 orders
+-- postgresql: UNION
+  Sort  | 109 order by 1
+    Group  | 53 union
+      Other  | Nowhere
+        Read orders | 24 orders
+        Read customers | 74 customers
+-- postgresql: UNION ALL, two branches the same
+  Other  | Nowhere
+    Read orders | Unsure
+    Read orders | Unsure
+-- postgresql: EXCEPT
+  Group  | 25 except
+    Other  | Nowhere
+      Read customers | 15 customers
+      Read orders | 56 orders
+-- postgresql: EXISTS
+  Join  | 44 (select 1 from orders o where o.customer_id = c.id and o.total > 998)
+    Read customers | 19 customers
+    Group  | Nowhere
+      Read orders | 59 orders
+-- postgresql: NOT EXISTS on the same table
+  Join  | 48 (select 1 from customers d where d.parent_id = c.id)
+    Read customers | 63 customers
+    Read customers | 19 customers
+-- postgresql: IN
+  Group  | Nowhere
+    Join  | 45 (select id from orders where note = 'a gift')
+      Read items | 21 items
+      Read orders | 61 orders
+-- postgresql: NOT IN
+  Group  | Nowhere
+    Read products | 21 products
+      Subquery  | 46 (select product_id from orders where total > 5)
+        Read orders stopped | 70 orders
+-- postgresql: correlated subquery
+  Read customers | 81 customers
+    Subquery  | 13 (select sum(o.total) from orders o where o.customer_id = c.id)
+      Group  stopped | Nowhere
+        Read orders | 39 orders
+-- postgresql: correlated on its own table
+  Read orders | 17 orders
+    Subquery  | 42 (select avg(i.total) + 499 from orders i where i.product_id = o.product_id)
+      Group  stopped | Nowhere
+        Read orders | 74 orders
+-- postgresql: scalar subquery on its own table
+  Group  | Nowhere
+    Subquery  | Nowhere
+      Group  stopped | Nowhere
+        Read orders | Unsure
+    Read orders | Unsure
+-- postgresql: two scalar subqueries, no aliases
+  Subquery  | 7 (select count(*) from orders where total > 900)
+    Group  stopped | Nowhere
+      Read orders | 29 orders
+  Subquery  | 56 (select count(*) from orders where product_id = 7)
+    Group  stopped | Nowhere
+      Read orders | 78 orders
+-- postgresql: window functions
+  Limit  | 178 limit 20
+    Sort  stopped | 166 order by id
+      Window  | 41 over (partition by o.customer_id order by o.total desc)
+        Sort  | 41 over (partition by o.customer_id order by o.total desc)
+          Read orders | 105 orders
+-- postgresql: a window over a join
+  Window  | 31 over (partition by c.country order by o.id)
+    Sort  | 31 over (partition by c.country order by o.id)
+      Join  | 106 on o.customer_id = c.id
+        Read orders | 97 orders
+        Read customers | 80 customers
+-- postgresql: LATERAL
+  Join  | 87 o.customer_id = c.id
+    Read customers | 23 customers
+    Limit  | 130 limit 2
+      Sort  stopped | 108 order by o.total desc
+        Read orders | 72 orders
+-- postgresql: a derived table with GROUP BY, grouped again
+  Sort  | 103 order by n
+    Group  | 92 group by n
+      Group  | 68 group by customer_id
+        Read orders | 61 orders
+-- postgresql: four tables
+  Sort  | 297 order by 2 desc
+    Group  | 254 group by p.name
+      Sort  | Nowhere
+        Join  | 105 on p.id = i.product_id
+          Join  | 68 on o.id = i.order_id
+            Join  | 145 on c.id = o.customer_id
+              Read orders | 59 orders
+              Read customers | 133 customers
+            Read items | 46 items
+          Read products | 94 products
+-- postgresql: comma joins
+  Group  | Nowhere
+    Join  | 57 i.order_id = o.id
+      Read orders | 30 orders
+      Join  | 79 i.product_id = p.id
+        Read items | 21 items
+        Read products | 40 products
+-- postgresql: columns without their table
+  Join  | 46 on customer_id = customers.id
+    Read orders | 39 orders
+    Read customers | 24 customers
+-- postgresql: columns without their table, joined to itself through CTEs
+  Join  | 233 using (customer_id)
+    Group  | 82 group by customer_id
+      Read orders | 54 orders
+    Group  | 183 group by customer_id
+      Read orders | 155 orders
+-- postgresql: transitive condition
+  Join  | 54 on a.id = b.id
+    Read orders | 42 s2.orders
+    Read orders | 28 orders
+-- postgresql: transitive condition on one table
+  Join  | 51 on a.id = b.id
+    Read orders | 28 orders
+    Read orders | 42 orders
+-- postgresql: transitive condition, the same columns
+  Join  | 53 on a.id = b.id
+    Read orders | 30 orders
+    Read orders | 44 orders
+-- postgresql: DISTINCT
+  Limit  | 110 limit 100
+    Group  stopped | 7 distinct
+      Join  | 57 on i.order_id = o.id
+        Read orders | 35 orders
+        Read items | 49 items
+-- postgresql: deep nesting
+  Group  | Nowhere
+    Join  | 43 (select customer_id from orders where id in (select order_id from items where product_id in (select id from products where category = 2)) and total > 800)
+      Read customers | 21 customers
+      Join  | 87 (select order_id from items where product_id in (select id from products where category = 2))
+        Read orders | 68 orders
+        Join  | 135 (select id from products where category = 2)
+          Read items | 109 items
+          Read products | 151 products
+-- postgresql: FULL and RIGHT joins
+  Group  | Nowhere
+    Join  | 119 on p.id = o.product_id
+      Read orders | 44 orders
+      Read products | 108 products
+-- postgresql: a self join of three levels in one CTE and out of it
+  Join  | 247 on k.id = up.id
+    Cte  | 15 up
+      Other  | Nowhere
+        Read customers | 73 customers
+        Join  | 174 on c.id = up.parent_id
+          Read up | 171 up
+          Read customers | 154 customers
+    Read customers | 235 customers
+    Read up | 227 up
+-- postgresql: never true
+  Read orders | 17 orders
+-- postgresql: a join that is not needed
+  Read orders | 17 orders
+-- postgresql: a self join that is not needed
+  Read customers | 19 customers
+-- postgresql: OR over an index
+  Group  | Nowhere
+    Read orders | 21 orders
+-- postgresql: a CTE used twice with a condition each
+  Subquery  | Nowhere
+    Group  stopped | Nowhere
+      Read orders | 63 orders
+  Subquery  | Nowhere
+    Group  stopped | Nowhere
+      Read orders | 63 orders
+-- postgresql: aggregates filtered and distinct
+  Group  | 97 group by product_id
+    Sort  | 97 group by product_id
+      Read orders | 90 orders
+-- postgresql: grouping sets
+  Group  | Nowhere
+    Read customers | 41 customers
+-- duckdb: one table
+  Read orders | 14 orders
+-- duckdb: quoted names and a schema
+  Join  | 56 on o.id = n.id
+    Other  | Nowhere
+      Read orders | 44 s2.orders
+    Read Order Notes | 23 "Order Notes"
+-- duckdb: the same table in two schemas
+  Join  | 43 on a.id = b.id
+    Other  | Nowhere
+      Read orders | 17 orders
+    Read orders | 31 s2.orders
+-- duckdb: same table name, no alias, two schemas
+  Group  | Nowhere
+    Join  | 40 (select id from s2.orders where total = 7)
+      Read orders | 21 orders
+      Read orders | 56 s2.orders
+-- duckdb: joined to itself
+  Join  | 66 on p.id = c.parent_id
+    Read customers | 54 customers
+    Other  | Nowhere
+      Read customers | 37 customers
+-- duckdb: joined to itself, conditions on both
+  Join  | 52 on a.parent_id = b.id
+    Other  | Nowhere
+      Read customers | 40 customers
+    Other  | Nowhere
+      Read customers | 23 customers
+-- duckdb: joined to itself, three times
+  Join  | 113 on c.id = b.parent_id
+    Read customers | 101 customers
+    Join  | 69 on b.id = a.parent_id
+      Read customers | 57 customers
+      Read customers | 35 customers
+-- duckdb: pairs of a kind: nothing tells them apart
+  Group  | Nowhere
+    Join  | Nowhere
+      Read customers | Unsure
+      Read customers | Unsure
+-- duckdb: one alias in two scopes
+  Sort  | Nowhere
+    Join  | 316 on o.customer_id = c.id and o.total > 990
+      Read orders | 307 orders
+      Join  | 273 on b.customer_id = c.id
+        Group  | 133 group by o.customer_id
+          Read orders | 62 orders
+        Read customers | 250 customers
+    Group  | Nowhere
+    Join  | Nowhere
+      Join  | Nowhere
+        Join  | Nowhere
+          Group  | Nowhere
+            Join  | Nowhere
+              Read orders | 203 orders
+        Group  | Nowhere
+          Other  | Nowhere
+-- duckdb: one alias in three scopes
+  Join  | Nowhere
+    Join  | Nowhere
+      Group  | Nowhere
+        Read orders | 33 orders
+      Group  | Nowhere
+        Read orders | 90 orders
+    Group  | Nowhere
+      Read orders | 133 orders
+-- duckdb: a CTE used once
+  Sort  | 167 order by 2 desc
+    Group  | 151 group by c.name
+      Join  | 127 on c.id = g.customer_id
+        Read orders | 43 orders
+        Read customers | 115 customers
+-- duckdb: a CTE used twice
+  Cte  | 5 t
+    Other  | Nowhere
+      Group  | 56 group by customer_id
+        Read orders | 49 orders
+  Join  | Nowhere
+    Other  | Nowhere
+      Read t | Unsure
+    Other  | Nowhere
+      Read t | Unsure
+-- duckdb: a CTE named like a table
+  Join  | 104 on c.id = o.customer_id
+    Read customers | 92 customers
+    Read orders | 30 s2.orders
+-- duckdb: nested CTEs
+  Join  | Nowhere
+    Read customers | 196 customers
+    Join  | Nowhere
+      Other  | Nowhere
+        Group  | 123 group by customer_id
+          Read orders | 46 orders
+      Read orders | 224 orders
+-- duckdb: a view
+  Group  | 75 group by g.name
+    Join  | Nowhere
+      Read orders | 42 orders
+      Read customers | Outside
+-- duckdb: a view beside its own table
+  Join  | Nowhere
+    Read customers | Unsure
+    Other  | Nowhere
+      Group  | Nowhere
+        Join  | Nowhere
+          Read orders | Outside
+          Read customers | Unsure
+-- duckdb: a view beside its own table, nothing said of either
+  Join  | Nowhere
+    Read customers | Unsure
+    Other  | Nowhere
+      Group  | Nowhere
+        Join  | Nowhere
+          Read orders | Outside
+          Read customers | Unsure
+-- duckdb: a view, and its table joined to itself
+  Join  | Nowhere
+    Other  | Nowhere
+      Read customers | Unsure
+    Other  | Nowhere
+      Read customers | Unsure
+-- duckdb: partitions
+  Group  | 67 group by kind
+    Read events | 27 events
+-- duckdb: one partition left
+  Group  | Nowhere
+    Read events | 21 events
+-- duckdb: partitions twice
+  Group  | 116 group by a.kind
+    Join  | 52 on a.id = b.id
+      Read events | 29 events
+      Read events | 43 events
+-- duckdb: UNION ALL of one table
+  Other  | Nowhere
+    Read orders | 22 orders
+    Read orders | 78 orders
+    Read orders | 136 orders
+-- duckdb: UNION
+  Sort  | 109 order by 1
+    Group  | 53 union
+      Other  | Nowhere
+        Read orders | 24 orders
+        Read customers | 74 customers
+-- duckdb: UNION ALL, two branches the same
+  Other  | Nowhere
+    Read orders | Unsure
+    Read orders | Unsure
+-- duckdb: EXCEPT
+  Group  | Nowhere
+    Group  | Nowhere
+      Join  | Nowhere
+        Read customers | 15 customers
+        Read orders | 56 orders
+-- duckdb: EXISTS
+  Join  | 44 (select 1 from orders o where o.customer_id = c.id and o.total > 998)
+    Read orders | 59 orders
+    Read customers | 19 customers
+-- duckdb: NOT EXISTS on the same table
+  Other  | Nowhere
+    Join  | 48 (select 1 from customers d where d.parent_id = c.id)
+      Read customers | 19 customers
+      Read customers | 63 customers
+-- duckdb: IN
+  Group  | Nowhere
+    Join  | 45 (select id from orders where note = 'a gift')
+      Read orders | 61 orders
+      Read items | 21 items
+-- duckdb: NOT IN
+  Group  | Nowhere
+    Other  | Nowhere
+      Join  | 46 (select product_id from orders where total > 5)
+        Read products | 21 products
+        Read orders | 70 orders
+-- duckdb: correlated subquery
+  Read customers | 81 customers
+  Join  | Nowhere
+    Group  | Nowhere
+      Join  | Nowhere
+        Read orders | 39 orders
+        Group  | Nowhere
+-- duckdb: correlated on its own table
+  Read orders | 17 orders
+  Join  | Nowhere
+    Group  | Nowhere
+      Join  | Nowhere
+        Read orders | 74 orders
+        Group  | Nowhere
+-- duckdb: scalar subquery on its own table
+  Group  | Nowhere
+    Join  | Nowhere
+      Read orders | Unsure
+      Other  | Nowhere
+-- duckdb: two scalar subqueries, no aliases
+  Join  | Nowhere
+    Group  | Nowhere
+      Read orders | 29 orders
+    Group  | Nowhere
+      Read orders | 78 orders
+-- duckdb: window functions
+  Sort  | 166 order by id
+    Group  | Nowhere
+      Read orders | 105 orders
+-- duckdb: a window over a join
+  Sort  | 149 order by 1
+    Window  | 31 over (partition by c.country order by o.id)
+      Join  | 106 on o.customer_id = c.id
+        Read customers | 80 customers
+        Read orders | 97 orders
+-- duckdb: LATERAL
+  Join  | 87 o.customer_id = c.id
+    Other  | Nowhere
+      Group  | Nowhere
+        Read orders | 72 orders
+    Read customers | 23 customers
+-- duckdb: a derived table with GROUP BY, grouped again
+  Sort  | 103 order by n
+    Group  | 92 group by n
+      Group  | 68 group by customer_id
+        Read orders | 61 orders
+-- duckdb: four tables
+  Sort  | 297 order by 2 desc
+    Other  | Nowhere
+      Group  | 254 group by p.name
+        Join  | 105 on p.id = i.product_id
+          Join  | 68 on o.id = i.order_id
+            Read items | 46 items
+            Join  | 145 on c.id = o.customer_id
+              Read orders | 59 orders
+              Read customers | 133 customers
+          Read products | 94 products
+-- duckdb: comma joins
+  Group  | Nowhere
+    Join  | 57 i.order_id = o.id
+      Read orders | 30 orders
+      Join  | 79 i.product_id = p.id
+        Read items | 21 items
+        Read products | 40 products
+-- duckdb: columns without their table
+  Join  | 46 on customer_id = customers.id
+    Read orders | 39 orders
+    Read customers | 24 customers
+-- duckdb: columns without their table, joined to itself through CTEs
+  Join  | 233 using (customer_id)
+    Group  | 82 group by customer_id
+      Read orders | 54 orders
+    Group  | 183 group by customer_id
+      Read orders | 155 orders
+-- duckdb: transitive condition
+  Join  | 54 on a.id = b.id
+    Read orders | 28 orders
+    Read orders | 42 s2.orders
+-- duckdb: transitive condition on one table
+  Join  | 51 on a.id = b.id
+    Read orders | 42 orders
+    Read orders | 28 orders
+-- duckdb: transitive condition, the same columns
+  Join  | Nowhere
+    Read orders | Unsure
+    Read orders | Unsure
+-- duckdb: DISTINCT
+  Sort  | 99 order by 1
+    Group  | 7 distinct
+      Join  | 57 on i.order_id = o.id
+        Read orders | 35 orders
+        Read items | 49 items
+-- duckdb: deep nesting
+  Group  | Nowhere
+    Join  | 43 (select customer_id from orders where id in (select order_id from items where product_id in (select id from products where category = 2)) and total > 800)
+      Read customers | 21 customers
+      Join  | 87 (select order_id from items where product_id in (select id from products where category = 2))
+        Join  | 135 (select id from products where category = 2)
+          Read items | 109 items
+          Read products | 151 products
+        Read orders | 68 orders
+-- duckdb: FULL and RIGHT joins
+  Group  | Nowhere
+    Join  | 119 on p.id = o.product_id
+      Join  | 53 on o.customer_id = c.id and c.country = 'GR'
+        Read orders | 44 orders
+        Read customers | 21 customers
+      Read products | 108 products
+-- duckdb: a self join of three levels in one CTE and out of it
+  Join  | Nowhere
+    Read customers | 235 customers
+    Other  | Nowhere
+      Read customers | 73 customers
+      Join  | Nowhere
+        Read up | Unsure
+        Read customers | 154 customers
+-- duckdb: never true
+  Other  | Nowhere
+    Read orders | 17 orders
+-- duckdb: a join that is not needed
+  Join  | 48 on c.id = o.customer_id
+    Read customers | 36 customers
+    Read orders | 17 orders
+-- duckdb: a self join that is not needed
+  Join  | 53 on b.id = a.parent_id
+    Read customers | 41 customers
+    Read customers | 19 customers
+-- duckdb: OR over an index
+  Group  | Nowhere
+    Other  | Nowhere
+      Read orders | 21 orders
+-- duckdb: a CTE used twice with a condition each
+  Join  | Nowhere
+    Group  | Nowhere
+      Read orders | 63 orders
+    Group  | Nowhere
+      Read orders | 63 orders
+-- duckdb: aggregates filtered and distinct
+  Sort  | Nowhere
+    Read orders | 90 orders
+    Join  | Nowhere
+      Group  | Nowhere
+      Group  | Nowhere
+        Group  | Nowhere
+-- duckdb: grouping sets
+  Read customers | 41 customers
+  Other  | Nowhere
+    Group  | Nowhere
+    Group  | Nowhere

@@ -19,7 +19,8 @@ code-core = { path = "../code-core", default-features = false }
 async-channel = "2.5.0"
 # SQLite is compiled in: no system library, the same version on every platform.
 rusqlite = { version = "0.44", features = ["bundled", "column_decltype", "hooks"] }
-sqlparser = "0.64"
+# Reads the statement a plan is drawn on; already in the workspace through code-core.
+sqlparser = { version = "0.64", features = ["visitor"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1.8"

@@ -42,6 +42,7 @@ pub mod layout;
 pub mod panel;
 pub mod params;
 pub mod pivot;
+pub mod plan;
 pub mod postgres;
 pub mod result;
 pub mod saved;
