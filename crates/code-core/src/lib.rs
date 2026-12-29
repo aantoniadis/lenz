@@ -15,6 +15,7 @@ pub mod save;
 pub mod close;
 pub mod create;
 pub mod relocate;
+pub mod tools;
 pub mod trash;
 pub mod external;
 pub mod host;

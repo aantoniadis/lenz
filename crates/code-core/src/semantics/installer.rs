@@ -4,6 +4,7 @@ use super::provider::{Provider, Settings, find_executable};
 
 pub mod recipes;
 mod toolchains;
+pub(crate) use toolchains::java;
 use recipes::{Recipe, Release, recipe};
 
 pub const OUTPUT_LIMIT: usize = 32 * 1024;

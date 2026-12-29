@@ -198,7 +198,7 @@ Provider {
     // Its builds name a commit: `rust-analyzer 1 (f8996691e9 2026-08-30)` (Arch `rust-analyzer 20260831-1`).
     // The official 2026-08-31 standalone release points to the same f8996691e9 commit, but reports 0.3.3033.
     tested: Some("f8996691e9 or 0.3.3033"),
-    setup: "Install it with `rustup component add rust-analyzer` (or your package manager) and make sure it is on PATH; the reader never installs or upgrades it",
+    setup: "Install it with `rustup component add rust-analyzer` (or your package manager) and make sure it is on PATH; Install Language Server offers an explicit managed install; it never upgrades automatically",
     root: |file, browse, bound| rust_root(file, bound.or(browse)),
     no_root: "no Cargo.toml or rust-project.json encloses this file; set a workspace root",
     origins: &[("/.cargo/registry/", "a Cargo dependency"), ("/.cargo/git/", "a Cargo dependency"), ("/rustlib/src/", "the Rust standard library")],
