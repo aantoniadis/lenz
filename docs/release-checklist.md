@@ -1,6 +1,6 @@
 # Release checklist
 
-Run on **Linux and macOS** before each release, on the release commit, with a release build. Tick each box on both and note the machine (CPU, display refresh rate) and the numbers next to the timed items. The automated checks run locally through `scripts/ci-local.sh`; this list covers what they cannot: physical-display behavior, mouse input and packaging.
+Run on **Linux and macOS** before each release, on the release commit, with a release build. Tick each box on both and note the machine (CPU, display refresh rate) and the numbers next to the timed items. The automated checks run locally through `scripts/ci-local.sh --release` (the pre-push hook runs it without `--release`, so without the release builds and the size limit); this list covers what they cannot: physical-display behavior, mouse input and packaging.
 
 Latest automated record: [0.0.37 validation, 2026-12-28](research/release-0.0.37-validation.md).
 It identifies the release source and separates local gates, native package checks

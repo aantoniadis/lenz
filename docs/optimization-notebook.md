@@ -38,6 +38,8 @@ The clippy and panic-site figures before are somewhat high: the two ran at the s
   when it was stopped, against 53 s for all the test programs after a change to it without the option.
 - **Left out: `lenz-tui`'s own `gui-test` feature.** No gate has run its tests, and two of them fail
   (`markdown_tui_offline_pr_real_prompt_and_source_hunks` and `pr_click_shows_a_persistent_loader_…`).
+- **Release builds only before a release.** They were the longest part left, about 12 minutes from nothing, so the gate now makes them
+  and checks the size limit only with `--release`.
 - **Not measured:** native macOS and Windows, a machine with more cores (`run-tests.py --programs N`), a gate with nothing
   to build.
 
