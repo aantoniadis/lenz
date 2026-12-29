@@ -3757,4 +3757,18 @@ the notes). Run with `plan_bench` in `sql-gui` and `sql-tui`.
 - **Tried and dropped: asking DuckDB for its plan as rows.** Its CLI prints an EXPLAIN as it is, so the JSON is read raw.
 - **Correctness beside it:** of 41,467 reads in a generated corpus on PostgreSQL and DuckDB 36,043 were marked, none wrongly; about 58%
   of SQLite's steps are marked, as its plan says little of each.
-- **Not measured:** a graphics card, plans on a slow server, Redshift, native macOS.
+- **Startup is unchanged**, against the version before plans (`b8f391d`; stripped release builds, a connected SQLite console, warm
+  caches, private Xvfb with lavapipe and a 120 × 36 PTY, the two launched in turn after 3 warm-ups). Medians of each round:
+
+  | | Before | After |
+  | --- | ---: | ---: |
+  | Window, first paint (2 rounds of 20 pairs) | 111.6, 113.9 ms | 113.2, 114.3 ms |
+  | Window, console text shown | 200.9, 208.5 ms | 205.3, 204.5 ms |
+  | Terminal, first frame (20, 40 and 40 pairs) | 7.8, 8.2, 8.9 ms | 8.0, 8.2, 8.3 ms |
+  | Terminal, console text shown | 11.3, 12.4, 12.5 ms | 11.9, 12.2, 12.0 ms |
+
+  The terminal's first round had its text 0.8 ms later (95% interval of the paired median 0.1 to 1.3). The next two did not (+0.2 and
+  −0.3), and one program against its own copy differed by 1.1 ms, so that is noise.
+- **Memory after launch:** the window's own is the same (38.8–38.9 MiB) and the terminal's grew by about 0.05 MiB, to 4.3 MiB. RSS reads
+  about 1 MiB higher in both, in pages of the executable: `lenz-sql` grew by 2.0 MB to 125.5 MB, `lenz-sql-tui` by 2.2 MB to 95.5 MB.
+- **Not measured:** a graphics card, startup with fresh caches, plans on a slow server, Redshift, native macOS.
