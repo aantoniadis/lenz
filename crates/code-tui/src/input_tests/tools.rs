@@ -142,6 +142,29 @@ fn the_page_closes_and_the_status_bar_leads_back() {
     press(&mut a, KeyCode::Char('c'));
 }
 
+/// Debug that misses its debugger puts the way to it into the status bar.
+#[test]
+fn a_click_on_what_debug_missed_opens_its_row() {
+    let (shop, mut a) = opened();
+    std::fs::write(shop.root.join("go.mod"), "module shop\n\ngo 1.26\n").unwrap();
+    std::fs::write(shop.root.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+    press(&mut a, KeyCode::Esc);
+    press(&mut a, KeyCode::F(5));
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while a.session.state().tool_offer().is_none() {
+        assert!(std::time::Instant::now() < until, "{:?}", a.session.state().notices());
+        while let Ok(done) = a.session.completions().try_recv() { a.apply(done); }
+        a.dispatch(Command::Launch { name: "shop".into(), debug: true });
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let screen = draw_screen(&mut a, 110, 30);
+    assert!(screen.contains("Install Delve…"), "{screen}");
+    let at = a.layout.controls.iter().find(|(id, _)| *id == CommandId::InstallMissing).unwrap().1;
+    click(&mut a, at.x, at.y);
+    looked(&mut a);
+    assert_eq!((page(&a).rows[page(&a).at].tool.name, drawn(&mut a, "Delve").0), ("Delve", "Missing".to_owned()));
+}
+
 #[test]
 fn a_narrow_window_shows_every_state_and_button() {
     let (_shop, mut a) = opened();

@@ -210,6 +210,13 @@ fn process_watched(program: &Path, args: &[String], env: &[(String,String)], dir
 
 /// Execute only a previously previewed recipe. Keep the returned lock until the validated launch is persisted.
 pub fn run(plan: &Plan, cancel: &AtomicBool, progress: &mut Progress) -> Result<Done, String> {
+    let done = install(plan, cancel, progress)?;
+    // npm's downloads and what Go built from are of use to another try only; gopls leaves more than 500 MB of them.
+    for folder in ["cache", "modules"] { let _ = std::fs::remove_dir_all(plan.directory.join(folder)); }
+    Ok(done)
+}
+
+fn install(plan: &Plan, cancel: &AtomicBool, progress: &mut Progress) -> Result<Done, String> {
     std::fs::create_dir_all(&plan.directory).map_err(|e| format!("Cannot create managed server directory: {e}"))?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);

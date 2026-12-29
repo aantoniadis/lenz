@@ -217,7 +217,7 @@ pub(super) fn offer(tool: &'static str, provider: &'static Provider, recipe: &'s
             }
         } else {
             for (key, value) in [("GOBIN", directory.join("bin")), ("GOMODCACHE", directory.join("modules")), ("GOCACHE", directory.join("cache"))] { set(key, value.display().to_string()); }
-            set("GOWORK", "off".into()); set("GOTOOLCHAIN", "local".into()); set("GOFLAGS", String::new());
+            set("GOWORK", "off".into()); set("GOTOOLCHAIN", "local".into()); set("GOFLAGS", "-modcacherw".into());
         }
         Plan { tool, provider: provider.id, debugger: false, manager, args, env, directory, executable, runtime, recipe, release: None }
     });

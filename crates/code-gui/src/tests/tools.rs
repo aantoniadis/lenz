@@ -168,6 +168,29 @@ fn the_page_closes_and_the_status_bar_leads_back(cx: &mut TestAppContext) {
     v.simulate_keystrokes("c");
 }
 
+/// Debug that misses its debugger puts the way to it into the status bar.
+#[gpui::test]
+fn a_click_on_what_debug_missed_opens_its_row(cx: &mut TestAppContext) {
+    let (shop, mut v) = shop(cx);
+    std::fs::write(shop.root.join("go.mod"), "module shop\n\ngo 1.26\n").unwrap();
+    std::fs::write(shop.root.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+    v.simulate_keystrokes("f5");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while shop.f.view.read_with(&v, |r, _| r.session().state().tool_offer().is_none()) {
+        assert!(std::time::Instant::now() < until, "{:?}", shop.f.view.read_with(&v, |r, _| r.session().state().notices().to_vec()));
+        shop.f.view.update(&mut v, |r, cx| { r.poll(cx); r.dispatch(Command::Launch { name: "shop".into(), debug: true }, cx) });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    draw(&mut v);
+    let (at, label) = shop.f.view.read_with(&v, |r, _| item(r, frame::Slot::Server));
+    assert_eq!(label, "Install Delve…");
+    v.simulate_click(at.center(), Modifiers::default());
+    settle(cx, &shop.f, |r| r.session().state().tools().is_some_and(|page| !page.looking));
+    draw(&mut v);
+    assert!(shop.layout(&v).rows.iter().any(|r| r.on && r.name.starts_with("Delve") && r.says == "Missing"));
+    assert!(shop.f.view.read_with(&v, |r, _| r.session().installing().is_none()), "a click alone fetches nothing");
+}
+
 #[gpui::test]
 fn a_narrow_window_shows_every_state_and_button(cx: &mut TestAppContext) {
     let (shop, mut v) = shop(cx);

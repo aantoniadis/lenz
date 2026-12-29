@@ -47,7 +47,7 @@ fn managed_ruby_and_go_install_validate_and_persist_only_the_selected_provider()
     for (name, script) in [
         ("ruby", "#!/bin/sh\ncase \"$1\" in --version) echo 'ruby 3.3.6';; --disable=gems) [ \"$2\" = -c ];; -rrubygems) echo 0.26.11;; *) exit 19;; esac\n"),
         ("gem", "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do case \"$1\" in --install-dir) shift; gems=$1;; --bindir) shift; bin=$1;; esac; shift; done\nmkdir -p \"$gems\" \"$bin\"\nprintf '#!/usr/bin/env ruby\\n' > \"$bin/ruby-lsp\"\nchmod 700 \"$bin/ruby-lsp\"\n"),
-        ("go", "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'go version go1.26.0 linux/amd64'; exit; fi\n[ \"$1\" = install ] && [ \"$2\" = golang.org/x/tools/gopls@v0.24.0 ] || exit 18\n[ \"$GOWORK\" = off ] && [ \"$GOTOOLCHAIN\" = local ] || exit 17\nmkdir -p \"$GOBIN\"\nprintf '#!/bin/sh\\necho \"golang.org/x/tools/gopls v0.24.0\"\\n' > \"$GOBIN/gopls\"\nchmod 700 \"$GOBIN/gopls\"\n"),
+        ("go", "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'go version go1.26.0 linux/amd64'; exit; fi\n[ \"$1\" = install ] && [ \"$2\" = golang.org/x/tools/gopls@v0.24.0 ] || exit 18\n[ \"$GOWORK\" = off ] && [ \"$GOTOOLCHAIN\" = local ] || exit 17\nmkdir -p \"$GOBIN\" \"$GOCACHE/c\" \"$GOMODCACHE/m/n\"\n[ \"$GOFLAGS\" = -modcacherw ] || chmod 500 \"$GOMODCACHE/m\"\nprintf '#!/bin/sh\\necho \"golang.org/x/tools/gopls v0.24.0\"\\n' > \"$GOBIN/gopls\"\nchmod 700 \"$GOBIN/gopls\"\n"),
     ] { let path = bin.join(name); std::fs::write(&path, script).unwrap(); std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap(); }
     for id in ["ruby-lsp", "gopls"] {
         let provider = PROVIDERS.iter().find(|p| p.id == id).unwrap();
@@ -68,9 +68,12 @@ fn managed_ruby_and_go_install_validate_and_persist_only_the_selected_provider()
         if id == "ruby-lsp" { assert_eq!(saved.providers[id].env["GEM_HOME"], plan.directory.join("gems").display().to_string()); }
         else {
             assert!(!saved.providers[id].env.contains_key("GOBIN"), "build-only environment is not persisted");
+            let left = |name: &str| plan.directory.join(name).exists();
+            assert!(!left("cache") && !left("modules"), "what it was built from takes ten times its room");
             let script = std::fs::read_to_string(bin.join("go")).unwrap().replace("echo \"golang.org/x/tools/gopls v0.24.0\"", "echo wrong-package");
             std::fs::write(bin.join("go"), script).unwrap();
             assert!(run(&plan, &cancel, &mut |_| {}).unwrap_err().contains("version failed validation"));
+            assert!(left("cache") && left("modules"), "a retry need not fetch them again");
         }
         let mut custom = settings.clone(); custom.providers.get_mut(id).unwrap().executable = Some("/custom/server".into());
         assert!(installer::offer(provider.id, &custom, &d.path().join("servers"), None).disabled.unwrap().contains("custom"));
@@ -203,7 +206,7 @@ fn an_npm_that_is_a_version_managers_script_runs_as_it_is_with_the_selected_node
     };
     let node = put("chosen", "node", "#!/bin/sh\ncase \"$1\" in --version) echo v24.0.0;; --check) exit 0;; *) echo 'SyntaxError: Unexpected identifier' >&2; exit 1;; esac\n");
     put("shims", "node", "#!/bin/sh\nexit 7\n");
-    let npm = put("shims", "npm", "#!/usr/bin/env bash\nset -e\n[ \"$1\" = install ]\ncommand -v node\nmkdir -p \"$3/node_modules/pyright\" \"$3/node_modules/.bin\"\nprintf '%s' '{\"name\":\"pyright\",\"version\":\"1.1.414\"}' > \"$3/node_modules/pyright/package.json\"\ntouch \"$3/node_modules/pyright/server.js\"\nchmod +x \"$3/node_modules/pyright/server.js\"\nln -s ../pyright/server.js \"$3/node_modules/.bin/pyright-langserver\"\n");
+    let npm = put("shims", "npm", "#!/usr/bin/env bash\nset -e\n[ \"$1\" = install ]\ncommand -v node\nmkdir -p \"$npm_config_cache/c\" \"$3/node_modules/pyright\" \"$3/node_modules/.bin\"\nprintf '%s' '{\"name\":\"pyright\",\"version\":\"1.1.414\"}' > \"$3/node_modules/pyright/package.json\"\ntouch \"$3/node_modules/pyright/server.js\"\nchmod +x \"$3/node_modules/pyright/server.js\"\nln -s ../pyright/server.js \"$3/node_modules/.bin/pyright-langserver\"\n");
     let pyright = PROVIDERS.iter().find(|p| p.id == "pyright").unwrap();
     let mut settings = Settings::default();
     let entry = settings.providers.entry(pyright.id.into()).or_default();
@@ -212,8 +215,10 @@ fn an_npm_that_is_a_version_managers_script_runs_as_it_is_with_the_selected_node
     let preview = installer::offer(pyright.id, &settings, &temp.path().join("servers"), None);
     assert!(preview.command.starts_with(&format!("'{}' 'install'", npm.display())), "the dialog names what runs: {}", preview.command);
     let mut output = String::new();
-    let _lock = run(&preview.plan.unwrap(), &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap_or_else(|why| panic!("{why}\n{output}"));
+    let plan = preview.plan.unwrap();
+    let _lock = run(&plan, &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap_or_else(|why| panic!("{why}\n{output}"));
     assert!(output.contains(&node.display().to_string()), "it finds the selected Node first: {output}");
+    assert!(!plan.directory.join("cache").exists(), "npm's downloads are of no more use");
 }
 
 #[cfg(unix)]
