@@ -372,3 +372,11 @@ fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     bytes.extend_from_slice(&(files.len() as u16).to_le_bytes()); bytes.extend_from_slice(&(files.len() as u16).to_le_bytes());
     bytes.extend_from_slice(&size.to_le_bytes()); bytes.extend_from_slice(&start.to_le_bytes()); bytes.extend_from_slice(&[0;2]); bytes
 }
+
+#[test]
+fn gunzip_gives_the_file_within_its_limit() {
+    let packed = testing::gzip(b"abc");
+    assert_eq!(gunzip(&packed, Limits::default(), &|| false).unwrap(), b"abc");
+    assert!(matches!(gunzip(&packed, Limits { max_unpacked: 2, ..Limits::default() }, &|| false), Err(Error::Limit("unpacked bytes"))));
+    assert!(matches!(gunzip(&packed, Limits { max_archive: 2, ..Limits::default() }, &|| false), Err(Error::Limit("stored bytes"))));
+}

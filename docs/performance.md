@@ -348,6 +348,10 @@ it: opening a project, typing, saving and memory with ten tabs stay within the s
 **3.2 MB** to the desktop program and **4.1 MB** to the terminal one. See the
 [notebook](optimization-notebook.md#running-and-debugging-in-eleven-languages--2026-12-27).
 
+Language Tools takes nothing until you open it: launch, input and memory with ten tabs stay within the spread between runs, and
+opening and closing the page 20 times adds 0.6 MiB in the desktop editor and 0.2 in the terminal one. It adds **0.4 MB** to the
+desktop program and **0.3 MB** to the terminal one. See the [notebook](optimization-notebook.md#language-tools--2026-12-29).
+
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
 is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs
 about **34 µs** more per desktop frame (**274→308 µs**). These figures come from alternating Linux release pairs. Both

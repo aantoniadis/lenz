@@ -295,8 +295,62 @@ fn a_go_program_without_delve_says_what_to_install() {
     let none = root.join("none");
     test_runs::provider_env(&mut s, &root, "gopls", json!({"PATH": root.join("tools"), "GOBIN": none, "GOPATH": none, "HOME": none}));
     s.dispatch(Command::Launch { name: "api: shop".into(), debug: true });
-    assert_eq!(said(&s), "Debugging Go needs Delve: run go install github.com/go-delve/delve/cmd/dlv@latest");
+    assert_eq!(said(&s), "Debugging Go needs Delve");
     assert!(run_tabs(&s).is_empty() && s.state().debug().is_none());
+}
+
+/// A Go project without Delve, which Lenz could install.
+fn without_delve(root: &Path) -> Session {
+    let mut s = debug_project(root, &[]);
+    std::fs::remove_file(root.join("tools/dlv")).unwrap();
+    tool(&root.join("tools/curl"), &format!("echo fetched >> '{}/fetched'\nexit 1", root.display()));
+    let none = root.join("none");
+    test_runs::provider_env(&mut s, root, "gopls", json!({"PATH": root.join("tools"), "GOBIN": none, "GOPATH": none, "HOME": none}));
+    s
+}
+
+#[test]
+fn debugging_go_without_delve_offers_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = without_delve(&root);
+    let before = s.language_server_control();
+    assert!(before.action == CommandId::LanguageServer && s.disabled(CommandId::InstallMissing).is_some());
+    assert!(!s.actions().iter().any(|a| a.id == CommandId::InstallMissing));
+    for tests in [false, true] {
+        s.dispatch(if tests { Command::DebugTests(RunScope::Line(3)) } else { Command::Launch { name: "api: shop".into(), debug: true } });
+        assert_eq!(said(&s), if tests { "Run Tests: Debugging Go needs Delve" } else { "Debugging Go needs Delve" });
+        let control = s.language_server_control();
+        assert_eq!((control.label.as_str(), control.action, control.attention), ("Install Delve…", CommandId::InstallMissing, true));
+        assert_eq!(s.disabled(CommandId::InstallMissing), None);
+        assert!(s.actions().iter().any(|a| a.id == CommandId::InstallMissing), "in the menu while it is offered");
+    }
+    let crate::actions::CatalogAction::Command(open) = s.action(CommandId::InstallMissing) else { panic!() };
+    s.dispatch(open);
+    settle(&mut s, |s| s.state().tools().is_some_and(|page| !page.looking));
+    let page = s.state().tools().unwrap();
+    assert_eq!((page.rows[page.at].tool.id, s.installing()), ("delve", None));
+    assert!(!root.join("fetched").exists(), "nothing is fetched before a press");
+}
+
+#[test]
+fn an_offer_goes_with_its_message() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = without_delve(&root);
+    let before = s.language_server_control().label;
+    s.dispatch(Command::Launch { name: "api: shop".into(), debug: true });
+    assert!(s.state().tool_offer().is_some());
+    s.dispatch(Command::Notice("Something else".into()));
+    assert_eq!((s.state().tool_offer(), s.language_server_control().label), (None, before.clone()));
+    s.dispatch(Command::Launch { name: "api: shop".into(), debug: true });
+    assert!(s.state().tool_offer().is_some());
+    s.state.messages.clear();
+    assert_eq!((s.state().tool_offer(), s.language_server_control().label), (None, before));
+    // Without Go, Delve alone does not help, and what Lenz cannot fetch it explains.
+    std::fs::remove_file(root.join("tools/curl")).unwrap();
+    s.dispatch(Command::Launch { name: "api: shop".into(), debug: true });
+    assert_eq!(s.state().tool_offer().map(|(id, label)| (id, label.to_owned())), Some(("delve", "How to install Delve…".to_owned())));
 }
 
 #[test]

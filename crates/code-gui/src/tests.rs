@@ -24,8 +24,9 @@ mod rattle;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod run_tools;
 mod explorer;
-mod server_install;
 mod external;
+#[cfg(unix)]
+mod tools;
 mod reconcile;
 mod save_as;
 mod presentation;
@@ -990,11 +991,12 @@ fn server_status_click_shows_setup_and_shared_recovery_actions(cx: &mut TestAppC
     let selected = f.view.read_with(&v, |r, _| r.session().state().selection());
     let server = f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).0.center());
     v.simulate_click(server, Modifiers::default());
-    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { kind: Details::Install, .. }))));
-    assert!(f.view.read_with(&v, |r, _| !r.session().state().server_install().unwrap().running));
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Tools { .. }))));
+    settle(cx, &f, |r| r.session().state().tools().is_some_and(|page| page.rows.get(page.at).is_some_and(|row| row.tool.id == "rust-analyzer")));
+    assert!(f.view.read_with(&v, |r, _| r.session().installing().is_none()));
     v.simulate_keystrokes("escape f2 home");
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::LanguageServer { .. }))));
-    assert!(f.view.read_with(&v, |r, _| r.server_rows().len() == 11 && r.server_rows().iter().all(|(_, id)| id.is_some())));
+    assert!(f.view.read_with(&v, |r, _| r.server_rows().len() == 13 && r.server_rows().iter().all(|(_, id)| id.is_some())));
     let button = f.view.read_with(&v, |r, _| { let l = r.modal_layout().unwrap(); l.bounds.origin + point(px(20.0), px(l.body_top + l.row_h / 2.0)) });
     v.simulate_click(button, Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { title: "Server details", .. }))));

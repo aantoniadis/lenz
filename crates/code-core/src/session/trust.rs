@@ -170,8 +170,8 @@ impl Session {
         let browse = self.state.project.as_ref().map(|p| p.root().to_owned());
         self.state.asking = None;
         self.cancel_semantic_analysis();
-        let settings = self.state.semantics.set_trust(folder.clone(), trusted, inner, browse.as_deref());
-        self.save_provider_settings(settings);
+        let choice = self.state.semantics.set_trust(folder.clone(), trusted, inner, browse.as_deref());
+        self.save_provider_settings(choice);
         self.synced = 0;
         self.state.messages.push(if trusted { format!("Trusted {}: its project tools may run", folder.display()) }
             else { format!("{} stays restricted: Lenz runs no code from it", folder.display()) });

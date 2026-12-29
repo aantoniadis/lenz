@@ -8,3 +8,8 @@ Git commands keep maintenance synchronous. For an individual validation command,
 use `python3 scripts/reap-children.py -- <command>`. It reports collected orphaned
 children and fails if lingering processes require forced cleanup; see the
 [process cleanup guide](docs/benchmarking.md#validation-process-cleanup).
+
+Lenz installs exact versions of language servers and debuggers, listed in `crates/code-core/src/semantics/installer/recipes.rs`.
+`python3 scripts/tool-versions.py` compares them with the newest ones; run it before a release. It changes nothing. A newer version goes into
+the table, with its size and SHA-256, after the tests with the real tool passed (`READER_RUST_ANALYZER=… cargo test --release
+-p code-core --test providers -- --ignored real_rust`, and the like).

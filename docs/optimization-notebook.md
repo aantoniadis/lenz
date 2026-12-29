@@ -4,6 +4,37 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Language Tools — 2026-12-29
+
+The page that lists and installs language servers and debuggers must cost nothing until it opens. The branch against `main`,
+five rounds each in alternation; medians, and in brackets the lowest and highest median of a round. One Linux machine,
+software rendering, under a heavy load of other programs (load 40–100), so only the two figures of one row compare. Raw
+samples in the ignored `perf-results/`.
+
+| Workload | `main` | With the page |
+| --- | ---: | ---: |
+| Lenz Code, warm launch to readable | 267 ms (225–392) | 264 ms (205–409) |
+| the same, first launch | 270 ms (222–353) | 255 ms (213–335) |
+| Ten tabs and an inventory, settled | 219.9 MiB (216.6–220.7) | 221.7 MiB (218.8–223.5) |
+| the same, peak | 248.2 MiB (244.9–250.0) | 246.3 MiB (244.7–255.0) |
+| Terminal editor, first text of 100,000 lines | 53.7 ms (34.8–78.5) | 53.0 ms (37.7–139.9) |
+| Terminal editor, key to first output | 0.92 ms (0.8–1.1) | 1.01 ms (0.9–1.5) |
+| Terminal editor, settled memory | 60.0 MiB (58.0–70.3) | 60.7 MiB (59.3–69.4) |
+
+- **No reproducible change in time.** The terminal editor's first feedback read 13.6 ms and 23.9 in these rounds, with one
+  sample a round. Sixty alternating starts of each build then gave 6.8 and 7.3 ms to the first output, and 17.2 ms to the first
+  text for both.
+- **Memory:** the 1.7 MiB of the ten tabs are under 1 % and within the rounds' spread; part of it may be the larger program.
+  Opening and closing the page 20 times goes from 181.1 to 181.7 MiB in the desktop editor and from 24.9 to 25.1 in the terminal
+  one, and stays there.
+- **The programs grow** by 0.36 MB to 110.4 MB (desktop) and by 0.30 MB to 80.1 MB (terminal), stripped. `lenz` holds none of it.
+- **Rows are looked for in the background,** when the page opens and after an install. What Debug misses is looked up on the
+  interface's own thread: a few file checks, once per failed start.
+- **Found by use: Go's caches.** An install of gopls left 576 MB in its folder, 43 MB after npm's and Go's caches are deleted. Go
+  makes its module cache read-only, so the install asks for one that can be deleted (`GOFLAGS=-modcacherw`).
+- **Measured before the fixes of the review,** which change what rows say and how a choice is written to `providers.json`, and
+  nothing at launch. Not measured: a GPU, native macOS, Linux on ARM64, Windows.
+
 ## Test results as a tree — 2026-12-28
 
 The Run and Debug windows list the last run's tests. The list must cost nothing until it shows, and keep up with a runner that

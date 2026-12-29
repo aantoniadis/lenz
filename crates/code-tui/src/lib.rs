@@ -6,6 +6,7 @@ mod app;
 mod projects;
 mod fields;
 mod run_dialog;
+mod tools_page;
 mod debug_panel;
 mod test_panel;
 mod evaluate_window;

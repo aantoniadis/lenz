@@ -1,6 +1,6 @@
 //! Rust's debugger: LLDB, by its own adapter `lldb-dap`, which the user installs. Cargo builds and starts the program.
 
-use std::{ffi::OsStr, path::{Path, PathBuf}};
+use std::{ffi::{OsStr, OsString}, path::{Path, PathBuf}};
 
 use lenz_content::highlight::Language;
 use serde_json::json;
@@ -98,7 +98,7 @@ fn begin(plan: &Plan, aid: &Aid) -> Result<Begin, String> {
 
 /// `lldb-dap` for programs of the language of `[its server, its name]`, with Lenz's script and `more` commands after it.
 pub(in crate::run_config) fn lldb_begin(plan: &Plan, aid: &Aid, of: [&str; 2], more: &[&str]) -> Result<Begin, String> {
-    let lldb = lldb(plan, aid, of)?;
+    let lldb = lldb(&plan.env, aid.settings, of)?;
     let script = crate::test_report::install(aid.cache, SCRIPT, |_| false).map_err(|e| format!("Lenz cannot keep its script for the debugger: {e}"))?;
     let commands: Vec<String> = std::iter::once(format!("command script import {}", quoted(&script))).chain(more.iter().map(|&c| c.to_owned())).collect();
     let launch = json!({"cwd": plan.cwd.to_string_lossy(), "initCommands": commands});
@@ -121,13 +121,13 @@ pub(in crate::run_config) fn one_program(plan: &Plan) -> Result<(), String> {
     }
 }
 
-/// The `lldb-dap` that the settings name, else the one on `plan`'s `PATH`, or of those with a version in their name the
+/// The `lldb-dap` that the settings name, else the one on the `PATH` of `env`, or of those with a version in their name the
 /// newest; on macOS also where Apple's tools and Homebrew keep it.
-fn lldb(plan: &Plan, aid: &Aid, [server, language]: [&str; 2]) -> Result<PathBuf, String> {
-    if let Some(own) = aid.settings.providers.get(server).and_then(|p| p.debugger.as_ref()) {
+pub(in crate::run_config) fn lldb(env: &[(OsString, OsString)], settings: &crate::semantics::provider::Settings, [server, language]: [&str; 2]) -> Result<PathBuf, String> {
+    if let Some(own) = settings.providers.get(server).and_then(|p| p.debugger.as_ref()) {
         return if own.is_file() { Ok(own.clone()) } else { Err(format!("The debugger of {server} in providers.json is not there: {}", own.display())) };
     }
-    let path = plan.env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    let path = env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
     let elsewhere: &[&str] = if cfg!(target_os = "macos") { &["/Library/Developer/CommandLineTools/usr/bin", "/Applications/Xcode.app/Contents/Developer/usr/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"] } else { &[] };
     newest(&path).or_else(|| elsewhere.iter().map(|dir| Path::new(dir).join("lldb-dap")).find(|p| p.is_file()))
         .ok_or_else(|| format!("Debugging {language} needs LLDB 18 or newer: install the package lldb (on macOS, Xcode's command line tools), or set the path of lldb-dap as debugger of {server} in providers.json"))

@@ -78,7 +78,7 @@ put its programs on your `PATH`, together.
 | Shell scripts | Bats | | bash-language-server |
 
 HTML, CSS and YAML have language servers too, and many more languages have syntax colours. Lenz uses the tools you have
-installed and can install several of the servers and debuggers for you. See
+installed, and [Language Tools](docs/code/providers.md#language-tools) installs most of the missing servers and debuggers for you. See
 [running and debugging](docs/code/debugging.md), [tests](docs/code/testing.md) and [language servers](docs/code/providers.md).
 
 ## Screenshots

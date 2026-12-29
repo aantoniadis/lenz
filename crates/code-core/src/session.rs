@@ -40,8 +40,9 @@ mod xml_format;
 pub use format_work::{FormatKind, ToolResult};
 #[path = "session/server_command.rs"]
 mod server_command;
-#[path = "session/server_install.rs"]
-mod server_install_work;
+#[path = "session/tools.rs"]
+mod tools_work;
+pub use tools_work::{ServerControl, ToolsCommand, ToolsPage};
 #[path = "session/code_action.rs"]
 mod code_action;
 pub use code_action::{CodeAction, CodeActions};
@@ -753,6 +754,8 @@ pub enum Command {
     ImportRunConfigurations,
     /// A step of the Run/Debug Configurations dialog.
     RunDialog(DialogCommand),
+    /// A step of the Language Tools page.
+    Tools(ToolsCommand),
     /// Attach the debugger to a program serving the debug gem on `socket`.
     Attach { socket: PathBuf },
     /// A message from the adapter (a launch it could not start), shown with the core's own.
@@ -785,12 +788,6 @@ pub enum Command {
     /// Move the folder-trust dialog's focus; Enter takes the focused choice, Stay Restricted unless Tab moved the focus
     /// just before (any other input to the dialog moves it back).
     TrustFocus(FocusMove),
-    OpenServerInstall,
-    /// The same dialog for the debugger of the file's language.
-    OpenDebuggerInstall,
-    StartServerInstall,
-    CancelServerInstall,
-    CloseServerInstall,
     OpenServerRuntime,
     CloseServerRuntime,
     /// Turn the AI Features setting on or off. Off, Claude Code is told nothing and what it showed goes.
@@ -1246,6 +1243,9 @@ pub enum CommandId {
     StopLaunch,
     EditRunConfigurations,
     ChooseTools,
+    LanguageTools,
+    /// The tool that Debug just missed ([`State::tool_offer`]); hidden without one.
+    InstallMissing,
     OpenRunConfigurationFile,
     ImportRunConfigurations,
     ToggleBreakpoint,
@@ -1295,8 +1295,6 @@ pub enum CommandId {
     CopyServerDetails,
     InstallServer,
     InstallDebugger,
-    StartServerInstall,
-    CancelServerInstall,
     ServerRuntime,
     MavenProfiles,
     IncludeInBuild,
@@ -1577,6 +1575,8 @@ impl CommandId {
         Self::StopLaunch,
         Self::EditRunConfigurations,
         Self::ChooseTools,
+        Self::LanguageTools,
+        Self::InstallMissing,
         Self::OpenRunConfigurationFile,
         Self::ImportRunConfigurations,
         Self::ToggleBreakpoint,
@@ -1711,8 +1711,6 @@ impl CommandId {
         Self::CopyServerDetails,
         Self::InstallServer,
         Self::InstallDebugger,
-        Self::StartServerInstall,
-        Self::CancelServerInstall,
         Self::ServerRuntime,
         Self::MavenProfiles,
         Self::IncludeInBuild,
@@ -2128,6 +2126,8 @@ impl CommandId {
             Self::StopLaunch => "Stop Run or Debug",
             Self::EditRunConfigurations => "Edit Run Configurations…",
             Self::ChooseTools => "Choose Tools for This Project…",
+            Self::LanguageTools => "Language Tools…",
+            Self::InstallMissing => "Install the Missing Tool…",
             Self::OpenRunConfigurationFile => "Open Run Configuration File",
             Self::ImportRunConfigurations => "Import RubyMine Run Configurations",
             Self::ToggleBreakpoint => "Toggle Breakpoint",
@@ -2175,8 +2175,6 @@ impl CommandId {
             Self::CopyServerDetails => "Copy Language Server Details",
             Self::InstallServer => "Install Language Server…",
             Self::InstallDebugger => "Install Debugger…",
-            Self::StartServerInstall => "Start Installation",
-            Self::CancelServerInstall => "Cancel Installation",
             Self::ServerRuntime => "Choose Language Server Runtime…",
             Self::MavenProfiles => "Maven Profiles…",
             Self::IncludeInBuild => "Activate the Maven Profile That Adds This File",
@@ -2381,8 +2379,13 @@ pub enum Completion {
     LaidOut(Box<crate::layout::Finished>),
     LibraryRead { generation: u64, read: crate::libraries::Read },
     Navigation { request: u64, files: usize, indexed: usize, found: Option<(Vec<crate::navigation::Row>, usize)> },
-    ServerInstallOutput { request: u64, text: String },
-    ServerInstalled { request: u64, result: Result<(), String> },
+    /// The rows of the Language Tools page.
+    ToolRows { ask: u64, rows: Vec<crate::tools::Row> },
+    ToolOutput { job: u64, text: String },
+    /// How much of a download is there.
+    ToolBytes { job: u64, bytes: u64 },
+    /// An install ended; the note is what the tool still lacks to run.
+    ToolDone { job: u64, result: Result<Option<String>, String> },
     ServerRuntimes { request: u64, paths: Vec<PathBuf> },
     /// The versions installed, for a list of the Run/Debug Configurations dialog.
     ToolsSeen { request: u64, seen: run_dialog::Seen },
@@ -2391,7 +2394,7 @@ pub enum Completion {
     Sql(Box<sql_work::Reply>),
     SqlMetadata { request: u64, result: Result<crate::sql_metadata::Catalog, String> },
     ServerRuntimeSaved { request: u64, kind: semantics::runtime::Kind, result: Result<Option<PathBuf>, String> },
-    ProviderSettingsSaved { ok: bool },
+    ProviderSettingsSaved { result: Result<(), String> },
     ProjectProviderSaved { provider: usize, root: PathBuf, reset: bool, result: Result<(), String> },
     /// Maven profiles saved for JDT LS's import of `root` (or why not).
     MavenProfilesSaved { root: PathBuf, profiles: Vec<String>, result: Result<(), String> },
@@ -2595,8 +2598,10 @@ impl Input {
                 Completion::IndexReset { .. } => "index reset",
                 Completion::Moved { .. } => "moved",
                 Completion::Semantic(_) => "semantic",
-                Completion::ServerInstallOutput { .. } => "server installer output",
-                Completion::ServerInstalled { .. } => "server installed",
+                Completion::ToolRows { .. } => "tool rows",
+                Completion::ToolOutput { .. } => "tool output",
+                Completion::ToolBytes { .. } => "tool bytes",
+                Completion::ToolDone { .. } => "tool done",
                 Completion::ServerRuntimes { .. } => "Server runtimes",
                 Completion::ToolsSeen { .. } => "tools seen",
                 Completion::ProjectFormatted { .. } => "project formatted",
@@ -2756,7 +2761,8 @@ pub struct State {
     navigation: Option<crate::navigation::Search>,
     index: DeclIndex,
     semantics: Semantics,
-    server_install: Option<semantics::installer::Install>,
+    tools: Option<ToolsPage>,
+    offer: Option<tools_work::Offer>,
     server_runtime: Option<semantics::runtime::Runtime>,
     /// What Claude Code in the terminal drew, the one used last at the end.
     #[cfg(feature = "ai")]
@@ -3422,6 +3428,7 @@ impl State {
     /// Whether the host hides command `id` from menus and keys.
     pub fn hidden(&self, id: CommandId) -> bool {
         (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !AI) || self.host.as_ref().is_some_and(|h| h.hides(id))
+            || (id == CommandId::LanguageTools && self.plain()) || (id == CommandId::InstallMissing && self.tool_offer().is_none())
             || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
     }
     /// Whether the project has Ruby in it; what works for Ruby alone shows only then.
@@ -3782,7 +3789,6 @@ impl State {
         let open = self.current_source().is_some() || self.active().is_some_and(Tab::is_file);
         self.provider().map_or_else(|| if open { "LSP unsupported" } else { "LSP no file" }.to_owned(), |v| v.status_label())
     }
-    pub fn server_install(&self) -> Option<&semantics::installer::Install> { self.server_install.as_ref() }
     pub fn server_runtime(&self) -> Option<&semantics::runtime::Runtime> { self.server_runtime.as_ref() }
     /// Tab `tab`'s path in the project, with `/` separators.
     #[cfg(feature = "ai")]
@@ -4273,8 +4279,7 @@ pub struct Session {
     settings_seq: u64,
     /// The preset and overrides resolved once: labels and key dispatch share it.
     keymap: Keymap,
-    install_request: u64,
-    install_running: Option<(u64, &'static str, Arc<std::sync::atomic::AtomicBool>)>,
+    installs: tools_work::Installs,
     runtime_request: u64,
     /// Numbers what a list of versions asked for; only the last one's answer is taken.
     tools_request: u64,
@@ -4553,7 +4558,7 @@ impl Session {
                 settings,
                 vim: Default::default(),
                 text_size: [(0, 0); 2],
-                server_install: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
+                tools: None, offer: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
                 #[cfg(feature = "ai")]
                 drawn: Vec::new(),
                 #[cfg(feature = "ai")]
@@ -4660,8 +4665,7 @@ impl Session {
             settings_saves: Arc::default(),
             settings_seq: 0,
             keymap,
-            install_request: 0,
-            install_running: None,
+            installs: Default::default(),
             runtime_request: 0,
             tools_request: 0,
             restore_workspace: false,
@@ -4918,11 +4922,11 @@ impl Session {
         if self.state.active().is_some_and(|tab| tab.csv.is_some()) && matches!(id,
             CommandId::Cut | CommandId::Paste | CommandId::Delete | CommandId::SelectAll | CommandId::ExtendSelection | CommandId::ShrinkSelection | CommandId::AddCursorBelow | CommandId::AddCursorAbove | CommandId::SelectNextOccurrence | CommandId::CollapseSelections | CommandId::IndentSelection | CommandId::OutdentSelection | CommandId::ToggleComment | CommandId::MoveLinesUp | CommandId::MoveLinesDown | CommandId::DuplicateLinesUp | CommandId::DuplicateLinesDown | CommandId::DeleteLine | CommandId::Completion | CommandId::FormatDocument | CommandId::FormatSelection | CommandId::OrganizeImports | CommandId::QuickFix | CommandId::ReplaceMatch | CommandId::ReplaceAll) { return Some("Use CSV cell editing or switch to Source"); }
         if self.csv_pending() && id.project_action().is_none() && !matches!(id, CommandId::ChooseTheme | CommandId::About | CommandId::StatusDetails | CommandId::NewWindow | CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails | CommandId::Copy) { return Some(csv_work::PENDING_FIELD); }
-        if (self.state.runtime_saving.is_some() || self.state.provider_saves > 0 || self.install_running.is_some()) && matches!(id,
-            CommandId::InstallServer | CommandId::InstallDebugger | CommandId::StartServerInstall | CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
+        if (self.state.runtime_saving.is_some() || self.state.provider_saves > 0) && matches!(id,
+            CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
             | CommandId::TrustProjectTools | CommandId::UntrustProjectTools | CommandId::FolderTrust
             | CommandId::RestartServer | CommandId::RebuildIndex | CommandId::ExcludeRubyTooling | CommandId::ResetProjectServerSettings) {
-            return Some(if self.install_running.is_some() { "Waiting for the current installation to finish or stop" } else { "Waiting for language server settings to finish saving" });
+            return Some("Waiting for language server settings to finish saving");
         }
 
         let current = self.state.current();
@@ -5212,17 +5216,9 @@ impl Session {
                 None => Some("No folder is open"),
                 Some(p) => self.state.semantics.symbols_unavailable(Some(p.root())),
             },
-            CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails => None,
-            CommandId::InstallServer => self.state.current_source().and_then(|d| d.language()).and_then(semantics::provider::for_language).is_none().then_some("No language server for this file"),
-            CommandId::InstallDebugger => self.debugger_provider().is_none().then_some("Open a JavaScript, TypeScript or Java file: other debuggers come with their language's tools"),
-            CommandId::StartServerInstall => match self.state.server_install.as_ref() {
-                None => Some("Open Install Language Server first"),
-                Some(m) if m.running => Some("Installation is running"),
-                Some(m) if m.finished => Some("Close and reopen Install to retry"),
-                Some(m) if m.preview.disabled.is_some() => Some("Follow the setup action shown in Install Language Server"),
-                Some(_) => None,
-            },
-            CommandId::CancelServerInstall => (!self.state.server_install.as_ref().is_some_and(|m| m.running)).then_some("No installation is running"),
+            CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails | CommandId::LanguageTools | CommandId::InstallMissing => None,
+            CommandId::InstallServer => self.state.tool_of_file(crate::tools::Role::Server).is_none().then_some("No language server for this file"),
+            CommandId::InstallDebugger => self.state.tool_of_file(crate::tools::Role::Debugger).is_none().then_some("Lenz has no debugger for this file"),
             CommandId::ExcludeRubyTooling | CommandId::ResetProjectServerSettings => match self.state.project_provider() {
                 None => Some("Open a source file and wait for its language server workspace"),
                 Some((p, _)) if id == CommandId::ExcludeRubyTooling && semantics::provider::PROVIDERS[p].id != "ruby-lsp" => Some("Open a Ruby source file to configure Ruby indexing"),
@@ -5236,7 +5232,8 @@ impl Session {
                 Ok(project) if project.available.is_empty() => Some("This project's pom.xml declares no profiles"),
                 Ok(_) => None,
             },
-            CommandId::ServerRuntime => if self.state.provider_saves > 0 { Some("Waiting for provider settings to finish saving") }
+            CommandId::ServerRuntime => if self.runtime_kind().is_some_and(|kind| self.installs.provider() == Some(kind.provider())) { Some("Waiting for the current installation to finish or stop") }
+                else if self.state.provider_saves > 0 { Some("Waiting for provider settings to finish saving") }
                 else if self.runtime_kind().is_none() { Some("Open a Java or Node-based language source file to choose its server runtime") } else { None },
             CommandId::RestartServer => match self.state.provider() {
                 None => Some("No language server for this file"),
@@ -5353,7 +5350,9 @@ impl Session {
         }
     }
 
+    /// Of the Language Tools page's row while that is open, else of the open file.
     fn runtime_kind(&self) -> Option<semantics::runtime::Kind> {
+        if let Some(page) = &self.state.tools { return page.runtime() }
         match self.state.current()?.language()? {
             highlight::Language::Java => Some(semantics::runtime::Kind::Java),
             _ => self.install_provider().filter(|p| semantics::installer::node_package(p.id).is_some()).map(|p| semantics::runtime::Kind::Node(p.id)),
@@ -5368,6 +5367,7 @@ impl Session {
         for id in [
             CommandId::ServerDetails,
             CommandId::InstallServer,
+            CommandId::LanguageTools,
             CommandId::RestartServer,
             if view
                 .as_ref()
@@ -5391,8 +5391,8 @@ impl Session {
         ] {
             rows.push((crate::chrome::toggle_text(id.label(), self.on(id)), Some(id)));
         }
-        // Only for a language whose debugger Lenz downloads.
-        if self.debugger_provider().is_some() {
+        // Only for a language that has one.
+        if self.state.tool_of_file(crate::tools::Role::Debugger).is_some() {
             rows.insert(2.min(rows.len()), (CommandId::InstallDebugger.label().to_owned(), Some(CommandId::InstallDebugger)));
         }
         // The file is outside the build and a Maven profile adds its folder: the fix, right below Server Details.
@@ -6161,8 +6161,7 @@ impl Session {
         if self.closed {
             self.file_clipboard.cancel();
             self.cancel_explorer_copy();
-            self.state.server_install = None;
-            if let Some((_, _, cancel)) = &self.install_running { cancel.store(true, Ordering::Relaxed); }
+            self.installs.stop();
         }
         if arranged { self.checkpoint_workspace(); }
         if std::mem::take(&mut self.signature_due) { effect.repaint |= self.signature_at_caret(false).repaint; }
@@ -7600,6 +7599,7 @@ impl Session {
             Command::OpenRunConfigurationFile => self.edit_run_configurations(),
             Command::ImportRunConfigurations => self.import_run_configurations(),
             Command::RunDialog(c) => self.run_dialog_command(c),
+            Command::Tools(c) => self.tools(c),
             Command::Attach { socket } => self.attach_debugger(socket),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
@@ -7873,11 +7873,6 @@ impl Session {
                 None => Effect::default(),
             },
             Command::Symbols(query) => self.symbols(query),
-            Command::OpenServerInstall => self.open_server_install(false),
-            Command::OpenDebuggerInstall => self.open_server_install(true),
-            Command::StartServerInstall => self.start_server_install(),
-            Command::CancelServerInstall => self.cancel_server_install(),
-            Command::CloseServerInstall => { self.state.server_install = None; repaint }
             Command::OpenServerRuntime => {
                 if self.disabled(CommandId::ServerRuntime).is_some() { return Effect::default(); }
                 self.runtime_request += 1;
@@ -7935,8 +7930,8 @@ impl Session {
                 let Some((provider, _)) = doc.language().and_then(semantics::provider::for_language) else { return Effect::default() };
                 self.state.asking = None;
                 self.cancel_semantic_analysis();
-                let settings = self.state.semantics.set_enabled(provider, browse, enabled);
-                self.save_provider_settings(settings);
+                let choice = self.state.semantics.set_enabled(provider, browse, enabled);
+                self.save_provider_settings(choice);
                 self.synced = 0;
                 repaint
             }
@@ -7965,9 +7960,9 @@ impl Session {
                 self.state.asking = None;
                 let root = root.map(|r| normalized(&r));
                 self.cancel_semantic_analysis();
-                let settings = self.state.semantics.set_root(provider, browse, root);
+                let choice = self.state.semantics.set_root(provider, browse, root);
                 self.synced = 0;
-                self.save_provider_settings(settings);
+                self.save_provider_settings(choice);
                 repaint
             }
             Command::ExcludeRubyTooling => self.save_project_provider(Some(true)),
@@ -8542,10 +8537,10 @@ impl Session {
 
     /// Bring language servers in line with the documents tabs hold; roots resolve off the UI thread. Nothing
     /// happens when the tabs' documents are as they were at the last synchronization.
-    fn save_provider_settings(&mut self, settings: semantics::provider::Settings) {
+    fn save_provider_settings(&mut self, choice: semantics::provider::Edit) {
         self.state.provider_saves += 1;
         let (file, tx) = (self.state.semantics.settings_file().to_owned(), self.tx.clone());
-        self.jobs.submit(Priority::Background, move || { let ok = settings.save(&file); let _ = tx.send_blocking(Completion::ProviderSettingsSaved { ok }); });
+        self.jobs.submit(Priority::Background, move || { let result = choice.save(&file); let _ = tx.send_blocking(Completion::ProviderSettingsSaved { result }); });
     }
 
 /// The active file's Maven project for JDT LS: its root, the profiles its pom.xml declares, and those Lenz activates
@@ -9079,9 +9074,10 @@ impl Session {
             Completion::Projected(done) => {
                 Effect { repaint: self.projections.finish(done, |r| projection_current(&self.state, r)), copy: None, ..Effect::default() }
             }
-            Completion::ProviderSettingsSaved { ok } => {
+            Completion::ProviderSettingsSaved { result } => {
                 self.state.provider_saves = self.state.provider_saves.saturating_sub(1);
-                if !ok { self.state.messages.push("Could not save language server settings".into()); }
+                self.state.semantics.written();
+                if let Err(why) = result { self.state.messages.push(format!("Language server settings were not saved: {why}")); }
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::ThisClass { request, tab, version, class } => {
@@ -9133,8 +9129,10 @@ impl Session {
                 }
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
-            Completion::ServerInstallOutput { request, text } => self.server_install_output(request, &text),
-            Completion::ServerInstalled { request, result } => self.server_installed(request, result),
+            Completion::ToolRows { ask, rows } => self.tool_rows(ask, rows),
+            Completion::ToolOutput { job, text } => self.tool_output(job, &text),
+            Completion::ToolBytes { job, bytes } => self.tool_bytes(job, bytes),
+            Completion::ToolDone { job, result } => self.tool_done(job, result),
             Completion::ToolsSeen { request, seen } => self.tools_seen(request, seen),
             Completion::ServerRuntimes { request, paths } => {
                 if request != self.runtime_request { return Effect::default(); }
@@ -9163,7 +9161,7 @@ impl Session {
                         self.state.semantics.reload_runtime(kind.provider());
                         self.synced = 0;
                         if let Some(model) = &mut self.state.server_runtime { model.configured = path; }
-                        self.refresh_install_runtime(kind.provider());
+                        self.tool_runtime_chosen(kind.provider());
                         format!("{} runtime saved. Enabled {} language servers are restarting.", kind.label(), kind.provider())
                     }
                     Err(why) => format!("{} runtime was not changed: {why}", kind.label()),
@@ -9644,6 +9642,7 @@ impl Session {
                 if done {
                     self.rewatch(); // folders the walk found
                     self.find_run_configurations();
+                    self.ask_tools();
                     self.rescanning = false;
                     if std::mem::take(&mut self.rescan_again) {
                         self.rescan();
@@ -13314,8 +13313,7 @@ impl Drop for Session {
         self.terminal_release_all();
         self.cancel_explorer_copy();
         self.file_clipboard.cancel();
-        self.state.server_install = None;
-        if let Some((_, _, cancel)) = &self.install_running { cancel.store(true, Ordering::Relaxed); }
+        self.installs.stop();
         if !self.interrupted { self.save_at_exit(); }
         // Before the job pool joins its workers: a worker blocked sending into a full channel returns, and running
         // scans and rankings stop.

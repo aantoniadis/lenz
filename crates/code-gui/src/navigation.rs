@@ -357,7 +357,7 @@ impl Frame {
                     Kind::Symbol => ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::FILE_CODE, 16.0 * k, ink.secondary),
                     // A Run Configuration has its framework's icon; a setting that is on shows a check mark.
                     Kind::Action if row.run.is_some() => if let Some(icon) = row.run { ui.icon(window, cx, x + 17.0 * k, top, row_h, crate::run_dialog::run_icon(icon), 16.0 * k, ink.secondary); },
-                    Kind::Action if matches!(row.action(), Some(CommandId::EditRunConfigurations | CommandId::ChooseTools)) => ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::SETTINGS_GEAR, 16.0 * k, ink.secondary),
+                    Kind::Action if matches!(row.action(), Some(CommandId::EditRunConfigurations | CommandId::ChooseTools | CommandId::LanguageTools)) => ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::SETTINGS_GEAR, 16.0 * k, ink.secondary),
                     Kind::Action => if row.on == Some(true) { ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::CHECK, 16.0 * k, p.readable_on(p.accent, bg)); },
                 }
                 let (from, mut end) = (x + 42.0 * k, x + w - 17.0 * k);

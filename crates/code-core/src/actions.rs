@@ -491,6 +491,8 @@ impl Session {
             CommandId::StopLaunch => Command::StopLaunch(crate::session::On::Focus),
             CommandId::EditRunConfigurations => Command::RunDialog(crate::session::DialogCommand::Open(None)),
             CommandId::ChooseTools => Command::RunDialog(crate::session::DialogCommand::OpenTools),
+            CommandId::LanguageTools => Command::Tools(crate::session::ToolsCommand::Open(None)),
+            CommandId::InstallMissing => Command::Tools(crate::session::ToolsCommand::Open(state.tool_offer().map(|(tool, _)| tool))),
             CommandId::OpenRunConfigurationFile => Command::OpenRunConfigurationFile,
             CommandId::ImportRunConfigurations => Command::ImportRunConfigurations,
             CommandId::ToggleBreakpoint => Command::ToggleBreakpoint { line: None },
@@ -540,10 +542,8 @@ impl Session {
             },
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
-            CommandId::InstallServer => Command::OpenServerInstall,
-            CommandId::InstallDebugger => Command::OpenDebuggerInstall,
-            CommandId::StartServerInstall => Command::StartServerInstall,
-            CommandId::CancelServerInstall => Command::CancelServerInstall,
+            CommandId::InstallServer => Command::Tools(crate::session::ToolsCommand::Open(state.tool_of_file(crate::tools::Role::Server))),
+            CommandId::InstallDebugger => Command::Tools(crate::session::ToolsCommand::Open(state.tool_of_file(crate::tools::Role::Debugger))),
             CommandId::RestartServer => Command::RestartServer,
             CommandId::IncludeInBuild => Command::IncludeInBuild,
             CommandId::ExcludeRubyTooling => Command::SetRubyToolingExclusions(!state.setting(id).unwrap_or(false)),
@@ -859,7 +859,7 @@ impl CommandId {
             | Self::IndentSelection | Self::OutdentSelection | Self::ToggleComment | Self::MoveLinesUp | Self::MoveLinesDown
             | Self::DuplicateLinesUp | Self::DuplicateLinesDown | Self::DeleteLine
             | Self::VimMode | Self::MacWordMotion | Self::SaveOnLeave | Self::EditingPreferences | Self::IndentTabs | Self::IndentTwoSpaces | Self::IndentFourSpaces | Self::IndentInherit | Self::FormatOnSave | Self::Completion | Self::ParameterInfo | Self::QuickFix | Self::FormatDocument | Self::FormatSelection | Self::OrganizeImports => G::Selection,
-            Self::InstallServer | Self::InstallDebugger | Self::StartServerInstall | Self::CancelServerInstall | Self::WorkspaceRoot | Self::LanguageServer | Self::ServerDetails | Self::CopyServerDetails | Self::ServerRuntime | Self::MavenProfiles | Self::IncludeInBuild
+            Self::InstallServer | Self::InstallDebugger | Self::WorkspaceRoot | Self::LanguageServer | Self::ServerDetails | Self::CopyServerDetails | Self::ServerRuntime | Self::MavenProfiles | Self::IncludeInBuild
             | Self::RestartServer | Self::ExcludeRubyTooling | Self::ResetProjectServerSettings | Self::PersistentIndex | Self::RebuildIndex
             | Self::DisableServer | Self::EnableServer | Self::TrustProjectTools | Self::UntrustProjectTools | Self::FolderTrust => G::LanguageServers,
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,
@@ -869,7 +869,7 @@ impl CommandId {
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
             | Self::RunSelectedTest | Self::DebugSelectedTest | Self::GoToSelectedTest | Self::GoToSelectedFailure | Self::CopyTestFailure | Self::ShowFailedTestsOnly
-            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::ChooseTools | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
+            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::ChooseTools | Self::LanguageTools | Self::InstallMissing | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
             | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::CopyDebugName | Self::WatchDebugValue | Self::EvaluateDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread | Self::ChooseDebugSession => G::Debug,

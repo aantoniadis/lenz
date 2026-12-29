@@ -1,6 +1,7 @@
 //! Terminal presentation. Coordinates here are cells; every source hit keeps its UTF-8 byte.
 mod forms;
 mod run_dialog;
+mod tools;
 pub(crate) mod debug_pane;
 mod evaluate;
 mod activity;
@@ -73,6 +74,7 @@ pub(crate) struct Geometry {
     pub form_buttons: Option<[Rect; 2]>,
     pub form_checkbox: Rect,
     pub run_dialog: crate::run_dialog::RunGeometry,
+    pub tools: crate::tools_page::ToolsGeometry,
     pub debug_pane: crate::debug_panel::DebugPaneGeometry,
     pub evaluate: crate::evaluate_window::EvaluateGeometry,
     pub test_panel: crate::test_panel::TestPanelGeometry,
@@ -1408,6 +1410,10 @@ impl App {
     fn draw_modal(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
         if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { .. })) {
             self.draw_run_dialog(frame, geometry, p);
+            return;
+        }
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Tools { .. })) {
+            self.draw_tools(frame, geometry, p);
             return;
         }
         if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {

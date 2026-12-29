@@ -8,8 +8,6 @@ mod tab_wheel;
 mod create;
 #[path = "input_tests/activity.rs"]
 mod activity;
-#[path = "input_tests/server_install.rs"]
-mod server_install;
 #[path = "input_tests/external.rs"]
 mod external;
 #[path = "input_tests/find_replace.rs"]
@@ -52,6 +50,9 @@ mod run_debug;
 mod blood;
 #[path = "input_tests/rattle.rs"]
 mod rattle;
+#[cfg(unix)]
+#[path = "input_tests/tools.rs"]
+pub(crate) mod tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "input_tests/run_tools.rs"]
 pub(crate) mod run_tools;
@@ -1125,14 +1126,15 @@ fn server_status_reports_missing_setup_and_offers_restart_or_enable_without_touc
         .unwrap()
         .1;
     click(&mut a, control.x, control.y);
-    assert!(matches!(a.modal.as_ref().unwrap().kind, Prompt::Details { kind: Details::Install, .. }));
-    assert!(!a.session.state().server_install().unwrap().running);
+    assert!(matches!(a.modal.as_ref().unwrap().kind, Prompt::Tools { .. }));
+    settle(&mut a, |a| a.session.state().tools().is_some_and(|page| page.rows.get(page.at).is_some_and(|row| row.tool.id == "rust-analyzer")));
+    assert!(a.session.installing().is_none());
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     key(&mut a, KeyCode::F(2), KeyModifiers::NONE);
     key(&mut a, KeyCode::Home, KeyModifiers::NONE);
     assert_eq!(a.modal.as_ref().unwrap().kind, Prompt::LanguageServer);
     draw(&mut a, 100, 26);
-    assert_eq!(a.choices().len(), 11);
+    assert_eq!(a.choices().len(), 13);
     assert!(a.choices().iter().all(|c| matches!(c.target, ChoiceTarget::Action(_))));
     let (x, y) = (a.layout.modal_rows.x, a.layout.modal_rows.y);
     click(&mut a, x, y);

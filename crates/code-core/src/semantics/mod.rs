@@ -441,8 +441,8 @@ pub enum Event {
     /// The server would run the project's own code (`runs` says what) in a folder that is not trusted: `held`, it was
     /// not started (its executable was found); else it runs without that program.
     Restricted { session: u64, runs: &'static str, held: bool },
-    /// The executable answered `--version` (or could not be run).
-    Detected { session: u64, version: Result<String, String> },
+    /// The executable answered `--version`, or why it cannot be used: `there`, it was found and does not run.
+    Detected { session: u64, version: Result<String, String>, there: bool },
     /// The project environment it analyses with, as Server Details says it, or why it must not start with it
     /// ([`provider::Provider::environment`]).
     Environment { session: u64, line: Result<String, String> },
@@ -562,6 +562,8 @@ struct Server {
     trigger: PathBuf,
     session: u64,
     status: Status,
+    /// Its program is there and does not run: the status says why.
+    broken: bool,
     version: Option<String>,
     /// The last error-level message it logged or showed.
     error: Option<String>,
@@ -732,6 +734,8 @@ type Merged = (Vec<std::sync::Weak<diagnostics::FileDiagnostics>>, Arc<diagnosti
 pub struct Semantics {
     settings: Settings,
     settings_file: PathBuf,
+    /// The last choice, until it is in the file: what is read from there is without it.
+    unsaved: Option<provider::Edit>,
     servers: Vec<Server>,
     /// Includes servers already removed for asynchronous shutdown. The final owner must finish their groups
     /// before the application can exit and lose its grace threads; weak handles retain no server content.
@@ -785,6 +789,7 @@ impl Semantics {
             settings: Settings::read(&settings_file),
             stamp: stamp(&settings_file),
             settings_file,
+            unsaved: None,
             servers: Vec::new(),
             processes: Vec::new(),
             queued: VecDeque::new(),
@@ -887,6 +892,12 @@ impl Semantics {
                 Some(s) => s.view((self.clock)()),
             },
         })
+    }
+
+    /// Why the program of `provider` does not run, although it is there: as its last start found.
+    pub(crate) fn broken(&self, provider: &str) -> Option<&str> {
+        let its = |s: &&Server| s.broken && PROVIDERS.get(s.key.provider).is_some_and(|p| p.id == provider);
+        self.servers.iter().rev().find(its).and_then(|s| match &s.status { Status::Missing(why) => Some(why.as_str()), _ => None })
     }
 
     /// Every server this session runs or has tried to run, in launch order.
@@ -1045,6 +1056,7 @@ impl Semantics {
             trigger,
             session,
             status: Status::Queued,
+            broken: false,
             version: None,
             environment: None,
             capabilities: Value::Null,
@@ -1533,15 +1545,24 @@ impl Semantics {
     /// Trust `folder` (a canonical path: the browsing root, or the folder holding it), or keep it restricted,
     /// remembered across restarts: the servers of browsing root `browse`, those held back and those of workspaces in
     /// `folder` stop, and every workspace's server is chosen again (typescript-go depends on it), so held-back servers
-    /// start (or trusted ones stay stopped) without reopening anything. Returns the settings to save.
+    /// start (or trusted ones stay stopped) without reopening anything. Returns what is to be saved.
     /// `inner` keeps the answers for folders inside `folder` (the dialog's Stay Restricted); else they are replaced.
-    pub fn set_trust(&mut self, folder: PathBuf, trusted: bool, inner: bool, browse: Option<&Path>) -> Settings {
-        self.reload();
-        if !trusted && inner { self.settings.stay_restricted(folder.clone()); } else { self.settings.set_trust(folder.clone(), trusted); }
+    pub fn set_trust(&mut self, folder: PathBuf, trusted: bool, inner: bool, browse: Option<&Path>) -> provider::Edit {
+        let edit = self.choose(provider::Edit::Trust { folder: folder.clone(), trusted, inner });
         self.restart_where(|me, s| browse.is_some_and(|b| s.key.root.starts_with(b)) || matches!(s.status, Status::Restricted(_))
             || me.real.get(&s.key.root).is_some_and(|r| r.0.starts_with(&folder)));
-        self.settings.clone()
+        edit
     }
+
+    /// Takes `edit` into the settings as they are in the file now, and again whenever they are read until it is [written](Self::written).
+    fn choose(&mut self, edit: provider::Edit) -> provider::Edit {
+        self.unsaved = Some(edit.clone());
+        self.reload();
+        edit
+    }
+
+    /// The last choice is in the settings file, or could not be written.
+    pub(crate) fn written(&mut self) { self.unsaved = None }
 
     /// Another window (or the user) changed the settings file: its folder trust and the tools chosen for projects are
     /// taken over, and the servers whose trust or tools it changes stop and are chosen again (Stop Trusting in one window
@@ -1603,14 +1624,10 @@ impl Semantics {
     }
 
     /// Turn `provider` off (or on again) for browsing root `browse`, remembered across restarts. Turning it off
-    /// stops its servers there. Returns the settings to save.
-    pub fn set_enabled(&mut self, provider: usize, browse: PathBuf, enabled: bool) -> Settings {
-        self.reload();
-        let disabled = &mut self.settings.providers.entry(PROVIDERS[provider].id.into()).or_default().disabled;
-        if enabled {
-            disabled.remove(&browse);
-        } else {
-            disabled.insert(browse.clone());
+    /// stops its servers there. Returns what is to be saved.
+    pub fn set_enabled(&mut self, provider: usize, browse: PathBuf, enabled: bool) -> provider::Edit {
+        let edit = self.choose(provider::Edit::Enabled { provider: PROVIDERS[provider].id, browse, enabled });
+        if !enabled {
             // Every server of this provider the window started (dependencies' workspaces too).
             let (stop, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.servers).into_iter().partition(|s| provider::primary(s.key.provider) == provider);
             self.servers = keep;
@@ -1619,7 +1636,7 @@ impl Semantics {
             self.waiting = None;
             stop.into_iter().for_each(Server::stop);
         }
-        self.settings.clone()
+        edit
     }
 
     pub fn reload_runtime(&mut self, provider: &str) {
@@ -1670,8 +1687,9 @@ impl Semantics {
     }
 
     /// Re-read the settings file (the user may have edited it) before acting on or saving settings.
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         self.settings = Settings::read(&self.settings_file);
+        if let Some(edit) = &self.unsaved { edit.apply(&mut self.settings) }
         self.stamp = stamp(&self.settings_file);
         // Shell scripts are checked again with the settings as they are now.
         self.shell.again();
@@ -1745,7 +1763,7 @@ impl Semantics {
                     Outcome { repaint: true, ready: true, ..Outcome::default() }
                 }
             }
-            Event::Detected { session, version } => {
+            Event::Detected { session, version, there } => {
                 let Some(s) = self.servers.iter_mut().find(|s| s.session == session) else { return Outcome::default() };
                 match version {
                     Ok(v) => s.version = Some(v).filter(|v| !v.is_empty()),
@@ -1753,6 +1771,7 @@ impl Semantics {
                         // The chosen version's own words say what installs it there.
                         s.status = Status::Missing(if s.key.launch.lacks.is_some() { why } else { format!("{why}. {}", PROVIDERS[s.key.provider].setup) });
                         s.initializing = None;
+                        s.broken = there;
                     }
                 }
                 Outcome { repaint: true, ..Outcome::default() }
@@ -1850,14 +1869,9 @@ impl Semantics {
     }
 
     /// Set (or clear) the workspace root for `provider`'s files under browsing root `browse`. Its servers stop;
-    /// documents reopen under the new root on the next sync. Returns the settings to save.
-    pub fn set_root(&mut self, provider: usize, browse: PathBuf, root: Option<PathBuf>) -> Settings {
-        self.reload();
-        let roots = &mut self.settings.providers.entry(PROVIDERS[provider].id.into()).or_default().roots;
-        match root {
-            Some(r) => roots.insert(browse, r),
-            None => roots.remove(&browse),
-        };
+    /// documents reopen under the new root on the next sync. Returns what is to be saved.
+    pub fn set_root(&mut self, provider: usize, browse: PathBuf, root: Option<PathBuf>) -> provider::Edit {
+        let edit = self.choose(provider::Edit::Root { provider: PROVIDERS[provider].id, browse, root });
         self.roots.retain(|(p, _), _| *p != provider);
         self.invalidate_root_lookups();
         let (stop, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.servers).into_iter().partition(|s| provider::primary(s.key.provider) == provider);
@@ -1865,7 +1879,7 @@ impl Semantics {
         let servers = &self.servers;
         self.queued.retain(|q| servers.iter().any(|s| s.session == *q));
         stop.into_iter().for_each(Server::stop);
-        self.settings.clone()
+        edit
     }
 
     pub fn restart_project(&mut self, browse: &Path) {
@@ -2680,55 +2694,21 @@ fn spawn_server(key: Key, provider: &'static Provider, data: Option<(&'static st
     let send = move |e: Event| events.send_blocking(Completion::Semantic(e)).is_ok();
     let _ = std::thread::Builder::new().name(format!("reader-{}", provider.id)).spawn(move || {
         if let Some(why) = &key.launch.lacks {
-            send(Event::Detected { session, version: Err(why.clone()) });
+            send(Event::Detected { session, version: Err(why.clone()), there: false });
             return;
         }
         // A project program it would run in a folder the user trusts (typescript-go's own `tsc`): the session asks.
         if key.launch.trusted.is_none() && let Some(runs) = provider::untrusted_program(provider, &key.root) {
             send(Event::Restricted { session, runs, held: false });
         }
-        // Not on PATH and not named in the settings: the server an installed VS Code ships, run with `node`.
         let mut args: Vec<String> = provider.fixed_args.iter().map(|a| a.to_string()).chain(key.launch.args.iter().cloned()).collect();
-        let mut bundled_version = None;
-        let fallback = provider.bundled.filter(|_| key.launch.executable == Path::new(provider.executable)).and_then(|s| provider::bundled_server(&provider::VSCODE_EXTENSIONS, s));
-        // Its own lookup for this workspace (typescript-go: the project's tsc, in a trusted folder) when the settings
-        // name none.
-        let locate = provider.locate.filter(|_| key.launch.executable == Path::new(provider.executable));
-        let found = match locate {
-            // Its own lookup decides (it searches PATH too, for a version it can run).
-            Some(locate) => match locate(&key.root, &key.launch) {
-                Ok(found) => Some(found),
-                Err(why) => {
-                    send(Event::Detected { session, version: Err(why) });
-                    return;
-                }
-            },
-            None => provider::find_executable(&key.launch.executable, key.launch.path()),
-        };
-        let found = found.or_else(|| {
-            let (script, version) = fallback.clone()?;
-            let node = provider::find_executable(Path::new("node"), key.launch.path())?;
-            args.insert(0, script.display().to_string());
-            bundled_version = Some(version);
-            Some(node)
-        });
-        if found.is_none()
-            && let Some((script, _)) = &fallback
-        {
-            send(Event::Detected { session, version: Err(format!("VS Code's built-in server ({}) needs Node.js, and `node` was not found on PATH (set `env.PATH` for it in providers.json if your shell adds it)", script.display())) });
-            return;
-        }
-        let Some(exe) = found else {
-            let path = key.launch.path().map_or_else(|| std::env::var_os("PATH").unwrap_or_default(), |p| p.to_owned());
-            let searched = std::env::split_paths(&path).count();
-            send(Event::Detected {
-                session,
-                version: Err(format!(
-                    "`{}` was not found on PATH ({searched} directories searched; the reader does not read shell startup files, so set `executable` or `env.PATH` for it in providers.json if your shell adds it)",
-                    key.launch.executable.display()
-                )),
-            });
-            return;
+        let (exe, bundled_version) = match provider::program(provider, &key.root, &key.launch) {
+            Ok(provider::Program::At(exe)) => (exe, None),
+            Ok(provider::Program::Bundled { script, version, node }) => { args.insert(0, script.display().to_string()); (node, Some(version)) }
+            Err(why) => {
+                send(Event::Detected { session, version: Err(why), there: false });
+                return;
+            }
         };
         // A server that runs the project's code starts only in a folder the user trusts: nothing of it runs, not even
         // its version. (Not installed, it says so above, as anywhere.)
@@ -2747,7 +2727,7 @@ fn spawn_server(key: Key, provider: &'static Provider, data: Option<(&'static st
             provider::Version::Initialize => Ok(String::new()),
         };
         let ok = version.is_ok();
-        if !send(Event::Detected { session, version }) || !ok {
+        if !send(Event::Detected { session, version, there: true }) || !ok {
             return;
         }
         // The project environment it would analyse with: a configured one that is missing stops the launch, since

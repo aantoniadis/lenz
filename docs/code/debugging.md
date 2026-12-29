@@ -480,14 +480,11 @@ names it.
 
 ### Delve
 
-Debugging uses [Delve](https://github.com/go-delve/delve) (`dlv`), Go's own debugger, which you install once:
+Debugging uses [Delve](https://github.com/go-delve/delve) (`dlv`), Go's own debugger. [Language Tools](providers.md#language-tools)
+installs it, 12 MB from its GitHub release; or install it yourself with `go install github.com/go-delve/delve/cmd/dlv@latest`.
 
-```sh
-go install github.com/go-delve/delve/cmd/dlv@latest
-```
-
-Lenz looks for it on that `PATH`, then where `go install` puts programs (`GOBIN`, `GOPATH/bin`, `~/go/bin`), and Debug
-says how to install it when there is none. Delve builds the program without optimizations, into Lenz's private folder,
+Lenz takes the one it installed (`debugger` under `providers.gopls`), else looks on that `PATH`, then where `go install` puts programs
+(`GOBIN`, `GOPATH/bin`, `~/go/bin`). When there is none, Debug says so and offers **Install Delve…**. Delve builds the program without optimizations, into Lenz's private folder,
 starts it and waits for Lenz; the build's messages and the program's output are in the Output tab. A first build can
 take minutes, and Stop ends it.
 
@@ -642,8 +639,8 @@ on can be another one: its newest versions need a newer Java than many projects.
 ### java-debug
 
 Debugging uses Microsoft's [java-debug](https://github.com/microsoft/java-debug) inside [Eclipse JDT
-LS](providers.md#eclipse-jdt-ls-java), Java's language server. **Install Language Server…** (F2 in a Java file)
-downloads it once, 3 MB from Maven Central, checks that it is the known file, and starts JDT LS again with it. Running
+LS](providers.md#eclipse-jdt-ls-java), Java's language server. [Language Tools](providers.md#language-tools)
+installs it, 3 MB from Maven Central, and starts JDT LS again with it; it installs JDT LS too. Running
 and testing need neither.
 
 JDT LS starts when a Java file of the project is open, or with the first Debug; until it is ready, Debug says what is
@@ -755,8 +752,8 @@ test = "Cart › adds prices"
 ### js-debug
 
 Programs in Node are debugged with Microsoft's [js-debug](https://github.com/microsoft/vscode-js-debug), the debugger of
-VS Code. **Install Debugger…** (F2 in a JavaScript or TypeScript file, and the command menus) downloads it once, 1.3 MB
-from its GitHub release, and checks that it is the known file. A copy you have can be [named by
+VS Code. [Language Tools](providers.md#language-tools) installs it, 1.3 MB
+from its GitHub release. A copy you have can be [named by
 hand](providers.md#debugging-javascript-and-typescript). It needs Node 20 or newer. Running and testing do not need it.
 
 - **Every process** that the program starts with Node is debugged with it, and so are its worker threads: `npm run dev`
