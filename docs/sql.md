@@ -282,7 +282,8 @@ normalized DDL, and opens Lenz Diff on the two folders.
   the `duckdb` CLI may show a console window. See [Windows](windows.md).
 - Native macOS is unverified. DuckDB's Object Details and editing, and SSH tunnels to a live bastion, have not been
   tried; PostgreSQL's were tried on a local PostgreSQL 16.
-- Not tried yet: an agent on a live PostgreSQL server.
+- An agent was tried on a local PostgreSQL 16, not on Redshift; with Claude Code and pi themselves only by a stand-in that
+  speaks as they do.
 - The terminal reports Ctrl+Enter only where the terminal sends modified keys, and some terminals do not send
   Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars and pies.
 

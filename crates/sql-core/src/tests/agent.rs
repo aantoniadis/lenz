@@ -836,3 +836,81 @@ fn a_chart_saved_where_rows_are_kept_from_agents_tells_no_value() {
     assert!(refused && !said.contains("third") && !said.contains("malformed"), "{said}");
     assert!(!f.sql.consoles().join("Shop/charts/Fails.sql").exists());
 }
+
+/// On a server (`LENZ_PG_TESTS`): what an agent may do is the server's word, not only the check's before it.
+#[test]
+fn an_agent_on_a_postgres_server_reads_beside_the_user_and_cannot_write() {
+    let Some(db) = crate::postgres::tests::Container::start_or_use() else { return };
+    db.sql("drop schema if exists shop cascade; create schema shop; create table shop.customers(id int primary key, name text not null, country text); \
+        create table shop.orders(id int primary key, customer_id int references shop.customers, placed_at timestamptz, total numeric(20,2)); \
+        insert into shop.customers values (1, 'Ada', 'Greece'), (2, 'Lin', 'Spain'); \
+        insert into shop.orders values (1, 1, '2026-01-05 10:00+00', 12345678901234567.89), (2, 2, '2026-02-07 10:00+00', 20.50), (3, 2, null, null); \
+        create function shop.note() returns int language sql as $$ insert into shop.customers values (9, 'Eve', 'Nowhere') returning id $$").unwrap();
+    let mut f = fixture(&[]);
+    f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::FormKind(connections::Kind::Postgresql), &mut f.editor).unwrap();
+    let port = db.port.to_string();
+    for (field, text) in [(Field::Name, "Warehouse"), (Field::Host, "localhost"), (Field::Port, port.as_str()), (Field::Database, "lenz"), (Field::User, "lenz"),
+        (Field::Secret, "plaintext"), (Field::Password, "pw"), (Field::Tls, "disable")] {
+        f.type_in(field, text);
+    }
+    f.sql.run(Command::FormSave, &mut f.editor).unwrap();
+    let agent = f.agent("Warehouse");
+    f.settle(|s, _| s.links.first().is_some_and(|l| l.catalog.is_some()));
+
+    // The schema, with a table in full, and no host, user or password.
+    let (said, refused) = f.ask(&agent, "schema", json!({}));
+    assert!(!refused && said.contains("shop.orders") && !said.contains("localhost") && !said.contains(&port) && !said.contains("\"pw\""), "{said}");
+    let (said, refused) = f.ask(&agent, "schema", json!({ "tables": ["shop.orders"] }));
+    assert!(!refused && said.contains("customer_id") && said.contains("shop.customers"), "{said}");
+    // Values keep their digits, and NULL is null.
+    let got = f.rows(&agent, "select o.id, o.total, c.country from shop.orders o join shop.customers c on c.id = o.customer_id order by 1");
+    assert_eq!(got["rows"].to_string(), json!([[1, "12345678901234567.89", "Greece"], [2, "20.50", "Spain"], [3, null, "Spain"]]).to_string());
+
+    // What the check lets through and would write, the server refuses.
+    for sql in ["select shop.note()", "with a as (insert into shop.customers values (8, 'Mallory', '') returning id) select * from a", "select nextval(pg_get_serial_sequence('shop.customers', 'id')), shop.note()"] {
+        let (said, refused) = f.ask(&agent, "query", json!({ "sql": sql }));
+        assert!(refused && said.contains("read-only"), "{sql}: {said}");
+    }
+    assert_eq!(db.sql("select count(*) from shop.customers").unwrap(), "2");
+    // And it goes on after a failure.
+    assert_eq!(f.rows(&agent, "select count(*) as n from shop.customers")["rows"], json!([[2]]));
+
+    // The user writes in a transaction of their own: the agent sees nothing of it before Commit, and waits for no lock.
+    f.run(Command::AllowWrites);
+    let console = f.console("Warehouse");
+    f.open(&console.with_file_name("writes.sql"), "update shop.customers set country = 'Portugal' where id = 2;\n");
+    f.caret(0);
+    f.run(Command::Run);
+    assert_eq!(f.states(), [State::Done]);
+    let country = "select country from shop.customers where id = 2";
+    assert_eq!(f.rows(&agent, country)["rows"], json!([["Spain"]]));
+    let (said, refused) = f.ask(&agent, "query", json!({ "sql": "select shop.note()" }));
+    assert!(refused && said.contains("read-only"), "also while the user may write: {said}");
+    f.run(Command::Commit);
+    assert_eq!(f.rows(&agent, country)["rows"], json!([["Portugal"]]));
+
+    // Stop ends the query on the server too.
+    let sleeping = "select count(*) from pg_stat_activity where wait_event = 'PgSleep'";
+    let call = f.calls(&agent, "query", json!({ "sql": "select pg_sleep(50)" }));
+    f.settle(|s, _| s.agent_status().is_some());
+    f.settle(|_, _| db.sql(sleeping).unwrap() == "1");
+    f.run(Command::StopAgentQuery);
+    let (said, refused) = f.answer(call);
+    assert!(refused && said.contains("stopped this query"), "{said}");
+    f.settle(|_, _| db.sql(sleeping).unwrap() == "0");
+
+    // A chart for the user, by month in time zones as the server has them.
+    let call = f.calls(&agent, "show_result", json!({ "id": "by-month", "title": "Orders", "sql": "select placed_at, total from shop.orders where total < 100 or placed_at is null", "assumptions": [], "chart": { "kind": "bar", "x": "placed_at", "y": ["total"] } }));
+    let (said, refused) = f.answer(call);
+    assert!(!refused, "{said}");
+
+    // Without the rows: a mistake in the statement is told, a value in a failure is not.
+    f.run(Command::AgentRows);
+    let show = |sql: &str| json!({ "id": "hidden", "title": "Hidden", "sql": sql, "assumptions": [] });
+    let (said, refused) = f.ask(&agent, "show_result", show("select nope from shop.customers"));
+    assert!(refused && said.contains("nope"), "{said}");
+    let (said, _) = f.ask(&agent, "show_result", show("select name::int from shop.customers"));
+    assert!(!said.contains("Ada") && !said.contains("Lin"), "{said}");
+    db.sql("drop schema shop cascade").unwrap();
+}

@@ -1,6 +1,8 @@
 //! Against a disposable `postgres:18-alpine` container with `ssl=on` and a throwaway CA, run only with
 //! `LENZ_PG_TESTS=1` (and Docker): `scripts/ci-local.sh` stays without a server. The container is named
 //! `lenz-test-<pid>-…` and removed when the test ends, whatever its outcome; no other container is touched.
+//! The agent's test also runs on a server of yours without Docker: `LENZ_PG_TESTS=5439`, its port on this machine, with the
+//! user, database and password `lenz`, `lenz` and `pw`.
 use std::{path::Path, process::Command};
 
 use super::*;
@@ -14,7 +16,7 @@ pub(crate) struct Container {
 }
 
 impl Drop for Container {
-    fn drop(&mut self) { let _ = Command::new("docker").args(["rm", "-f", &self.name]).output(); }
+    fn drop(&mut self) { if !self.name.is_empty() { let _ = Command::new("docker").args(["rm", "-f", &self.name]).output(); } }
 }
 
 fn run(program: &str, args: &[&str], dir: &Path) {
@@ -51,13 +53,23 @@ impl Container {
         Some(container)
     }
 
+    /// As [`Container::start`], or the server that already listens on the port `LENZ_PG_TESTS` gives.
+    pub(crate) fn start_or_use() -> Option<Self> {
+        match std::env::var("LENZ_PG_TESTS").ok()?.parse() {
+            Ok(port) if port > 1 => Some(Container { name: String::new(), port, certs: tempfile::tempdir().unwrap() }),
+            _ => Self::start(),
+        }
+    }
+
     fn server(&self, tls: Tls) -> Server {
         Server { host: "localhost".into(), port: self.port, database: "lenz".into(), user: "lenz".into(), tls, ca_file: None, secret: Secret::Plaintext, statement_timeout: None, ssh: None }
     }
 
     /// `sql` through `psql` in the container, as the owner: its output, unaligned.
     pub(crate) fn sql(&self, sql: &str) -> Result<String, String> {
-        let out = Command::new("docker").args(["exec", &self.name, "psql", "-h", "127.0.0.1", "-U", "lenz", "-d", "lenz", "-XAtc", sql])
+        let port = self.port.to_string();
+        let (program, first): (&str, &[&str]) = if self.name.is_empty() { ("psql", &["-p", &port]) } else { ("docker", &["exec", &self.name, "psql"]) };
+        let out = Command::new(program).args(first).args(["-h", "127.0.0.1", "-U", "lenz", "-d", "lenz", "-XAtc", sql])
             .env("PGPASSWORD", "pw").output().map_err(|e| e.to_string())?;
         if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
     }
