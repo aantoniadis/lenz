@@ -9,6 +9,7 @@ mod dash;
 mod diff;
 mod extras;
 mod fields;
+mod plan;
 mod work;
 mod writes;
 

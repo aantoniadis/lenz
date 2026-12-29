@@ -15,6 +15,17 @@ pub struct HostRun {
     pub tip: String,
 }
 
+/// What the host says at the end of a line, faint, where Lenz Code writes a debugger's values (Lenz SQL: what a step of
+/// a plan did there). A problem on the line is said in its place. The text never moves for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostNote {
+    /// 0-based line it follows.
+    pub line: usize,
+    pub text: String,
+    /// It stands out: drawn in the accent colour.
+    pub loud: bool,
+}
+
 /// The agents of a host: what it offers them. Their commands show once AI Features are on, and every file the user has
 /// open there counts as theirs to point at.
 #[cfg(all(feature = "ai", unix))]

@@ -16,7 +16,7 @@ fn under(text: &str) -> Result<Option<String>, &'static str> {
     if plain { Ok(Some(text.to_owned())) } else { Err("Type a number such as 0.01, or 0") }
 }
 
-fn comparable(s: &Statement) -> bool { s.state == State::Done && s.diff.is_none() && !s.rows.columns().is_empty() }
+fn comparable(s: &Statement) -> bool { s.state == State::Done && s.diff.is_none() && s.plan.is_none() && !s.rows.columns().is_empty() }
 
 impl Sql {
     /// The results the shown one can be compared with: the active file's, those kept first, then other files'.
@@ -31,6 +31,7 @@ impl Sql {
     pub(crate) fn diff_ready(&self, step: Step, editor: &Session) -> Ready {
         let s = self.results(editor).and_then(Results::shown).ok_or(NO_RESULT)?;
         if let Some(diff) = &s.diff { return diff.ready(step); }
+        if s.plan.is_some() { return Err("A plan is not compared: show a result first"); }
         if step != Step::With { return Err("No comparison is shown"); }
         if !comparable(s) { return Err("Only a result with rows is compared"); }
         if self.rivals(editor).is_empty() { Err(NONE_YET) } else { Ok(()) }

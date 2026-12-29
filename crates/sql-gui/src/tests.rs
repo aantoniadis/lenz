@@ -17,6 +17,7 @@ mod diff;
 mod extras;
 mod fields;
 mod pivot;
+mod plan;
 mod resize;
 
 const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";

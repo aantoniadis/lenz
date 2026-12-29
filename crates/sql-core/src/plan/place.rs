@@ -91,7 +91,7 @@ fn named(s: &Step, e: Option<&Evidence>, found: &Sources) -> bool {
 }
 
 /// The alias a step says, without the number PostgreSQL adds to one it met before.
-fn base(alias: &str) -> &str {
+pub(super) fn base(alias: &str) -> &str {
     match alias.rsplit_once('_') { Some((a, n)) if !a.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => a, _ => alias }
 }
 fn alias_fits(step: &Step, place: &Place) -> bool {

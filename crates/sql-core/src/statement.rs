@@ -3,12 +3,14 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use crate::{Command, answer::{ANSWERED, Answer}, chart::{Chart, Plot}, diff::Diff, export, mark::Marked, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
+use crate::{Command, answer::{ANSWERED, Answer}, chart::{Chart, Plot}, diff::Diff, export, mark::Marked, plan::tab::Tab, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
 
 /// Why a result kept through a run of its file cannot reach its table or fetch.
 pub(crate) const EARLIER: &str = "Kept from an earlier run";
 /// Why a comparison cannot do what a statement's own result does.
 pub(crate) const COMPARED: &str = "This is a comparison: show one of its results first";
+/// Why a plan cannot do what a statement's own result does.
+pub(crate) const PLANNED: &str = "This is a plan: show a result first";
 /// The memory a window's kept results take together at most.
 pub(crate) const MAX_KEPT: usize = 256 << 20;
 
@@ -72,6 +74,8 @@ pub struct Statement {
     /// The two results it compares, when it is a comparison: its rows are lines of this, and [`Statement::rows`] has
     /// its columns alone.
     pub diff: Option<Box<Diff>>,
+    /// The plan it shows, when it is one: its rows are the plan's steps.
+    pub plan: Option<Box<Tab>>,
     /// Its table's primary key, as columns of it, kept when nothing reaches its table any more.
     pub(crate) key: Vec<usize>,
     /// The chart the lines above it in its file hold, which it draws.
@@ -94,7 +98,7 @@ pub enum State {
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String, at: Instant) -> Self {
         Self { id, range, sql, state: State::Queued, rows: Arc::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None, diff: None, key: Vec::new(), saved: None, written: None }
+            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None, diff: None, plan: None, key: Vec::new(), saved: None, written: None }
     }
 
     /// Its file runs again while it is kept: its rows, view and chart stay, and nothing reaches its table any more.
@@ -149,10 +153,15 @@ impl Statement {
     }
 
     /// Why what needs the session of the user's own run cannot reach its table, if not.
-    pub(crate) fn unlinked(&self) -> Option<&'static str> { if self.diff.is_some() { Some(COMPARED) } else if self.earlier { Some(EARLIER) } else { self.answer.as_ref().map(|_| ANSWERED) } }
+    pub(crate) fn unlinked(&self) -> Option<&'static str> { if self.diff.is_some() { Some(COMPARED) } else if self.plan.is_some() { Some(PLANNED) } else if self.earlier { Some(EARLIER) } else { self.answer.as_ref().map(|_| ANSWERED) } }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
     pub(crate) fn reorder(&mut self) {
+        // Out of the plan's order its rows are no tree.
+        if let Some(tab) = &mut self.plan {
+            let tree = self.view == View::default();
+            if tab.tree != tree { self.rows = Arc::new(tab.rows(tree)); }
+        }
         self.order = match &self.diff { Some(diff) => diff.order(&self.view), None => self.view.order(&self.rows) };
         // Rows to insert follow the fetched ones, whatever the order.
         self.order.extend(self.rows.len()..self.rows.len() + self.edits.added.len());
@@ -207,10 +216,14 @@ impl Statement {
     pub fn title(&self) -> String {
         if let Some(answer) = &self.answer { return format!("{} {}", answer.mark, answer.title); }
         if let Some(diff) = &self.diff { return diff.title(); }
+        if self.plan.is_some() { return format!("Plan · {}", self.text().split_whitespace().take(12).collect::<Vec<_>>().join(" ")); }
         if let Some(saved) = self.saved.as_ref().filter(|s| !s.title.is_empty()) { return saved.title.clone(); }
         if let Some(source) = &self.source { return source.table.name().to_owned(); }
         self.sql.split_whitespace().collect::<Vec<_>>().join(" ")
     }
+
+    /// What the database is sent for it.
+    pub(crate) fn sent(&self) -> String { match &self.plan { Some(tab) => crate::meta::plan_query(tab.kind, &self.sql, tab.measured), None => self.sql.clone() } }
 
     /// Its text as its file has it.
     pub(crate) fn text(&self) -> &str { self.written.as_deref().unwrap_or(&self.sql) }
@@ -391,6 +404,9 @@ impl Statement {
         if let Some(diff) = self.diff.as_ref().filter(|_| self.state == State::Done) {
             let stats = self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));
             return diff.summary(self.order.len(), !self.view.columns.is_empty() || !self.view.filter.is_empty()) + &stats;
+        }
+        if let Some(tab) = self.plan.as_ref().filter(|_| matches!(self.state, State::Done | State::Running)) {
+            return tab.summary() + &self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));
         }
         let time = self.elapsed.map(seconds).unwrap_or_default();
         let fetched = self.fetched.map(|f| format!(" + fetched in {}", seconds(f))).unwrap_or_default();

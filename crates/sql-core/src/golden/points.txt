@@ -1,0 +1,456 @@
+-- postgresql: one table
+^ Read 300,000 rows of orders to keep 2,700: 80% of the time
+  select * from orders where total > 990  | ▲ read 300,000 · kept about 2,700 · 17.3 ms, 80%
+-- postgresql: quoted names and a schema
+^ Read 49,999 rows of orders to keep 999: 90% of the time
+  select "The Note" from "Order Notes" n join s2.orders o on o.id = n.id where o.total < 20  | ▲ read 49,999 · kept 999 · 6.37 ms, 90% +2
+-- postgresql: the same table in two schemas
+^ Reading orders took 59% of the time
+^ Reading orders took 30% of the time
+  select a.id from orders a join s2.orders b on a.id = b.id where a.total > 900 and b.note = 'a gift'  | ▲ read 49,992 · kept 4,943 · 6.88 ms, 59% · by index orders_pkey +3
+-- postgresql: same table name, no alias, two schemas
+^ Read 49,999 rows of orders to keep 50
+  select count(*) from orders where id in (select id from s2.orders where total = 7)  | ▲ read 49,999 · kept 50 · 4.53 ms +2
+-- postgresql: joined to itself
+^ Read 20,000 rows of customers to keep 400
+  select c.name, p.name as parent from customers c join customers p on p.id = c.parent_id where c.country = 'GR'  | ▲ read 20,000 · kept 400 · 2.51 ms +3
+-- postgresql: joined to itself, conditions on both
+  select a.id, b.id from customers a join customers b on a.parent_id = b.id where a.name like 'c12%' and b.country = 'GR'  | read 20,000 · kept 1,111 · 1.4 ms +3
+-- postgresql: joined to itself, three times
+  select a.name, b.name, c.name from customers a left join customers b on b.id = a.parent_id left join customers c on c.id = b.parent_id where a.id < 500  | 499 rows · 0.103 ms +6
+-- postgresql: pairs of a kind: nothing tells them apart
+^ Read 20,000 rows of customers to keep 400
+^ Read 20,000 rows of customers to keep 400
+  select count(*) from customers a, customers b where a.name = b.name and a.country = 'GR' and b.country = 'GR'  | ▲ read 20,000 · kept 400 · 1.19 ms +2
+-- postgresql: one alias in two scopes
+^ Read 300,000 rows of orders to keep 14,127: 62% of the time
+^ Read 20,000 rows of customers to keep 400
+^ Grouping: 10,408 groups expected, 2,000 found
+  with big as (select o.customer_id, sum(o.total) as spent from orders o where o.created >= date '2026-01-01' and o.note like '%gift%' group by o.customer_id)  | ▲ read 300,000 · kept 14,127 · 23.8 ms, 62% +1
+  select c.name, b.spent, (select count(*) from orders x where x.customer_id = c.id) as n  | 10 times · about 10 rows · 0.06 ms +1
+  from customers c join big b on b.customer_id = c.id  | ▲ read 20,000 · kept 400 · 1.22 ms +1
+  left join orders o on o.customer_id = c.id and o.total > 990  | 400 times · 7.6 ms · by index orders_customer_id_idx +1
+  where c.country = 'GR' order by b.spent desc limit 10  | 10 rows · 0.13 ms +1
+-- postgresql: one alias in three scopes
+^ Reading orders took 40% of the time
+^ Read 300,000 rows of orders to keep 1,500: 34% of the time
+  select (select max(o.total) from orders o where o.product_id = 3), (select min(o.id) from orders o where o.total = 5), count(*) from orders o where o.note = 'a gift'  | ▲ read 300,000 · kept about 30,000 · 11.5 ms, 40% +4
+-- postgresql: a CTE used once
+^ Reading orders took 56% of the time
+^ A join took 23% of the time
+^ Grouping: 20,000 groups expected, 2,000 found
+  with gifts as (select id, customer_id from orders where note = 'a gift') select c.name, count(*) from gifts g join customers c on c.id = g.customer_id group by c.name order by 2 desc limit 5  | ▲ read 300,000 · kept 30,000 · 21.1 ms, 56% +5
+-- postgresql: a CTE used twice
+^ Grouping took 65% of the time
+^ Reading t: 6,667 rows expected, 1,320 found
+  with t as (select customer_id, sum(total) s from orders group by customer_id) select a.customer_id from t a join t b on a.s = b.s and a.customer_id < b.customer_id where a.s > 14000  | ▲ 20,000 rows · 117 ms, 65% +7
+-- postgresql: a CTE named like a table
+^ Reading orders took 63% of the time
+^ A join took 20% of the time
+^ Read 20,000 rows of customers to keep 400
+  with orders as (select * from s2.orders where total > 500) select c.name from orders o join customers c on c.id = o.customer_id where c.country = 'GR'  | ▲ read 49,999 · kept 24,950 · 5.94 ms, 63% +2
+-- postgresql: nested CTEs
+^ Reading orders took 60% of the time
+^ Read 300,000 rows of orders to keep 1,500
+  with a as (select id, customer_id, total from orders where total > 900), b as (select customer_id as id, count(*) n from a group by customer_id having count(*) > 1) select c.name, b.n from b join customers c using (id) join orders o on o.customer_id = c.id where o.product_id = 9  | ▲ read 600,000 · kept about 59,400 · 32.4 ms, 60% +3
+-- postgresql: a view
+^ A join took 43% of the time
+^ Reading orders took 33% of the time
+^ Read 40,000 rows of customers to keep 800
+  select g.name, count(o.id) from gr g join orders o on o.customer_id = g.id group by g.name  | ▲ about 6,000 rows · 15.4 ms, 43% +3
+-- postgresql: a view beside its own table
+^ A join took 46% of the time
+^ Grouping took 36% of the time
+^ Read 20,000 rows of customers to keep 400
+  select c.name, b.n from busy b join customers c on c.id = b.id where c.country = 'GR'  | ▲ read 20,000 · kept 400 · 1.22 ms +1
+-- postgresql: a view beside its own table, nothing said of either
+^ A join took 43% of the time
+^ Grouping took 34% of the time
+  select b.n, c.name from busy b left join customers c on c.id = b.id
+-- postgresql: a view, and its table joined to itself
+^ Read 20,000 rows of customers to keep 400
+  select g.name from gr g join customers p on p.id = g.parent_id where p.country = 'DE'  | read 2,858 · kept 2,801 · 0.601 ms · by index customers_pkey +2
+-- postgresql: partitions
+^ Grouping took 38% of the time
+^ Reading events_a took 24% of the time
+^ Append took 24% of the time
+  select kind, count(*) from events e where e.at < date '2025-09-01' group by kind  | ▲ 5 rows · 4.37 ms, 38% +2
+-- postgresql: one partition left
+^ Read 24,796 rows of events_a to keep 137
+  select count(*) from events where "at" = date '2025-03-04'  | ▲ read 24,796 · kept 137 · 1.25 ms
+-- postgresql: partitions twice
+^ A join took 35% of the time
+^ Reading events_b took 25% of the time
+  select a.kind, count(*) from events a join events b on a.id = b.id where a.kind = 'k1' and b.at > date '2025-08-01' group by a.kind  | ▲ 4,109 rows · 5.07 ms, 35% +3
+-- postgresql: UNION ALL of one table
+^ Read 300,000 rows of orders to keep 600: 30% of the time
+^ Read 300,000 rows of orders to keep 900: 30% of the time
+^ Read 300,000 rows of orders to keep 300: 25% of the time
+  select id, 'low' from orders where total < 3 union all select id, 'high' from orders where total > 997 union all select id, 'gift' from orders where note = 'a gift' and total = 501  | ▲ read 300,000 · kept about 600 · 11.7 ms, 30% +2
+-- postgresql: UNION
+^ Read 300,000 rows of orders to keep 2,700: 79% of the time
+^ Read 20,000 rows of customers to keep 400
+^ Grouping: 3,100 groups expected, 580 found
+  select customer_id from orders o where o.total > 990 union select id from customers c where c.country = 'GR' order by 1  | ▲ read 300,000 · kept about 2,700 · 19.2 ms, 79% +3
+-- postgresql: UNION ALL, two branches the same
+^ Read 300,000 rows of orders to keep 900: 43% of the time
+^ Read 300,000 rows of orders to keep 900: 40% of the time
+  select id from orders where total < 3 union all select id from orders where total < 3
+-- postgresql: EXCEPT
+^ Reading orders took 35% of the time
+^ Grouping took 33% of the time
+^ Append took 30% of the time
+  select id from customers except select customer_id from orders where total < 500  | ▲ read 300,000 · kept 150,000 · 37 ms, 35% +2
+-- postgresql: EXISTS
+^ Read 300,000 rows of orders to keep 300: 75% of the time
+  select c.name from customers c where exists (select 1 from orders o where o.customer_id = c.id and o.total > 998) and c.country = 'DE'  | ▲ read 300,000 · kept about 300 · 19.6 ms, 75% +2
+-- postgresql: NOT EXISTS on the same table
+  select c.name from customers c where not exists (select 1 from customers d where d.parent_id = c.id) and c.id < 900  | 1.93 ms +2
+-- postgresql: IN
+^ Reading items took 40% of the time
+^ A join took 25% of the time
+^ Reading orders took 24% of the time
+  select count(*) from items where order_id in (select id from orders where note = 'a gift') and quantity = 3  | ▲ read 400,000 · kept about 80,000 · 19.8 ms, 40% +2
+-- postgresql: NOT IN
+^ Reading products took 100% of the time
+  select count(*) from products where id not in (select product_id from orders where total > 5)  | ▲ 404 ms, 100% +2
+-- postgresql: correlated subquery
+  select c.id, (select sum(o.total) from orders o where o.customer_id = c.id) from customers c where c.id < 50  | 49 times · about 49 rows · 1.23 ms +2
+-- postgresql: correlated on its own table
+^ A subquery ran 29 times and read all 300,000 rows of orders each time: 97% of the time
+  select o.id from orders o where o.total > (select avg(i.total) + 499 from orders i where i.product_id = o.product_id) and o.id < 30  | ▲ 29 times · about 29 rows · 495 ms, 97% +2
+-- postgresql: scalar subquery on its own table
+^ Grouping took 39% of the time
+^ Read 300,000 rows of orders to keep 300: 28% of the time
+  select count(*) from orders where total = (select max(total) from orders)
+-- postgresql: two scalar subqueries, no aliases
+^ Reading orders took 32% of the time
+^ Grouping took 26% of the time
+^ Read 300,000 rows of orders to keep 1,500: 22% of the time
+^ Grouping took 20% of the time
+  select (select count(*) from orders where total > 900), (select count(*) from orders where product_id = 7)  | ▲ read 300,000 · kept about 29,700 · 14 ms, 32% +3
+-- postgresql: window functions
+^ Sorting took 49% of the time
+^ The sort did not fit in memory: 2 MB on disk
+^ Reading orders took 25% of the time
+^ A window function took 20% of the time
+  select * from (select o.id, row_number() over (partition by o.customer_id order by o.total desc) rn from orders o where o.created > date '2026-06-01') t where rn = 1 order by id limit 20  | ▲ 78,324 rows · 37.2 ms, 49% · 2 MB on disk +4
+-- postgresql: a window over a join
+^ A window function took 51% of the time
+^ Read 300,000 rows of orders to keep 300: 47% of the time
+  select c.country, sum(o.total) over (partition by c.country order by o.id) from customers c join orders o on o.customer_id = c.id where o.total = 77 order by 1  | ▲ 300 rows · 16.5 ms, 51% +4
+-- postgresql: LATERAL
+^ Reading orders ran 400 times, 68% of the time
+^ Read 20,000 rows of customers to keep 400
+  select c.id, l.id from customers c cross join lateral (select o.id from orders o where o.customer_id = c.id order by o.total desc limit 2) l where c.country = 'GR'  | ▲ 400 times · about 6,000 rows · 9.2 ms, 68% · by index orders_customer_id_idx +4
+-- postgresql: a derived table with GROUP BY, grouped again
+^ Grouping took 68% of the time
+^ Reading orders took 28% of the time
+  select n, count(*) from (select customer_id, count(*) n from orders group by customer_id) t group by n order by n  | ▲ 20,000 rows · 49.5 ms, 68% +3
+-- postgresql: four tables
+^ Grouping took 51% of the time
+^ Read 300,000 rows of orders to keep 13,728: 31% of the time
+^ Read 40,000 rows of customers to keep 800
+  select p.name, sum(i.quantity * p.price) from items i join orders o on o.id = i.order_id join products p on p.id = i.product_id join customers c on c.id = o.customer_id where c.country = 'GR' and o.created between date '2025-03-01' and date '2025-04-01' group by p.name having sum(i.quantity) > 3 order by 2 desc  | ▲ 2 rows · 15.2 ms, 51% +8
+-- postgresql: comma joins
+^ A join took 24% of the time
+^ A join took 22% of the time
+^ Reading orders took 20% of the time
+  select count(*) from items i, orders o, products p where i.order_id = o.id and i.product_id = p.id and p.category = 4 and o.total > 600  | ▲ about 44,000 rows · 19.4 ms, 24% +4
+-- postgresql: columns without their table
+^ Gather took 51% of the time
+^ Reading orders took 38% of the time
+^ Read 40,000 rows of customers to keep 800
+^ A join: 600 rows expected, 6,000 found
+  select name, total from customers join orders on customer_id = customers.id where country = 'GR' and note = 'a gift'  | ▲ read 300,000 · kept about 30,000 · 11.1 ms, 38% +2
+-- postgresql: columns without their table, joined to itself through CTEs
+^ Grouping took 29% of the time
+^ Read 300,000 rows of orders to keep 1,500: 27% of the time
+^ Grouping took 23% of the time
+^ Read 300,000 rows of orders to keep 1,500: 21% of the time
+  with a as (select customer_id, max(created) last from orders where product_id = 5 group by customer_id), b as (select customer_id, min(created) first from orders where product_id = 6 group by customer_id) select * from a full join b using (customer_id)  | ▲ 100 rows · 12.9 ms, 29% +4
+-- postgresql: transitive condition
+^ Reading orders took 51% of the time
+^ A join took 49% of the time
+  select a.total, b.note from orders a join s2.orders b on a.id = b.id where a.id < 100  | ▲ 49,999 rows · 6.15 ms, 51% +2
+-- postgresql: transitive condition on one table
+  select a.total, b.note from orders a join orders b on a.id = b.id where a.id < 100  | 99 times · about 99 rows · 0.198 ms · by index orders_pkey +2
+-- postgresql: transitive condition, the same columns
+  select a.total + b.total from orders a join orders b on a.id = b.id where a.id < 100  | 99 times · about 99 rows · 0.099 ms · by index orders_pkey +2
+-- postgresql: DISTINCT
+^ Reading items ran 7,426 times, 82% of the time
+^ Reading orders: 300,000 rows expected, 7,426 found
+  select distinct o.customer_id from orders o join items i on i.order_id = o.id where i.quantity = 5 order by 1 limit 100  | ▲ 7,426 times · 29.7 ms, 82% · by index items_order_id_idx +4
+-- postgresql: deep nesting
+^ A join took 24% of the time
+^ Reading orders took 21% of the time
+^ A join: 9,154 rows expected, 440 found
+  select count(*) from customers where id in (select customer_id from orders where id in (select order_id from items where product_id in (select id from products where category = 2)) and total > 800)  | ▲ about 46,000 rows · 19.9 ms, 24% +6
+-- postgresql: FULL and RIGHT joins
+^ A join took 57% of the time
+^ Reading orders took 23% of the time
+^ Grouping took 20% of the time
+  select count(*) from customers c right join orders o on o.customer_id = c.id and c.country = 'GR' full join products p on p.id = o.product_id  | ▲ 300,000 rows · 49 ms, 57% +2
+-- postgresql: a self join of three levels in one CTE and out of it
+  with recursive up(id, parent_id, depth) as (select id, parent_id, 0 from customers where id = 19999 union all select c.id, c.parent_id, up.depth + 1 from customers c join up on c.id = up.parent_id) select up.depth, k.name from up join customers k on k.id = up.id  | 1 row · 1.6 ms +7
+-- postgresql: never true
+^ Read 300,000 rows of orders to keep 2,700: 52% of the time
+^ Gather took 48% of the time
+  select a.id from orders a where a.total > 990 union all select b.id from orders b where 1 = 0  | ▲ read 300,000 · kept about 2,700 · 18.6 ms, 52%
+-- postgresql: a join that is not needed
+^ Read 300,000 rows of orders to keep 300: 54% of the time
+^ Gather took 46% of the time
+  select o.id from orders o left join customers c on c.id = o.customer_id where o.total = 1  | ▲ read 300,000 · kept about 300 · 15.7 ms, 54%
+-- postgresql: a self join that is not needed
+^ Read 20,000 rows of customers to keep 400
+  select a.name from customers a left join customers b on b.id = a.parent_id where a.country = 'GR'  | ▲ read 20,000 · kept 400 · 1.95 ms
+-- postgresql: OR over an index
+  select count(*) from orders o where o.customer_id = 5 or o.id = 77  | 16 rows · 0.06 ms · by index orders_customer_id_idx
+-- postgresql: a CTE used twice with a condition each
+^ Read 300,000 rows of orders to keep 3,000: 52% of the time
+^ Grouping took 47% of the time
+  with t as not materialized (select id, customer_id, total from orders where note = 'a gift') select (select count(*) from t where total > 900), (select count(*) from t where customer_id = 12)  | ▲ read 300,000 · kept about 3,000 · 17 ms, 52% +1
+-- postgresql: aggregates filtered and distinct
+^ Sorting took 70% of the time
+^ The sort did not fit in memory: 7 MB on disk
+  select product_id, count(distinct customer_id), sum(total) filter (where note = 'x') from orders group by product_id order by 1  | ▲ 300,000 rows · 233 ms, 70% · 7 MB on disk +2
+-- postgresql: grouping sets
+^ Read 20,000 rows of customers to keep 240
+  select country, parent_id, count(*) from customers where parent_id < 40 group by grouping sets ((country), (parent_id))  | ▲ read 20,000 · kept 240 · 1.6 ms
+-- duckdb: one table
+^ Read 300,000 rows of orders to keep 2,700 (60,000 expected): 98% of the time
+  select * from orders where total > 990  | ▲ read 300,000 · kept 2,700 · 4.96 ms, 98%
+-- duckdb: quoted names and a schema
+^ Filter took 89% of the time
+^ Read 49,999 rows of orders to keep 49 (9,999 expected)
+^ Reading Order Notes: 3,000 rows expected, 499 found
+  select "The Note" from "Order Notes" n join s2.orders o on o.id = n.id where o.total < 20  | ▲ read 49,999 · kept 49 · 0.883 ms +2
+-- duckdb: the same table in two schemas
+^ Read 122,880 rows of orders to keep 500 (60,000 expected)
+^ Reading orders: 25,000 rows expected, 5,000 found
+  select a.id from orders a join s2.orders b on a.id = b.id where a.total > 900 and b.note = 'a gift'  | ▲ read 122,880 · kept 500 · 0.515 ms +2
+-- duckdb: same table name, no alias, two schemas
+^ Read 49,999 rows of orders to keep 50
+^ Reading orders: 300,000 rows expected, 50 found
+  select count(*) from orders where id in (select id from s2.orders where total = 7)  | ▲ read 49,999 · kept 50 · 0.221 ms +2
+-- duckdb: joined to itself
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+^ Read 20,000 rows of customers to keep 343 (20,000 expected)
+  select c.name, p.name as parent from customers c join customers p on p.id = c.parent_id where c.country = 'GR'  | ▲ read 20,000 · kept 400 · 0.735 ms +2
+-- duckdb: joined to itself, conditions on both
+^ Reading customers took 98% of the time
+^ Read 20,000 rows of customers to keep 3 (10,000 expected)
+  select a.id, b.id from customers a join customers b on a.parent_id = b.id where a.name like 'c12%' and b.country = 'GR'  | ▲ read 20,000 · kept 1,111 · 21.1 ms, 98% +2
+-- duckdb: joined to itself, three times
+^ Read 20,000 rows of customers to keep 71 (20,000 expected)
+^ Read 20,000 rows of customers to keep 10 (20,000 expected)
+^ Read 20,000 rows of customers to keep 499 (4,000 expected)
+  select a.name, b.name, c.name from customers a left join customers b on b.id = a.parent_id left join customers c on c.id = b.parent_id where a.id < 500  | ▲ read 20,000 · kept 71 · 0.61 ms +4
+-- duckdb: pairs of a kind: nothing tells them apart
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  select count(*) from customers a, customers b where a.name = b.name and a.country = 'GR' and b.country = 'GR'
+-- duckdb: one alias in two scopes
+^ Grouping took 34% of the time
+^ Read 300,000 rows of orders to keep 14,127
+^ Read 300,000 rows of orders to keep 0 (60,000 expected)
+^ Read 300,000 rows of orders to keep 6,000 (300,000 expected)
+  with big as (select o.customer_id, sum(o.total) as spent from orders o where o.created >= date '2026-01-01' and o.note like '%gift%' group by o.customer_id)  | ▲ 2,000 rows · 6 ms, 34% +1
+  select c.name, b.spent, (select count(*) from orders x where x.customer_id = c.id) as n  | ▲ read 300,000 · kept 6,000 · 1.34 ms
+  from customers c join big b on b.customer_id = c.id  | read 20,000 · kept 400 · 0.613 ms +1
+  left join orders o on o.customer_id = c.id and o.total > 990  | ▲ read 300,000 · kept 0 · 1.77 ms +1
+  where c.country = 'GR' order by b.spent desc limit 10
+-- duckdb: one alias in three scopes
+^ Read 300,000 rows of orders to keep 300
+^ Read 300,000 rows of orders to keep 1,500
+^ Reading orders: 150,000 rows expected, 30,000 found
+  select (select max(o.total) from orders o where o.product_id = 3), (select min(o.id) from orders o where o.total = 5), count(*) from orders o where o.note = 'a gift'  | ▲ read 300,000 · kept 300 · 1.25 ms +2
+-- duckdb: a CTE used once
+^ Grouping took 63% of the time
+^ Reading orders: 150,000 rows expected, 30,000 found
+  with gifts as (select id, customer_id from orders where note = 'a gift') select c.name, count(*) from gifts g join customers c on c.id = g.customer_id group by c.name order by 2 desc limit 5  | ▲ 2,000 rows · 4.93 ms, 63% +4
+-- duckdb: a CTE used twice
+^ Grouping took 81% of the time
+^ A join: 15 rows expected, 12,540 found
+  with t as (select customer_id, sum(total) s from orders group by customer_id) select a.customer_id from t a join t b on a.s = b.s and a.customer_id < b.customer_id where a.s > 14000  | ▲ 20,000 rows · 21 ms, 81% +2
+-- duckdb: a CTE named like a table
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  with orders as (select * from s2.orders where total > 500) select c.name from orders o join customers c on c.id = o.customer_id where c.country = 'GR'  | ▲ read 20,000 · kept 400 · 0.498 ms +2
+-- duckdb: nested CTEs
+^ Filter took 32% of the time
+^ Reading orders took 22% of the time
+^ Grouping took 20% of the time
+^ Read 300,000 rows of orders to keep 1,500
+  with a as (select id, customer_id, total from orders where total > 900), b as (select customer_id as id, count(*) n from a group by customer_id having count(*) > 1) select c.name, b.n from b join customers c using (id) join orders o on o.customer_id = c.id where o.product_id = 9  | ▲ read 300,000 · kept 29,700 · 1.87 ms, 22% +3
+-- duckdb: a view
+^ Read 300,000 rows of orders to keep 6,000 (300,000 expected)
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  select g.name, count(o.id) from gr g join orders o on o.customer_id = g.id group by g.name  | ▲ read 300,000 · kept 6,000 · 1.21 ms +1
+-- duckdb: a view beside its own table
+^ Grouping took 87% of the time
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+^ Filter: 3,302 rows expected, 20,000 found
+  select c.name, b.n from busy b join customers c on c.id = b.id where c.country = 'GR'
+-- duckdb: a view beside its own table, nothing said of either
+^ Grouping took 85% of the time
+^ Filter: 3,302 rows expected, 20,000 found
+  select b.n, c.name from busy b left join customers c on c.id = b.id
+-- duckdb: a view, and its table joined to itself
+^ Read 20,000 rows of customers to keep 365 (10,000 expected)
+  select g.name from gr g join customers p on p.id = g.parent_id where p.country = 'DE'
+-- duckdb: partitions
+  select kind, count(*) from events e where e.at < date '2025-09-01' group by kind  | 5 rows · 0.814 ms +1
+-- duckdb: one partition left
+^ Read 50,000 rows of events to keep 137
+  select count(*) from events where "at" = date '2025-03-04'  | ▲ read 50,000 · kept 137 · 0.135 ms
+-- duckdb: partitions twice
+  select a.kind, count(*) from events a join events b on a.id = b.id where a.kind = 'k1' and b.at > date '2025-08-01' group by a.kind  | 4,109 rows · 0.677 ms +3
+-- duckdb: UNION ALL of one table
+^ Read 300,000 rows of orders to keep 300
+^ Read 300,000 rows of orders to keep 600 (60,000 expected)
+^ Read 300,000 rows of orders to keep 900 (60,000 expected)
+  select id, 'low' from orders where total < 3 union all select id, 'high' from orders where total > 997 union all select id, 'gift' from orders where note = 'a gift' and total = 501  | ▲ read 300,000 · kept 300 · 1.92 ms +2
+-- duckdb: UNION
+^ Read 300,000 rows of orders to keep 2,700 (60,000 expected)
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  select customer_id from orders o where o.total > 990 union select id from customers c where c.country = 'GR' order by 1  | ▲ read 300,000 · kept 2,700 · 1.92 ms +3
+-- duckdb: UNION ALL, two branches the same
+^ Read 300,000 rows of orders to keep 900 (60,000 expected)
+^ Read 300,000 rows of orders to keep 900 (60,000 expected)
+  select id from orders where total < 3 union all select id from orders where total < 3
+-- duckdb: EXCEPT
+^ A join took 49% of the time
+^ Reading orders took 25% of the time
+  select id from customers except select customer_id from orders where total < 500  | ▲ read 300,000 · kept 150,000 · 1.55 ms, 25% +1
+-- duckdb: EXISTS
+^ Read 300,000 rows of orders to keep 300 (60,000 expected)
+  select c.name from customers c where exists (select 1 from orders o where o.customer_id = c.id and o.total > 998) and c.country = 'DE'  | ▲ read 300,000 · kept 300 · 1.69 ms +2
+-- duckdb: NOT EXISTS on the same table
+^ Read 20,000 rows of customers to keep 899
+^ Reading customers: 6 rows expected, 17,143 found
+  select c.name from customers c where not exists (select 1 from customers d where d.parent_id = c.id) and c.id < 900  | ▲ read 20,000 · kept 899 · 0.372 ms +2
+-- duckdb: IN
+^ A join took 46% of the time
+^ Reading items took 31% of the time
+^ Read 300,000 rows of orders to keep 0 (150,000 expected): 23% of the time
+  select count(*) from items where order_id in (select id from orders where note = 'a gift') and quantity = 3  | ▲ 0 rows · 2.94 ms, 46% +2
+-- duckdb: NOT IN
+^ A join took 71% of the time
+^ Reading orders took 27% of the time
+  select count(*) from products where id not in (select product_id from orders where total > 5)  | ▲ 200 rows · 3.87 ms, 71% +2
+-- duckdb: correlated subquery
+^ Read 300,000 rows of orders to keep 742 (300,000 expected): 88% of the time
+^ Read 20,000 rows of customers to keep 49 (4,000 expected)
+^ Grouping: 2,000 groups expected, 49 found
+  select c.id, (select sum(o.total) from orders o where o.customer_id = c.id) from customers c where c.id < 50  | ▲ read 300,000 · kept 742 · 5.68 ms, 88% +1
+-- duckdb: correlated on its own table
+^ A join took 88% of the time
+^ Reading orders: 300,000 rows expected, 43,500 found
+^ Reading orders: 60,000 rows expected, 29 found
+^ Grouping: 30,000 groups expected, 29 found
+  select o.id from orders o where o.total > (select avg(i.total) + 499 from orders i where i.product_id = o.product_id) and o.id < 30  | ▲ read 300,000 · kept 43,500 · 0.993 ms +1
+-- duckdb: scalar subquery on its own table
+^ Read 300,000 rows of orders to keep 300 (300,000 expected)
+  select count(*) from orders where total = (select max(total) from orders)
+-- duckdb: two scalar subqueries, no aliases
+^ Read 300,000 rows of orders to keep 1,500
+  select (select count(*) from orders where total > 900), (select count(*) from orders where product_id = 7)  | ▲ read 300,000 · kept 1,500 · 0.815 ms +1
+-- duckdb: window functions
+^ Grouping took 86% of the time
+  select * from (select o.id, row_number() over (partition by o.customer_id order by o.total desc) rn from orders o where o.created > date '2026-06-01') t where rn = 1 order by id limit 20  | read 300,000 · kept 78,324 · 1.97 ms +1
+-- duckdb: a window over a join
+^ Read 300,000 rows of orders to keep 300
+^ Read 20,000 rows of customers to keep 20 (20,000 expected)
+  select c.country, sum(o.total) over (partition by c.country order by o.id) from customers c join orders o on o.customer_id = c.id where o.total = 77 order by 1  | ▲ read 300,000 · kept 300 · 1.62 ms +4
+-- duckdb: LATERAL
+^ Grouping took 90% of the time
+^ Read 300,000 rows of orders to keep 6,000 (300,000 expected)
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  select c.id, l.id from customers c cross join lateral (select o.id from orders o where o.customer_id = c.id order by o.total desc limit 2) l where c.country = 'GR'  | ▲ read 300,000 · kept 6,000 · 1.99 ms +2
+-- duckdb: a derived table with GROUP BY, grouped again
+^ Grouping took 92% of the time
+^ Grouping: 19,953 groups expected, 1 found
+  select n, count(*) from (select customer_id, count(*) n from orders group by customer_id) t group by n order by n  | ▲ 20,000 rows · 19.7 ms, 92% +3
+-- duckdb: four tables
+^ Read 400,000 rows of items to keep 572 (400,000 expected): 34% of the time
+^ Read 300,000 rows of orders to keep 429 (60,000 expected): 26% of the time
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  select p.name, sum(i.quantity * p.price) from items i join orders o on o.id = i.order_id join products p on p.id = i.product_id join customers c on c.id = o.customer_id where c.country = 'GR' and o.created between date '2025-03-01' and date '2025-04-01' group by p.name having sum(i.quantity) > 3 order by 2 desc  | ▲ read 400,000 · kept 572 · 2.48 ms, 34% +8
+-- duckdb: comma joins
+^ A join took 40% of the time
+^ Reading items took 29% of the time
+^ Read 300,000 rows of orders to keep 13,200: 23% of the time
+^ Reading items: 400,000 rows expected, 44,000 found
+  select count(*) from items i, orders o, products p where i.order_id = o.id and i.product_id = p.id and p.category = 4 and o.total > 600  | ▲ 17,600 rows · 2.92 ms, 40% +4
+-- duckdb: columns without their table
+^ Read 300,000 rows of orders to keep 6,000 (150,000 expected)
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  select name, total from customers join orders on customer_id = customers.id where country = 'GR' and note = 'a gift'  | ▲ read 300,000 · kept 6,000 · 1.81 ms +2
+-- duckdb: columns without their table, joined to itself through CTEs
+^ Read 300,000 rows of orders to keep 1,500
+^ Read 300,000 rows of orders to keep 1,500
+^ Grouping: 1,304 groups expected, 100 found
+^ Grouping: 1,304 groups expected, 100 found
+  with a as (select customer_id, max(created) last from orders where product_id = 5 group by customer_id), b as (select customer_id, min(created) first from orders where product_id = 6 group by customer_id) select * from a full join b using (customer_id)  | ▲ read 300,000 · kept 1,500 · 1.53 ms +4
+-- duckdb: transitive condition
+^ Read 122,880 rows of orders to keep 99 (60,000 expected)
+^ Read 49,999 rows of orders to keep 99 (9,999 expected)
+  select a.total, b.note from orders a join s2.orders b on a.id = b.id where a.id < 100  | ▲ read 122,880 · kept 99 · 0.147 ms +2
+-- duckdb: transitive condition on one table
+^ Read 122,880 rows of orders to keep 99 (60,000 expected)
+^ Reading orders: 60,000 rows expected, 99 found
+  select a.total, b.note from orders a join orders b on a.id = b.id where a.id < 100  | ▲ read 122,880 · kept 99 · 0.182 ms +2
+-- duckdb: transitive condition, the same columns
+^ Read 122,880 rows of orders to keep 99 (60,000 expected)
+^ Reading orders: 60,000 rows expected, 99 found
+  select a.total + b.total from orders a join orders b on a.id = b.id where a.id < 100
+-- duckdb: DISTINCT
+^ A join took 46% of the time
+^ Grouping took 21% of the time
+^ Reading orders: 300,000 rows expected, 60,000 found
+  select distinct o.customer_id from orders o join items i on i.order_id = o.id where i.quantity = 5 order by 1 limit 100  | ▲ 80,000 rows · 4.67 ms, 46% +4
+-- duckdb: deep nesting
+^ A join took 32% of the time
+^ Read 400,000 rows of items to keep 8,800 (400,000 expected): 31% of the time
+^ Reading orders took 24% of the time
+^ Read 20,000 rows of customers to keep 440 (20,000 expected)
+  select count(*) from customers where id in (select customer_id from orders where id in (select order_id from items where product_id in (select id from products where category = 2)) and total > 800)  | ▲ 6,600 rows · 2.31 ms, 32% +6
+-- duckdb: FULL and RIGHT joins
+^ A join took 62% of the time
+^ A join took 29% of the time
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+  select count(*) from customers c right join orders o on o.customer_id = c.id and c.country = 'GR' full join products p on p.id = o.product_id  | ▲ 300,000 rows · 7.84 ms, 62% +4
+-- duckdb: a self join of three levels in one CTE and out of it
+^ Read 20,000 rows of customers to keep 1 (20,000 expected)
+^ Read 20,000 rows of customers to keep 1
+^ Rec cte: 2,002 rows expected, 1 found
+  with recursive up(id, parent_id, depth) as (select id, parent_id, 0 from customers where id = 19999 union all select c.id, c.parent_id, up.depth + 1 from customers c join up on c.id = up.parent_id) select up.depth, k.name from up join customers k on k.id = up.id  | ▲ read 20,000 · kept 1 · 0.347 ms +2
+-- duckdb: never true
+^ Read 300,000 rows of orders to keep 2,700 (60,000 expected)
+  select a.id from orders a where a.total > 990 union all select b.id from orders b where 1 = 0  | ▲ read 300,000 · kept 2,700 · 1.17 ms
+-- duckdb: a join that is not needed
+^ Read 300,000 rows of orders to keep 300
+^ Read 20,000 rows of customers to keep 20 (20,000 expected)
+  select o.id from orders o left join customers c on c.id = o.customer_id where o.total = 1  | ▲ read 300,000 · kept 300 · 1.82 ms +2
+-- duckdb: a self join that is not needed
+^ Read 20,000 rows of customers to keep 400 (10,000 expected)
+^ Read 20,000 rows of customers to keep 343 (20,000 expected)
+  select a.name from customers a left join customers b on b.id = a.parent_id where a.country = 'GR'  | ▲ read 20,000 · kept 400 · 0.543 ms +2
+-- duckdb: OR over an index
+^ Filter: 60,000 rows expected, 16 found
+  select count(*) from orders o where o.customer_id = 5 or o.id = 77  | 300,000 rows · 0.619 ms
+-- duckdb: a CTE used twice with a condition each
+^ Read 300,000 rows of orders to keep 3,000 (150,000 expected)
+^ Read 300,000 rows of orders to keep 0
+  with t as not materialized (select id, customer_id, total from orders where note = 'a gift') select (select count(*) from t where total > 900), (select count(*) from t where customer_id = 12)  | ▲ read 300,000 · kept 3,000 · 1.34 ms +1
+-- duckdb: aggregates filtered and distinct
+^ Grouping took 45% of the time
+^ Sorting took 41% of the time
+^ Grouping: 150,000 groups expected, 20,000 found
+^ Grouping: 150,000 groups expected, 200 found
+  select product_id, count(distinct customer_id), sum(total) filter (where note = 'x') from orders group by product_id order by 1  | 300,000 rows · 1.4 ms
+-- duckdb: grouping sets
+^ Read 20,000 rows of customers to keep 237 (4,000 expected)
+^ Grouping: 2,000 groups expected, 2 found
+^ Grouping: 2,000 groups expected, 40 found
+  select country, parent_id, count(*) from customers where parent_id < 40 group by grouping sets ((country), (parent_id))  | ▲ read 20,000 · kept 237 · 0.098 ms

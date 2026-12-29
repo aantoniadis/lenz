@@ -209,3 +209,48 @@ fn a_recording_has_no_wrong_mark() {
     println!("{marked} of {own} marked, {} wrong, {} plans", wrong.len(), all.len());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// What stands out and what the lines say, of every recorded plan: `LENZ_WRITE=1` writes them anew, to be read again.
+#[test]
+fn what_stands_out_is_as_it_was_reviewed() {
+    let mut now = String::new();
+    for (r, plan) in recorded(PLANS) {
+        let points = points::points(&plan);
+        let notes = points::notes(&plan, &points, &r.sql);
+        now += &format!("-- {}: {}\n", r.db, r.name);
+        for p in &points { now += &format!("^ {}\n", p.text); }
+        for (n, line) in r.sql.lines().enumerate() { now += &format!("  {line}{}\n", notes.iter().find(|x| x.line == n).map_or(String::new(), |x| format!("  | {}", x.text))); }
+    }
+    if std::env::var_os("LENZ_WRITE").is_some() { std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/golden/points.txt"), &now).unwrap(); return; }
+    for (now, was) in now.split("-- ").zip(include_str!("../golden/points.txt").split("-- ")) { assert_eq!(now, was); }
+}
+
+/// One table's plan as PostgreSQL has it, under `above`, measured or not.
+fn said(plan: &str, measured: bool) -> Vec<String> {
+    let plan = read(Kind::Postgresql, "select * from orders order by total limit 10", &format!("[{{\"Plan\":{plan}}}]"), measured, None, &[]).unwrap();
+    points::points(&plan).into_iter().map(|p| p.text).collect()
+}
+
+#[test]
+fn each_rule_speaks_and_stays_silent() {
+    let read = |expected: u64, real: u64, removed: u64, ms: f64, loops: u64| format!("{{\"Node Type\":\"Seq Scan\",\"Relation Name\":\"orders\",\"Schema\":\"public\",\"Alias\":\"orders\",\"Plan Rows\":{expected},\"Actual Rows\":{real},\"Actual Loops\":{loops},\"Rows Removed by Filter\":{removed},\"Actual Total Time\":{ms}}}");
+    let over = |name: &str, more: &str, expected: u64, real: u64, ms: f64, under: &str| format!("{{\"Node Type\":\"{name}\",{more}\"Plan Rows\":{expected},\"Actual Rows\":{real},\"Actual Loops\":1,\"Actual Total Time\":{ms},\"Plans\":[{under}]}}");
+    // Under 5 ms the times say nothing.
+    assert_eq!(said(&read(50, 50, 0, 4.9, 1), true), [""; 0]);
+    assert_eq!(said(&read(50, 50, 0, 5.1, 1), true), ["Reading orders took 100% of the time"]);
+    // Read much to keep little, whatever the time.
+    assert_eq!(said(&read(400, 499, 9_501, 1.0, 1), true), ["Read 10,000 rows of orders to keep 499"]);
+    assert_eq!(said(&read(400, 500, 9_500, 1.0, 1), true), [""; 0]);
+    // Five times and a thousand rows off.
+    assert_eq!(said(&read(1_250, 250, 0, 1.0, 1), true), ["Reading orders: 1,250 rows expected, 250 found"]);
+    assert_eq!(said(&read(1_249, 250, 0, 1.0, 1), true), [""; 0]);
+    assert_eq!(said(&read(1_300, 301, 0, 1.0, 1), true), [""; 0]);
+    // A limit stops what is under it, up to the first that takes in all.
+    let stopped = over("Limit", "", 10, 10, 1.0, &read(20_000, 10, 0, 0.9, 1));
+    assert_eq!(said(&stopped, true), [""; 0]);
+    let sorted = over("Limit", "", 10, 10, 9.0, &over("Sort", "\"Sort Key\":[\"total\"],\"Sort Space Type\":\"Disk\",\"Sort Space Used\":49152,", 20_000, 10, 8.9, &read(20_000, 2_000, 0, 1.0, 1)));
+    assert_eq!(said(&sorted, true), ["Sorting took 88% of the time", "The sort did not fit in memory: 48 MB on disk", "Reading orders: 20,000 rows expected, 2,000 found"]);
+    // Expected numbers alone.
+    assert_eq!(said(&read(9_999, 0, 0, 0.0, 1), false), [""; 0]);
+    assert_eq!(said(&read(10_000, 0, 0, 0.0, 1), false), ["Reads the whole of orders: 10,000 rows expected"]);
+}

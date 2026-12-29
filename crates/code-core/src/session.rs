@@ -319,6 +319,8 @@ pub enum Command {
     SetHostStatus(String),
     /// The run controls the host puts in the gutter of the file at `path`, in place of test controls; empty: none.
     SetHostRuns { path: PathBuf, runs: Vec<crate::host::HostRun> },
+    /// What the host says at the ends of the lines of the file at `path`, at most one for a line; empty: nothing.
+    SetHostNotes { path: PathBuf, notes: Vec<crate::host::HostNote> },
     /// The folder the host's agents start in: that of the active file's connection. None: the open folder.
     SetHostPlace(Option<PathBuf>),
     /// Puts these lines of a file, if any, into the prompt of the agent used last, and the user where that prompt is.
@@ -2696,6 +2698,8 @@ pub struct State {
     host_warn: Vec<PathBuf>,
     /// The host's run controls per file, by line, and the last one clicked: a count of clicks, its file and line.
     host_runs: std::collections::HashMap<PathBuf, Vec<crate::host::HostRun>>,
+    /// By line.
+    host_notes: std::collections::HashMap<PathBuf, Vec<crate::host::HostNote>>,
     host_run_click: Option<(u64, PathBuf, usize)>,
     host_place: Option<PathBuf>,
     /// The start screen's keyboard selection (see [`State::start_selected`]).
@@ -3474,6 +3478,18 @@ impl State {
     pub fn host_run_click(&self) -> Option<(u64, &Path, usize)> {
         self.host_run_click.as_ref().map(|(n, path, line)| (*n, path.as_path(), *line))
     }
+    /// What the host says at the ends of `tab`'s lines, by line.
+    pub fn host_notes(&self, tab: &Tab) -> &[crate::host::HostNote] {
+        if self.host_notes.is_empty() { return &[]; }
+        self.host_notes.get(&tab.source).map_or(&[], Vec::as_slice)
+    }
+
+    /// What the host says at the end of `line`.
+    pub fn host_note(&self, tab: &Tab, line: usize) -> Option<&crate::host::HostNote> {
+        let notes = self.host_notes(tab);
+        notes.get(notes.binary_search_by_key(&line, |n| n.line).ok()?)
+    }
+
     /// Tab `id`'s run controls from the host, when it supplied any for its file.
     pub(crate) fn host_runs(&self, id: TabId) -> Option<&[crate::host::HostRun]> {
         let tab = self.tabs.iter().find(|t| t.id == id)?;
@@ -4543,6 +4559,7 @@ impl Session {
                 host_status: String::new(),
                 host_warn: Vec::new(),
                 host_runs: Default::default(),
+                host_notes: Default::default(),
                 host_run_click: None,
                 host_place: None,
                 start_selected: 0,
@@ -6506,6 +6523,7 @@ impl Session {
                     // Lenz Code's own again: nothing the host supplied stays.
                     let s = &mut self.state;
                     (s.host_sql, s.host_runs, s.host_mark, s.host_warn, s.host_run_click) = Default::default();
+                    s.host_notes.clear();
                     s.host_status.clear();
                     s.host_place = None;
                 }
@@ -6534,6 +6552,12 @@ impl Session {
             Command::SetHostRuns { path, runs } => {
                 let changed = self.state.host_runs.get(&path).map_or(!runs.is_empty(), |old| *old != runs);
                 if runs.is_empty() { self.state.host_runs.remove(&path); } else { self.state.host_runs.insert(path, runs); }
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostNotes { path, mut notes } => {
+                notes.sort_by_key(|n| n.line);
+                let changed = self.state.host_notes.get(&path).map_or(!notes.is_empty(), |old| *old != notes);
+                if notes.is_empty() { self.state.host_notes.remove(&path); } else { self.state.host_notes.insert(path, notes); }
                 Effect { repaint: changed, ..Effect::default() }
             }
             Command::SetHostMark { path, range } => {

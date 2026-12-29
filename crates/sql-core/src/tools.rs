@@ -218,9 +218,10 @@ impl Sql {
 
     /// Asks for the values of a run's bind parameters `names`, offering the ones typed last.
     pub(crate) fn ask_parameters(&mut self, waiting: Waiting, names: Vec<String>) {
+        let explain = waiting.mode == crate::Mode::Explain;
         let fields = names.into_iter().map(|n| PromptField { value: self.params.get(&n).cloned().unwrap_or_default(), label: n, choices: Vec::new() }).collect();
         self.dialog = Some(Dialog::Prompt(Prompt { kind: PromptKind::Parameters(waiting), title: "Bind Parameters".into(),
-            note: "Type each value as SQL: 42, 'text', NULL. The statement runs with them in its text.".into(), fields, focus: 0, submit: "Run" }));
+            note: if explain { "Type each value as SQL: 42, 'text', NULL. The statement is explained with them in its text." } else { "Type each value as SQL: 42, 'text', NULL. The statement runs with them in its text." }.into(), fields, focus: 0, submit: if explain { "Explain" } else { "Run" } }));
     }
 
     pub(crate) fn ask_snippet_name(&mut self, editor: &Session) {

@@ -38,7 +38,7 @@ fn a_comparison_shows_its_kinds_by_clicks_and_keys_and_matches_as_asked(cx: &mut
     f.v.simulate_resize(size(px(1200.0), px(900.0)));
     draw(&mut f.v);
     // The counts, "Matched by id" and "Every difference counts" are buttons; a count shows its rows, again all of them.
-    let gone = read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().shown().unwrap().diff.as_ref().unwrap().chips().iter().position(|c| c.step == Some(Step::Show(Some(Sign::Gone))))).unwrap();
+    let gone = read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().shown().unwrap().diff.as_ref().unwrap().chips().iter().position(|c| c.command == Some(Command::Diff(Step::Show(Some(Sign::Gone)))))).unwrap();
     let gone: &'static str = format!("diff-chip-{gone}").leak();
     click(&mut f, gone);
     assert_eq!(listed(&mut f), 2);

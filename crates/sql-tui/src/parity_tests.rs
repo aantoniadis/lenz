@@ -1038,7 +1038,7 @@ fn a_dashboard_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
 /// What both must agree on of a comparison: what is counted, matched by and left out, each shown row's cells, and the dialog.
 fn diffed(sql: &Sql, session: &Session) -> impl PartialEq + std::fmt::Debug + use<> {
     let s = sql.results(session).and_then(|r| r.shown()).expect("a result");
-    let diff = s.diff.as_ref().map(|d| (d.verdict(), d.chips().into_iter().map(|c| (c.label, c.on)).collect::<Vec<_>>()));
+    let diff = s.diff.as_ref().map(|d| (d.verdict(), s.chips().into_iter().map(|c| (c.label, c.on)).collect::<Vec<_>>()));
     let cells: Vec<Vec<_>> = s.order.iter().map(|&r| (0..s.rows.columns().len()).map(|c| (s.shown_value(r, c).cloned(), s.was(r, c).cloned(), s.mark(r, c))).collect()).collect();
     ((s.title(), diff, cells), (s.cursor, s.view.sort, s.view.filter.clone()), (sql.area(), sql.notice().map(untimed)), sql.checklist(session).map(|c| c.1))
 }
@@ -1094,4 +1094,63 @@ fn a_comparison_of_two_results_ends_alike_in_both_adapters(cx: &mut TestAppConte
     let text = std::fs::read_to_string(gui_file).unwrap();
     assert_eq!(text.lines().next().map(str::trim_end), Some("change,id,city before,city after,total before,total after"));
     assert_eq!((text.lines().count(), &text), (6, &std::fs::read_to_string(tui_file).unwrap()));
+}
+
+/// What both must agree on of a plan: its tab, its steps, what stands out, and what it says on the statement's lines.
+fn explained(sql: &Sql, session: &Session) -> impl PartialEq + std::fmt::Debug + use<> {
+    let state = session.state();
+    let tab = state.active().expect("a file");
+    let s = sql.results(session).and_then(|r| r.shown()).expect("a result");
+    let cells: Vec<Vec<_>> = s.order.iter().map(|&r| (0..s.rows.columns().len()).map(|c| s.shown_value(r, c).cloned()).collect()).collect();
+    ((s.title(), untimed(s.summary()), s.chips().into_iter().map(|c| (c.label, c.on)).collect::<Vec<_>>(), s.lines(9), cells), (s.cursor, s.view.sort), (sql.area(), sql.notice().map(untimed), sql.dialog().is_some()),
+        (state.host_notes(tab).to_vec(), state.host_mark(tab), state.selection().map(|s| s.head)))
+}
+
+#[gpui::test]
+fn a_plan_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    const DATA: &str = "create table o(id integer primary key, c integer, note text); create table c(id integer primary key, name text); create index oc on o(c);";
+    let space = || {
+        let dir = folder(Some(DATA));
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, "select c.name, o.note\nfrom c\njoin o on o.c = c.id\norder by o.note;\n").unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let (base, path) = (gui_dir.path().to_owned(), gui_console.clone());
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(1100.0), px(900.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    use KeyCode as K;
+    let none = KeyModifiers::NONE;
+    let typed = |text: &str| text.chars().map(|c| (K::Char(c), none)).collect::<Keys>();
+    let steps: Vec<(&str, Keys)> = vec![
+        ("explain", vec![]), ("down", vec![(K::Down, none)]), ("g", typed("g")), ("f6", vec![(K::F(6), none)]), ("n", typed("n")), ("m", typed("m")), ("n", typed("n")), ("s", typed("s")), ("s", typed("s")), ("s", typed("s")),
+        ("t", typed("t")), ("escape", vec![(K::Esc, none)]), ("end", vec![(K::End, none)]), ("g", typed("g")), ("enter", vec![(K::Enter, none)]), ("ctrl-z", vec![(K::Char('z'), KeyModifiers::CONTROL)]),
+    ];
+    for (n, (gui_key, tui_key)) in steps.into_iter().enumerate() {
+        match gui_key {
+            "explain" => {
+                let at = sql_core::MENU.iter().position(|c| *c == sql_core::Command::ExplainPlan).unwrap();
+                gui.v.simulate_keystrokes(&std::iter::once("f7").chain(std::iter::repeat_n("down", at)).chain(["enter"]).collect::<Vec<_>>().join(" "));
+                tui_keys(&mut tui, &std::iter::once(K::F(7)).chain(std::iter::repeat_n(K::Down, at)).chain([K::Enter]).map(|k| (k, none)).collect::<Vec<_>>());
+            }
+            key if key.chars().count() == 1 => gui.v.simulate_input(key),
+            key => gui.v.simulate_keystrokes(key),
+        }
+        tui_keys(&mut tui, &tui_key);
+        let made = |sql: &Sql, session: &Session| !sql.busy() && sql.results(session).and_then(|r| r.shown()).is_some_and(|s| s.plan.is_some() && s.state == sql_core::State::Done);
+        gui.until(move |w, cx| made(w.sql(), w.session(cx)));
+        settle_until(&mut tui, move |app| made(&app.sql, app.editor.session()));
+        crate::tests::screen(&mut tui, 150, 44);
+        let g = gui.window.read_with(&gui.v, |w, cx| format!("{:#?}", explained(w.sql(), w.session(cx)))).unwrap();
+        let t = format!("{:#?}", explained(&tui.sql, tui.editor.session()));
+        assert!(g == t, "after step {n}, {gui_key}:\n{}", g.lines().zip(t.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("GUI {a}\nTUI {b}")).collect::<Vec<_>>().join("\n"));
+    }
 }

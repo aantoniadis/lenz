@@ -11,8 +11,11 @@ use crate::connections::Kind;
 mod duckdb;
 mod plain;
 pub(crate) mod place;
+mod points;
 mod postgres;
 pub(crate) mod sources;
+pub mod tab;
+mod text;
 #[cfg(test)]
 mod tests;
 
