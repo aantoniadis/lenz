@@ -78,3 +78,53 @@ fn an_agent_stands_beside_the_editor_and_its_results_and_keeps_its_keys(cx: &mut
     draw(&mut f.v);
     assert_eq!(f.v.debug_bounds("pane").unwrap(), all);
 }
+
+/// An agent's call, which goes on while the window is driven.
+fn calls(f: &mut Fixture, given: serde_json::Value) -> std::thread::JoinHandle<(String, bool)> {
+    use lenz_agent::companion::stand_in::{self, Claude};
+    let env = read(f, |w, cx| w.session(cx).claude_env_for_test());
+    std::thread::spawn(move || {
+        let claude = Claude::start(&env, 1).unwrap();
+        let (port, token) = claude.address();
+        stand_in::tool(port, &token, "show_result", &given).unwrap()
+    })
+}
+
+#[gpui::test]
+fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_elsewhere(cx: &mut TestAppContext) {
+    let mut f = made(cx, Some(NUMBERS), None, with_claude);
+    f.v.simulate_resize(size(px(1400.0), px(800.0)));
+    console(&mut f, "select x from t;", 3);
+    let given = |title: &str| serde_json::json!({ "title": title, "sql": "select x, x * 2 as y from t", "assumptions": ["Every row counts"], "chart": { "kind": "bar", "x": "x", "y": ["y"] } });
+    let text = |w: &SqlWindow, cx: &gpui::App| { let s = w.session(cx).state(); s.active().and_then(|t| s.view(t.id())).and_then(|v| { let snap = v.snapshot(); snap.copy_range(0..snap.len_bytes()) }).unwrap_or_default() };
+    let call = calls(&mut f, given("Doubles"));
+    settle(&mut f, |w, _| w.sql.answer_waiting().is_some() && call.is_finished());
+    let (said, refused) = call.join().unwrap();
+    assert!(!refused && said.contains("opens it from the status bar"), "{said}");
+    assert!(read(&mut f, text).starts_with("select x") && f.v.debug_bounds("answer").is_none());
+    click(&mut f, "status-answer");
+    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).is_some_and(|s| s.plot.is_some()));
+    assert!(read(&mut f, text).starts_with("-- Doubles\n-- Assumes: Every row counts\n") && read(&mut f, |w, _| w.sql.area()) == Area::Results);
+    assert!(f.v.debug_bounds("status-answer").is_none());
+    assert_eq!(read(&mut f, |w, cx| w.session(cx).state().top_line()), 0, "the block is in view");
+    // The chart stands under the answer's line.
+    let (answer, pane) = (f.v.debug_bounds("answer").unwrap(), f.v.debug_bounds("pane").unwrap());
+    assert!(answer.left() >= pane.left() && answer.right() <= pane.right() && answer.top() > pane.top(), "{answer:?} {pane:?}");
+    click(&mut f, "answer");
+    assert!(read(&mut f, |w, _| matches!(w.sql.dialog(), Some(Dialog::Pages { pages, .. }) if pages[0].text.contains("• Every row counts"))));
+    f.v.simulate_keystrokes("escape");
+    // As a table, its last row is above the pane's edge with the line there too.
+    f.window.update(&mut f.v, |w, window, cx| w.command(Command::ShowTable, window, cx)).unwrap();
+    for (w, h) in [(420.0, 300.0), (240.0, 160.0), (80.0, 40.0), (1400.0, 800.0)] { f.v.simulate_resize(size(px(w), px(h))); draw(&mut f.v); }
+
+    // In the agent's panel it comes by itself, and the keys stay the agent's.
+    run(&mut f, CommandId::StartClaudeCode);
+    settle(&mut f, |w, cx| keys_are_the_agents(w, cx) && w.session(cx).state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
+    let call = calls(&mut f, given("Again"));
+    settle(&mut f, |w, cx| call.is_finished() && text(w, cx).contains("-- Again\n"));
+    let (said, refused) = call.join().unwrap();
+    assert!(!refused && said.contains("The user sees “Again” now"), "{said}");
+    assert!(read(&mut f, keys_are_the_agents) && read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().statements.len()) == 2);
+    f.v.simulate_input("more");
+    settle(&mut f, |w, cx| agent_text(w, cx).contains("more"));
+}

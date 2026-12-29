@@ -32,6 +32,9 @@ gpui_platform = { workspace = true, features = ["font-kit"] }
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
+# A stand-in for an agent that calls Lenz SQL's tools.
+lenz-agent = { path = "../agent", features = ["test-support"] }
+serde_json = "1"
 sql-core = { path = "../sql-core", default-features = false, features = ["test-support"] }
 lenz-gpui = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use crate::{chart::{Chart, Plot}, export, mark::Marked, result::{Only, Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
+use crate::{answer::{ANSWERED, Answer}, chart::{Chart, Plot}, export, mark::Marked, result::{Column, Only, Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
 
 /// Why a result kept through a run of its file cannot reach its table or fetch.
 pub(crate) const EARLIER: &str = "Kept from an earlier run";
@@ -64,6 +64,8 @@ pub struct Statement {
     pub earlier: bool,
     /// When it was run.
     pub at: Instant,
+    /// What an agent said of it, when it is an agent's.
+    pub answer: Option<Box<Answer>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +82,7 @@ pub enum State {
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String, at: Instant) -> Self {
         Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at }
+            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None }
     }
 
     /// Its file runs again while it is kept: its rows, view and chart stay, and nothing reaches its table any more.
@@ -94,6 +96,34 @@ impl Statement {
             self.reorder();
         }
     }
+
+    /// Its first page (with `columns`) or a later one; whether more can be fetched and held.
+    pub(crate) fn page(&mut self, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration) -> bool {
+        if let Some(columns) = columns {
+            self.rows = Rows::new(columns);
+            (self.state, self.elapsed, self.changes) = (State::Done, Some(elapsed), changes);
+        } else {
+            self.fetched = Some(self.fetched.unwrap_or_default() + elapsed);
+            self.fetching = false;
+        }
+        let keep = self.rows.add(rows, more);
+        self.reorder();
+        keep
+    }
+
+    /// A fetch that failed or was stopped: the rows fetched stay. What to say of it.
+    pub(crate) fn fetch_failed(&mut self, error: &str) -> String {
+        (self.fetching, self.fetch_all) = (false, false);
+        self.rows.end();
+        match crate::restarted(error) {
+            Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
+            None if error.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
+            None => error.to_owned(),
+        }
+    }
+
+    /// Why what needs the session of the user's own run cannot reach its table, if not.
+    pub(crate) fn unlinked(&self) -> Option<&'static str> { if self.earlier { Some(EARLIER) } else { self.answer.as_ref().map(|_| ANSWERED) } }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
     pub(crate) fn reorder(&mut self) {
@@ -132,8 +162,9 @@ impl Statement {
         self.edits.cells.get(&(row, column)).or_else(|| self.rows.rows().get(row)?.get(column))
     }
 
-    /// The tab's title: its table's name for a plain SELECT of one table, else its text on one line.
+    /// The tab's title: an answer's, its table's name for a plain SELECT of one table, else its text on one line.
     pub fn title(&self) -> String {
+        if let Some(answer) = &self.answer { return format!("{} {}", answer.mark, answer.title); }
         if let Some(source) = &self.source { return source.table.name().to_owned(); }
         self.sql.split_whitespace().collect::<Vec<_>>().join(" ")
     }
@@ -195,7 +226,7 @@ impl Statement {
     /// Why its rows do not edit their table, or `None` when they do.
     pub fn read_only(&self) -> Option<&'static str> {
         match (&self.source, &self.edit) {
-            _ if self.earlier => Some(EARLIER),
+            _ if self.unlinked().is_some() => self.unlinked(),
             (_, Some(e)) => e.key.as_ref().err().copied(),
             (Some(_), None) => Some(self.edit_error.unwrap_or("Its table is being described")),
             (None, None) => Some(crate::table::NO_SOURCE),

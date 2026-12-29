@@ -143,6 +143,11 @@ impl SqlWindow {
             .child(self.tool("panel-switch", glyphs::DATABASE, "Database", Command::TogglePanel, Look { on: shown, small: true, ..Look::default() }, palette, cx))
             .child(div().flex().flex_1().min_w(px(0.0)).h_full()
                 .when(!message.is_empty(), |d| d.child(item("status-message", message, CommandId::StatusDetails, cx).text_color(color(chrome.ink.normal)))))
+            .children(self.sql.answer_waiting().map(|text| div().id("status-answer").debug_selector(|| "status-answer".into()).px(px(7.0 * k)).h_full().flex().items_center().min_w(px(0.0)).max_w(gpui::relative(0.4))
+                .overflow_hidden().whitespace_nowrap().cursor_pointer().text_color(color(palette.accent)).hover(|d| d.text_color(color(chrome.ink.strong)))
+                .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(text))
+                .tooltip(tip_view(Command::ShowAnswer.label().into(), palette))
+                .on_click(cx.listener(|this, _, window, cx| this.command(Command::ShowAnswer, window, cx)))))
             .children(running.map(|text| div().debug_selector(|| "status-run".into()).flex_none().px(px(7.0 * k)).whitespace_nowrap().text_color(color(chrome.ink.normal)).child(text)))
             .when(!position.is_empty(), |d| d.child(item("status-position", position, CommandId::GoToLine, cx).flex_none().min_w(px(room + 14.0 * k))))
     }

@@ -11,4 +11,8 @@ impl Sql {
     pub(crate) fn agent_status(&self) -> Option<String> { None }
     pub(crate) fn agent_ready(&self, _: &Command, _: &Session) -> Ready { Err("This build of Lenz SQL has no AI Features") }
     pub(crate) fn agent_run(&mut self, _: &Command, _: &Session) {}
+    pub(crate) fn agent_fetch(&mut self, _: u64, _: u64, _: u64) {}
+    pub(crate) fn agent_stop_fetch(&mut self, _: u64, _: u64) {}
+    pub fn answer_waiting(&self) -> Option<String> { None }
+    pub(crate) fn agent_close(&self, _: u64) {}
 }

@@ -370,7 +370,9 @@ impl Session {
             Event::Problems(None, reply) => reply.send(self.all_problems()),
             Event::Problems(Some(file), reply) => self.claude_problems(file, disk, reply),
         }
-        Effect { repaint: self.claude_status() != before, ..Effect::default() }
+        // A host looks after a change only: a word that waits for it is one.
+        let told = !self.companion.words.get_mut().unwrap_or_else(PoisonError::into_inner).is_empty();
+        Effect { repaint: told || self.claude_status() != before, ..Effect::default() }
     }
 
     /// Puts the model of the agent in `tab` into its title, or takes it out.

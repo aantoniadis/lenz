@@ -758,10 +758,12 @@ impl SqlWindow {
             || self.sql.results(session).and_then(Results::shown).is_some_and(|s| !s.edits.is_empty() || s.plot.is_some() && s.mark.is_some() && !self.marking || s.view.only.is_some())
     }
 
-    /// The grid rows the pane has room for: under its heading, an open transaction's row and the grid's header, and
+    /// The grid rows the pane has room for: under its heading, an open transaction's row, an answer's and the grid's header, and
     /// above its last row.
     fn rows_shown(&self, cx: &App) -> usize {
-        let heads = 1.0 + f32::from(u8::from(self.sql.transaction(self.session(cx)).is_some())) + f32::from(u8::from(self.footer(cx)));
+        let one = |shows: bool| f32::from(u8::from(shows));
+        let answer = self.sql.results(self.session(cx)).and_then(Results::shown).is_some_and(|s| s.answer.is_some());
+        let heads = 1.0 + one(self.sql.transaction(self.session(cx)).is_some()) + one(self.footer(cx)) + one(answer);
         ((self.pane_h - heads * self.head_h()) / self.grid_h() - 1.0).floor().max(1.0) as usize
     }
 
@@ -1813,6 +1815,14 @@ impl SqlWindow {
             }
             None => div().child(header),
         };
+        // An agent's answer says what it takes for granted, and opens in full.
+        let header = header.flex().flex_col().children(shown.and_then(|s| s.answer.as_ref()).map(|answer| {
+            div().id("answer").debug_selector(|| "answer".into()).h(px(self.head_h())).flex_none().flex().items_center().px(px(12.0 * k)).gap(px(8.0 * k)).cursor_pointer()
+                .border_b_1().border_color(color(chrome.line)).text_size(self.small()).text_color(color(chrome.ink.secondary)).hover(move |d| d.bg(color(chrome.hover)))
+                .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(answer.line()))
+                .child(div().flex_none().text_color(color(chrome.ink.normal)).child(Command::AboutAnswer.label()))
+                .on_click(cx.listener(|this, _, window, cx| this.command(Command::AboutAnswer, window, cx)))
+        }));
         let body = div().flex_1().min_h(px(0.0)).flex().flex_col().overflow_hidden();
         let Some(s) = shown else {
             let hint = format!("{} runs the statement at the caret · {} runs the file · {} SQL commands",

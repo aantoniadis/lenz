@@ -121,6 +121,13 @@ impl App {
             text(buf, x, area.y, end, &label, base.add_modifier(Modifier::BOLD));
             end = x.saturating_sub(3).max(from);
         }
+        if let Some(answer) = self.sql.answer_waiting() {
+            let label = fit(&answer, end.saturating_sub(from) / 2);
+            let x = end - label.width() as u16;
+            text(buf, x, area.y, end, &label, base.fg(Color::from_u32(p.accent)).add_modifier(Modifier::BOLD));
+            at.push((Rect { x, width: label.width() as u16, ..area }, Press::Sql(Command::ShowAnswer)));
+            end = x.saturating_sub(3).max(from);
+        }
         let message = session.status_message();
         let free = end.saturating_sub(from);
         let keys = self.area_keys();

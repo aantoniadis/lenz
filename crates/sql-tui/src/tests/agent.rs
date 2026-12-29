@@ -87,3 +87,54 @@ fn an_agent_stands_beside_the_editor_and_its_results_and_keeps_its_keys() {
     screen(&mut app, 160, 40);
     assert_eq!(app.pane_at, all);
 }
+
+/// An agent's call, which goes on while the app is driven.
+fn calls(app: &mut App, given: serde_json::Value) -> std::thread::JoinHandle<(String, bool)> {
+    use lenz_agent::companion::stand_in::{self, Claude};
+    let env = app.editor.session().claude_env_for_test();
+    std::thread::spawn(move || {
+        let claude = Claude::start(&env, 1).unwrap();
+        let (port, token) = claude.address();
+        stand_in::tool(port, &token, "show_result", &given).unwrap()
+    })
+}
+
+#[test]
+fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_elsewhere() {
+    let (_dir, mut app) = with_claude("select x from t;\n");
+    let given = |title: &str| serde_json::json!({ "title": title, "sql": "select x, x * 2 as y from t", "assumptions": ["Every row counts"], "chart": { "kind": "bar", "x": "x", "y": ["y"] } });
+    screen(&mut app, 160, 40);
+    let call = calls(&mut app, given("Doubles"));
+    settle_until(&mut app, |a| a.sql.answer_waiting().is_some() && call.is_finished());
+    let (said, refused) = call.join().unwrap();
+    assert!(!refused && said.contains("opens it from the status bar"), "{said}");
+    let rows = screen(&mut app, 160, 40);
+    let bar = rows.last().unwrap();
+    let x = bar.find("✻ New answer: Doubles").map(|at| bar[..at].chars().count()).unwrap_or_else(|| panic!("{bar}"));
+    assert!(active_text(&app).starts_with("select x"));
+    click(&mut app, x as u16 + 3, 39);
+    let shown = |a: &App| a.sql.results(a.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.plot.is_some());
+    settle_until(&mut app, shown);
+    let rows = screen(&mut app, 160, 40);
+    assert!(active_text(&app).starts_with("-- Doubles\n-- Assumes: Every row counts\n") && app.sql.area() == Area::Results, "{rows:#?}");
+    assert!(shows(&rows, "✻ Doubles") && shows(&rows, "✻ Claude assumes: Every row counts") && !rows.last().unwrap().contains("New answer"), "{rows:#?}");
+    assert!(shows(&rows, "-- Assumes: Every row counts") && app.editor.session().state().top_line() == 0, "the block is in view: {rows:#?}");
+    click_control(&mut app, &Command::AboutAnswer);
+    let rows = screen(&mut app, 160, 40);
+    assert!(shows(&rows, "• Every row counts") && shows(&rows, "About This Answer"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Esc]);
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+
+    // In the agent's panel it comes by itself, and the keys stay the agent's.
+    app.editor.0.run(CommandId::StartClaudeCode);
+    screen(&mut app, 160, 40);
+    settle_until(&mut app, |a| keys_are_the_agents(a) && a.editor.session().state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
+    let call = calls(&mut app, given("Again"));
+    settle_until(&mut app, |a| call.is_finished() && active_text(a).contains("-- Again\n"));
+    let (said, refused) = call.join().unwrap();
+    assert!(!refused && said.contains("The user sees “Again” now"), "{said}");
+    assert!(keys_are_the_agents(&app) && app.sql.results(app.editor.session()).unwrap().statements.len() == 2);
+    screen(&mut app, 160, 40);
+    keys(&mut app, &"more".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    settle_until(&mut app, |a| agent_text(a).contains("more"));
+}

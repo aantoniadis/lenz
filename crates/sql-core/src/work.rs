@@ -224,7 +224,7 @@ impl Sql {
             Command::DiscardEdits => shown.filter(|s| !s.edits.is_empty() || s.edits.typing.is_some()).map(|_| ()).ok_or(NO_EDITS),
             Command::CountRows => {
                 let s = shown.filter(|s| !s.rows.columns().is_empty()).ok_or("No result to count")?;
-                if s.earlier { return Err(crate::statement::EARLIER); }
+                if let Some(why) = s.unlinked() { return Err(why); }
                 if !export::plain_read(&s.sql) { return Err("Only a plain read (SELECT, VALUES) is counted"); }
                 if self.reads.values().any(|r| matches!(r, Reading::Count { statement } if *statement == s.id)) { return Err("Counting…"); }
                 match self.result_link(editor) {

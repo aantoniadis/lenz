@@ -1302,7 +1302,18 @@ impl App {
             let bg = Color::from_u32(mix(p.header_bg, p.accent, 0.3));
             for x in head.left()..head.right() { if let Some(cell) = buf.cell_mut((x, head.y)) && cell.bg == Color::from_u32(p.header_bg) { cell.set_bg(bg); } }
         }
-        let content = Rect { y: area.y + 1, height: area.height.saturating_sub(1 + u16::from(foot)), ..area };
+        // An agent's answer says what it takes for granted, and opens in full; a pane too low for it keeps its rows.
+        let answer = s.answer.as_ref().filter(|_| area.height >= 5);
+        if let Some(answer) = answer {
+            let at = row(area, 1);
+            let more = format!(" {} ", Command::AboutAnswer.label());
+            let more_w = if usize::from(at.width) >= more.width() + 24 { more.width() as u16 } else { 0 };
+            put(buf, at, &format!(" {}", clip(&answer.line(), usize::from((at.width - more_w).saturating_sub(2)))), base.fg(Color::from_u32(p.dim)));
+            put(buf, Rect { x: at.right() - more_w, width: more_w, ..at }, &more, parts::on(p));
+            controls_at.push((at, Command::AboutAnswer));
+        }
+        let above = 1 + u16::from(answer.is_some());
+        let content = Rect { y: area.y + above, height: area.height.saturating_sub(above + u16::from(foot)), ..area };
         let mut grid = None;
         self.cells_at.clear();
         let mut plot_at = None;

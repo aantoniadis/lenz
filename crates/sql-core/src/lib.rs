@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod answer;
 pub mod chart;
 pub mod compare;
 pub mod connections;
@@ -482,6 +483,10 @@ pub enum Command {
     AllowFolder,
     /// Show the target connection's rows to agents, or keep them.
     AgentRows,
+    /// Bring the agents' answers that wait to the front.
+    ShowAnswer,
+    /// The shown answer's title, assumptions and SQL, and the queries the agent ran before it.
+    AboutAnswer,
     /// Collapse every node of the Database panel but the connections.
     CollapseAll,
     /// A new row in the shown result's table, its values typed then inserted on Apply.
@@ -571,7 +576,7 @@ pub const MENU: &[Command] = &[
 ];
 
 /// The commands about agents, before [`MENU`]'s last group while AI Features are on.
-pub const AGENT_MENU: &[Command] = &[Command::StopAgentQuery, Command::AgentRows, Command::AllowFolder];
+pub const AGENT_MENU: &[Command] = &[Command::ShowAnswer, Command::AboutAnswer, Command::StopAgentQuery, Command::AgentRows, Command::AllowFolder];
 
 /// The heading [`MENU`]'s commands are grouped under, in the menu's order.
 pub fn menu_group(command: &Command) -> &'static str {
@@ -587,7 +592,7 @@ pub fn menu_group(command: &Command) -> &'static str {
             | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
         Command::History | Command::Snippets | Command::SaveSnippet => "Library",
-        Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder => "Agents",
+        Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
     }
@@ -735,6 +740,8 @@ impl Command {
             Command::MoveMark { .. } => "Move Chart Mark",
             Command::ShowTheseRows => "Show These Rows",
             Command::KeepResult => "Keep / Let Go of Result",
+            Command::ShowAnswer => "Show Agent's Answer",
+            Command::AboutAnswer => "About This Answer",
             Command::StopAgentQuery => "Stop Agent Query",
             Command::AllowFolder => "Allow This Folder",
             Command::AgentRows => "Show / Hide Rows from Agents",
@@ -1677,7 +1684,7 @@ impl Sql {
     /// Connection gave the file another.
     fn result_link(&self, editor: &Session) -> Option<&Link> {
         let results = self.results(editor)?;
-        if results.shown().is_some_and(|s| s.earlier) { return None; }
+        if results.shown().is_some_and(|s| s.unlinked().is_some()) { return None; }
         let name = &results.connection;
         self.links.iter().find(|l| &l.connection.name == name)
     }
@@ -1695,7 +1702,7 @@ impl Sql {
         if l.tx != Tx::None { return Err(IN_TRANSACTION); }
         if self.comparing.is_some() || self.data_compare.is_some() { return Err(WORKING); }
         if l.catalog.is_some() && (self.run.is_some() || self.exporting.is_some() || !self.reads.is_empty() || self.applying.is_some()
-            || self.importing.is_some() || self.diagramming.is_some() || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))) { return Err(WORKING); }
+            || self.importing.is_some() || self.diagramming.is_some() || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching && s.answer.is_none()))) { return Err(WORKING); }
         Ok(())
     }
 
@@ -1880,10 +1887,10 @@ impl Sql {
             Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
                 || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
             Command::Stop => Err("Nothing is running"),
-            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows => self.agent_ready(command, editor),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer => self.agent_ready(command, editor),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
-                Some(s) if s.rows.more && self.result_link(editor).is_some() => Ok(()),
+                Some(s) if s.rows.more && (s.answer.is_some() || self.result_link(editor).is_some()) => Ok(()),
                 Some(s) if s.earlier && s.rows.cut => Err(statement::EARLIER),
                 Some(s) if s.rows.cut => Err("The database stopped reading this result: run it again"),
                 Some(s) if s.rows.truncated => Err("This result reached its bound of 200,000 rows or 64 MiB"),
@@ -2076,7 +2083,7 @@ impl Sql {
                 self.dialog = Some(Dialog::Connections { selected, to });
             }
             Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add().with_agents(self.ai))),
-            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows => self.agent_run(&command, editor.session()),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer => self.agent_run(&command, editor.session()),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) => {
                 let Some(Dialog::Form(form)) = &mut self.dialog else { return Effect::None };
                 match command {
@@ -2272,8 +2279,9 @@ impl Sql {
                 let link = self.result_link(editor.session()).map(|l| l.serial);
                 if let Some(s) = self.shown_mut(editor.session()) {
                     (s.fetching, s.fetch) = (true, serial);
-                    let (id, fetch) = (s.id, s.fetch);
-                    if let Some(link) = link.and_then(|serial| self.links.iter().find(|l| l.serial == serial)) { link.db.fetch(id, fetch); }
+                    let (id, fetch, session) = (s.id, s.fetch, s.answer.as_ref().map(|a| a.session));
+                    if let Some(session) = session { self.agent_fetch(session, id, fetch); }
+                    else if let Some(link) = link.and_then(|serial| self.links.iter().find(|l| l.serial == serial)) { link.db.fetch(id, fetch); }
                 }
             }
             Command::ViewValue => self.open_viewer(editor.session()),
@@ -2517,9 +2525,9 @@ impl Sql {
                 let Some(file) = active_file(editor.session()) else { return Effect::None };
                 let Some(r) = self.results.get_mut(&file) else { return Effect::None };
                 let s = r.statements.remove(i);
-                if s.rows.more { for link in &self.links { link.db.close(s.id); } }
                 if r.statements.is_empty() { self.results.remove(&file); if self.area == Area::Results { self.area = Area::Editor; } }
                 else if r.shown >= i && r.shown > 0 { r.shown -= 1; }
+                if s.rows.more { self.close_cursor(s.id); }
             }
             Command::ShowPage(i) => if let Some(Dialog::Pages { page, .. }) = &mut self.dialog { *page = i; },
             Command::CollapseAll => { self.panel.collapse_all(); self.panel_dirty = true; }
@@ -3024,7 +3032,7 @@ impl Sql {
 
     /// The results run on connection `name` fetch no more: their cursors ended, the rows fetched stay.
     fn end_cursors(&mut self, name: &str) {
-        for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()) {
+        for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()).filter(|s| s.answer.is_none()) {
             s.rows.end();
             s.fetching = false;
         }
@@ -3069,7 +3077,7 @@ impl Sql {
                 let whole = if self.result_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
                     else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
                 let go = target.and_then(|()| if !e.whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
-                    else if s.earlier { Err(statement::EARLIER) }
+                    else if let Some(why) = s.unlinked() { Err(why) }
                     else if self.result_link(editor).is_none() { Err("The result's connection is closed: run it again") }
                     else if self.result_link(editor).is_some_and(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
                 let file = Path::new(&e.path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -3407,9 +3415,12 @@ impl Sql {
 
     /// Ends the cursors of `results` still open.
     fn close(&self, results: &Results) {
-        for s in results.statements.iter().filter(|s| s.rows.more) {
-            for link in &self.links { link.db.close(s.id); }
-        }
+        for s in results.statements.iter().filter(|s| s.rows.more) { self.close_cursor(s.id); }
+    }
+
+    fn close_cursor(&self, statement: u64) {
+        for link in &self.links { link.db.close(statement); }
+        self.agent_close(statement);
     }
 
     /// Starts a run of the active file: the statement at the caret, the selection, or every statement.
@@ -3592,7 +3603,9 @@ impl Sql {
         if self.stop_work() { return; }
         let Some(run) = &mut self.run else {
             // Nothing else: the shown result's fetch.
-            if !stopped && let (Some(link), Some(s)) = (self.result_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
+            let answer = self.results(editor).and_then(Results::shown).filter(|s| !stopped && s.fetching).and_then(|s| Some((s.answer.as_ref()?.session, s.fetch)));
+            if let Some((session, fetch)) = answer { self.agent_stop_fetch(session, fetch); }
+            else if !stopped && let (Some(link), Some(s)) = (self.result_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
             return;
         };
         run.stopping = true;
@@ -3707,17 +3720,7 @@ impl Sql {
             Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
                 let Some(s) = self.find(statement) else { return };
                 let first = columns.is_some();
-                if let Some(columns) = columns {
-                    s.rows = result::Rows::new(columns);
-                    s.state = State::Done;
-                    s.elapsed = Some(elapsed);
-                    s.changes = changes;
-                } else {
-                    s.fetched = Some(s.fetched.unwrap_or_default() + elapsed);
-                    s.fetching = false;
-                }
-                let keep = s.rows.add(rows, more);
-                s.reorder();
+                let keep = s.page(columns, rows, more, changes, elapsed);
                 let (count, sql) = (s.changes.unwrap_or(s.rows.len() as u64), s.sql.clone());
                 let all = s.fetch_all && keep;
                 if !keep { s.fetch_all = false; }
@@ -3735,15 +3738,8 @@ impl Sql {
                 let running = sent == Some(statement);
                 let Some(s) = self.find(statement) else { return };
                 if !running {
-                    // A fetch that failed or was stopped: the rows fetched stay.
-                    s.fetching = false;
-                    s.fetch_all = false;
-                    s.rows.end();
-                    self.notice = Some(match restarted(&error) {
-                        Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
-                        None if error.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
-                        None => error,
-                    });
+                    let said = s.fetch_failed(&error);
+                    self.notice = Some(said);
                     return;
                 }
                 if let Some(run) = &mut self.run && stopping { run.restarted = run.restarted.or(restarted(&error)); }

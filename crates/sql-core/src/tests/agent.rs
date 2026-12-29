@@ -65,6 +65,26 @@ impl Fixture {
     fn listed(&self) -> String { std::fs::read_to_string(self.dir.path().join("config/lenz-sql/connections.toml")).unwrap() }
 }
 
+/// A window looks after Lenz Code's session only when that says something changed.
+#[test]
+fn what_an_agent_says_is_a_change_of_the_session() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    let call = f.calls(&agent, "schema", json!({}));
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < until, "no call came");
+        let Ok(c) = f.editor.completions().try_recv() else { std::thread::sleep(Duration::from_millis(1)); continue };
+        let effect = f.editor.dispatch(c);
+        let words = f.editor.agent_words();
+        if words.is_empty() { continue; }
+        assert!(effect.repaint);
+        break;
+    }
+    // Nobody answers this one: its words are dropped here.
+    drop(call);
+}
+
 #[test]
 fn an_agent_reads_the_schema_and_rows_in_a_session_of_its_own() {
     let mut f = fixture(&[("Shop", SHOP), ("Other", SHOP)]);
@@ -297,6 +317,25 @@ fn an_agents_duckdb_session_reads_files_only_in_folders_the_user_allowed() {
     }
     let (said, refused) = f.ask(&agent, "query", json!({ "sql": "select * from 'https://example.com/a.csv'" }));
     assert!(refused && said.contains("from the web"), "{said}");
+    // An answer of more than a page, and with the rows kept: a mistake is said, what is in a file is not.
+    let many = "select i as x, i * 1.5 as y from range(1200) r(i)";
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "Many", "sql": many, "chart": { "kind": "line", "x": "x", "y": ["y"] } }));
+    assert!(!refused && said.contains("of all 1200 rows"), "{said}");
+    f.ask(&agent, "show_result", json!({ "title": "Table", "sql": many }));
+    f.shows();
+    assert_eq!(f.results().shown().unwrap().rows.len(), 500);
+    assert_eq!(f.rows(&agent, "select 1")["rows"], json!([[1]]));
+    f.settle(|s, _| !s.agent_busy());
+    assert!(f.sql.ready(&Command::FetchMore, &f.editor).is_err(), "DuckDB keeps one result open: the agent's next query ends it");
+    f.run(Command::AgentRows);
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "Kept", "sql": "select a from t" }));
+    assert!(!refused && said.contains("There were rows."), "{said}");
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "Kept", "sql": "select nope from t" }));
+    assert!(refused && said.contains("nope"), "{said}");
+    std::fs::write(dir.join("data/c.csv"), "x\nunseen-value\n").unwrap();
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "Kept", "sql": format!("select x::int from read_csv('{}')", dir.join("data/c.csv").display()) }));
+    assert!(refused && !said.contains("unseen-value"), "{said}");
+    f.run(Command::AgentRows);
     // Writes need the file alone: the agent's session goes, and says why.
     f.sql.run(Command::AllowWrites, &mut f.editor).unwrap();
     f.settle(|s, _| s.links.first().is_some_and(|l| l.writes && l.catalog.is_some()));
@@ -305,4 +344,171 @@ fn an_agents_duckdb_session_reads_files_only_in_folders_the_user_allowed() {
     f.run(Command::ReadOnly);
     f.settle(|s, _| s.links.first().is_some_and(|l| !l.writes && l.catalog.is_some()));
     assert_eq!(f.rows(&agent, "select a from t")["rows"], json!([[1]]));
+}
+
+impl Fixture {
+    /// The user has the answers that wait shown.
+    fn shows(&mut self) {
+        self.sql.run(Command::ShowAnswer, &mut self.editor).unwrap();
+        self.settle(|s, e| s.desk.held() == 0 && active_file(e).is_some_and(|f| f.ends_with("agent.sql")));
+    }
+}
+
+const MANY: &str = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 1200) select x, x % 3 as part, x * 1.5 as total from c";
+
+#[test]
+fn an_answer_opens_as_a_chart_beside_its_sql_with_what_was_run_before_it() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    f.rows(&agent, "select count(*) from orders");
+    let (_, refused) = f.ask(&agent, "query", json!({ "sql": "select nope from orders" }));
+    assert!(refused);
+    let given = json!({ "id": "totals", "title": "Total by customer", "sql": "select c.name, sum(o.total) as total from orders o join customers c on c.id = o.customer_id group by 1 order by 1",
+        "assumptions": ["Orders without a customer\nare left out"], "chart": { "kind": "horizontal_bar", "x": "NAME", "y": ["total"], "sort": "value" } });
+    let (said, refused) = f.ask(&agent, "show_result", given.clone());
+    assert!(!refused && said.starts_with("“Total by customer” is ready.") && said.contains("Its Horizontal Bar chart is of all 2 rows.") && said.contains("[\"Ada\",40.5]"), "{said}");
+    // The user is in a console of their own: nothing moves until they say so.
+    assert!(f.text() == "select 1" && f.sql.results(&f.editor).is_none());
+    assert_eq!(f.sql.answer_waiting().as_deref(), Some("✻ New answer: Total by customer"));
+    f.shows();
+    assert_eq!(f.text(), "-- Total by customer\n-- Assumes: Orders without a customer are left out\nselect c.name, sum(o.total) as total from orders o join customers c on c.id = o.customer_id group by 1 order by 1;\n");
+    let s = f.results().shown().unwrap();
+    assert_eq!((s.title().as_str(), &f.text()[s.range.clone()]), ("✻ Total by customer", s.sql.as_str()));
+    let (chart, answer) = (s.chart.as_ref().unwrap(), s.answer.as_ref().unwrap());
+    assert_eq!((chart.kind, chart.x, chart.ys.as_slice(), chart.sort), (crate::chart::Kind::HorizontalBar, 0, &[1][..], crate::chart::Sort::Value));
+    assert!(s.plot.is_some() && answer.checks.len() == 2 && answer.checks[1].outcome == crate::history::Outcome::Failed);
+    assert_eq!(answer.line(), "✻ Claude assumes: Orders without a customer are left out · 2 queries before this answer");
+    f.run(Command::AboutAnswer);
+    let Some(Dialog::Pages { pages, .. }) = f.sql.dialog() else { panic!("no dialog") };
+    assert_eq!(pages.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Answer", "SQL", "Queries Before It (2)"]);
+    assert!(pages[2].text.contains("select count(*) from orders;") && pages[2].text.contains("failed"), "{}", pages[2].text);
+    f.run(Command::Dismiss);
+    // Its rows are the agents' session's: what needs the user's own says so, the rest works.
+    for command in [Command::EditCell, Command::CountRows, Command::DeleteRows, Command::InsertRow] { assert_eq!(f.sql.ready(&command, &f.editor), Err(crate::answer::ANSWERED), "{command:?}"); }
+    for command in [Command::ShowTable, Command::ExportResult, Command::KeepResult] { assert_eq!(f.sql.ready(&command, &f.editor), Ok(()), "{command:?}"); }
+    // As one edit.
+    let tab = f.editor.state().active().unwrap().id();
+    f.editor.dispatch(Code::Undo { tab });
+    assert_eq!(f.text(), "");
+    f.editor.dispatch(Code::Redo { tab });
+
+    // The same id again takes its place, there and in the tabs, with what was run since.
+    f.rows(&agent, "select 5");
+    let mut again = given;
+    (again["title"], again["assumptions"]) = (json!("Total by customer, again"), json!([]));
+    f.ask(&agent, "show_result", again.clone());
+    f.shows();
+    assert!(f.text().starts_with("-- Total by customer, again\nselect") && f.text().matches("select").count() == 1, "{}", f.text());
+    assert_eq!(f.results().statements.len(), 1);
+    assert_eq!(f.results().shown().unwrap().answer.as_ref().unwrap().line(), "✻ Claude · 1 query before this answer");
+    // Text the user changed stays, and the new one comes after it.
+    f.caret(0);
+    f.editor.dispatch(Code::InsertText { text: "-- mine\nselect 7".into(), kind: code_core::text::EditKind::Paste });
+    f.ask(&agent, "show_result", json!({ "id": "totals", "title": "Third", "sql": "select 3" }));
+    f.shows();
+    f.ask(&agent, "show_result", json!({ "title": "Fourth", "sql": "select 4" }));
+    f.shows();
+    assert!(f.text().starts_with("-- mine\nselect 7") && f.text().ends_with("-- Third\nselect 3;\n\n-- Fourth\nselect 4;\n"), "{}", f.text());
+    assert_eq!(f.results().statements.iter().map(Statement::title).collect::<Vec<_>>(), ["✻ Third", "✻ Fourth"]);
+    // The user's own run of the file replaces them, but for one kept.
+    f.run(Command::KeepResult);
+    f.caret(f.text().find("select 4").unwrap());
+    f.run(Command::Run);
+    assert_eq!(f.sqls(), ["select 4", "select 4"]);
+    assert!(f.results().statements[0].earlier && f.results().statements[0].answer.is_some() && f.results().statements[1].answer.is_none());
+}
+
+#[test]
+fn a_chart_of_an_answer_is_of_every_row_and_a_table_fetches_as_the_user_asks() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "All", "sql": MANY, "chart": { "kind": "line", "x": "x", "y": ["total"], "series": "part" } }));
+    assert!(!refused && said.contains("Its Line chart is of all 1200 rows.") && said.contains("There are more rows than these 20."), "{said}");
+    f.shows();
+    let plot = f.results().shown().unwrap().plot.clone().unwrap();
+    assert_eq!((plot.plotted, plot.series.len()), (1200, 3));
+
+    f.ask(&agent, "show_result", json!({ "title": "Table", "sql": MANY }));
+    f.shows();
+    assert!(f.results().shown().unwrap().plot.is_none() && f.results().shown().unwrap().rows.len() == 500);
+    f.run(Command::FetchMore);
+    assert_eq!(f.results().shown().unwrap().rows.len(), 1000);
+    // Another query of the agent's does not end it.
+    f.rows(&agent, "select 1");
+    f.run(Command::FetchAll);
+    assert_eq!(f.results().shown().unwrap().rows.len(), 1200);
+    // The user's connection never ran them.
+    f.ask(&agent, "show_result", json!({ "title": "Table", "sql": MANY }));
+    f.shows();
+    assert_eq!(f.results().statements.len(), 2, "without an id its title names it");
+    f.sql.desk.leave();
+    f.settle(|_, _| true);
+    assert_eq!(f.sql.ready(&Command::FetchMore, &f.editor), Err("The database stopped reading this result: run it again"));
+    f.run(Command::CloseResult(1));
+    f.run(Command::CloseResult(0));
+    assert!(f.sql.results(&f.editor).is_none());
+}
+
+#[test]
+fn what_cannot_be_drawn_is_said_with_the_columns_and_the_table_is_there() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    let sql = "select name, id, id as ID from customers";
+    for (chart, why) in [
+        (json!({ "y": ["revenue"] }), "There is no column `revenue`."),
+        (json!({ "y": ["name"] }), "`name` as a Y column: "),
+        (json!({ "x": "Id" }), "Several columns are called `Id`"),
+        (json!({ "kind": "scatter", "x": "id", "y": ["ID"], "sort": "name" }), "`sort`: This kind of chart does not use it."),
+        (json!({ "by": "month" }), "`by`: The X column holds no dates."),
+    ] {
+        let (said, refused) = f.ask(&agent, "show_result", json!({ "id": "a", "title": "T", "sql": sql, "chart": chart }));
+        assert!(refused && said.contains(why) && said.contains("The columns are name (TEXT), id (INTEGER), ID (INTEGER).") && said.contains("same id, `a`"), "{chart}: {said}");
+    }
+    f.shows();
+    assert!(f.results().statements.len() == 1 && f.results().shown().unwrap().plot.is_none());
+    // Words that are none are refused before anything runs.
+    let ran = f.sql.history_rows(&f.editor).len();
+    for given in [json!({ "sql": "select 1" }), json!({ "title": "T" }), json!({ "title": "T", "sql": "delete from orders" }), json!({ "title": "T", "sql": "select 1", "chart": { "kind": "radar" } }),
+        json!({ "title": "T", "sql": "select 1", "chart": { "top": 7 } }), json!({ "title": "T", "sql": "select 1", "chart": { "colour": "red" } }), json!({ "title": "T", "sql": "select 1", "assumptions": ["1", "2", "3", "4", "5", "6"] })] {
+        assert!(f.ask(&agent, "show_result", given.clone()).1, "{given}");
+    }
+    assert_eq!(f.sql.history_rows(&f.editor).len(), ran);
+}
+
+#[test]
+fn an_agent_shows_rows_it_may_not_read() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    f.run(Command::AgentRows);
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "Names", "sql": "select name, id from customers", "chart": { "x": "name", "y": ["id"] } }));
+    assert!(!refused && said.contains("They see a chart: Bar.") && said.contains("The columns are name (TEXT), id (INTEGER). There were rows.") && !said.contains("Ada") && !said.contains("2 rows"), "{said}");
+    f.shows();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().plotted, 2, "the user sees them all the same");
+    let (said, _) = f.ask(&agent, "show_result", json!({ "title": "None", "sql": "select name from customers where 0" }));
+    assert!(said.contains("There were no rows."), "{said}");
+    // A mistake in the query is said; what a value did while it ran is not.
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "T", "sql": "select nope from customers" }));
+    assert!(refused && said.contains("nope"), "{said}");
+    let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "T", "sql": "select json(name) from customers" }));
+    assert!(refused && said.contains("does not say why") && !said.contains("JSON"), "{said}");
+    assert!(f.sql.notice().is_some_and(|n| n.contains("query failed on Shop") && n.contains("JSON")), "{:?}", f.sql.notice());
+}
+
+#[test]
+fn stopping_an_answer_that_still_comes_keeps_what_came() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    // Each row takes a while, so the most Lenz SQL holds are far off when it is stopped, on a busy machine too.
+    let slow = "with recursive c(x) as (select 1 union all select x + 1 from c), \
+        k(n) as (select 1 union all select n + 1 from k where n < 1000) select x, (select sum(n * x) from k) as y from c";
+    let call = f.calls(&agent, "show_result", json!({ "title": "Long", "sql": slow, "chart": { "x": "x", "y": ["y"] } }));
+    f.settle(|s, e| s.ready(&Command::ShowAnswer, e).is_ok());
+    f.run(Command::StopAgentQuery);
+    let (said, refused) = f.answer(call);
+    assert!(refused && said.contains("stopped this query"), "{said}");
+    f.shows();
+    f.settle(|s, _| !s.agent_busy());
+    let s = f.results().shown().unwrap();
+    assert!(s.rows.len() >= 500 && s.rows.cut && !s.fetching && !s.rows.more, "{}", s.rows.len());
+    f.rows(&agent, "select 1");
 }
