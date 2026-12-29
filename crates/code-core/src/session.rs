@@ -318,6 +318,8 @@ pub enum Command {
     SetHostRuns { path: PathBuf, runs: Vec<crate::host::HostRun> },
     /// The folder the host's agents start in: that of the active file's connection. None: the open folder.
     SetHostPlace(Option<PathBuf>),
+    /// Puts these lines of a file, if any, into the prompt of the agent used last, and the user where that prompt is.
+    PointAgent(Option<(PathBuf, (u32, u32))>),
     /// The files the host warns about (Lenz SQL's Production connections): their tabs, and the host's status item
     /// while one is active, take the error colour.
     SetHostWarn(Vec<PathBuf>),
@@ -4870,6 +4872,8 @@ impl Session {
     fn agent_used_last(&self) -> Option<crate::terminal::Id> { None }
     #[cfg(not(all(feature = "ai", unix)))]
     fn ask_claude(&mut self, _: bool) -> Effect { Effect::default() }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn point_agent(&mut self, _: Option<(PathBuf, (u32, u32))>) -> Effect { Effect::default() }
 
     /// The status bar's agent and what a click on it does; none without AI or Lenz's terminal.
     #[cfg(not(all(feature = "ai", unix)))]
@@ -6465,6 +6469,7 @@ impl Session {
                 self.state.host_place = folder;
                 Effect::default()
             }
+            Command::PointAgent(place) => self.point_agent(place),
             Command::SetHostWarn(files) => {
                 let changed = self.state.host_warn != files;
                 self.state.host_warn = files;

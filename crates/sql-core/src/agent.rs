@@ -17,6 +17,7 @@ use crate::{
     statement::seconds,
 };
 
+mod ask;
 mod show;
 
 /// How long an agent's call may take: Claude Code gives a tool 60 s to begin its answer.
@@ -170,6 +171,8 @@ pub(crate) struct Desk {
     /// The folder agents start in, as Lenz Code was told.
     place: Option<PathBuf>,
     answers: show::Answers,
+    /// What Ask Agent About This attached to the next prompt.
+    about: Option<ask::About>,
     /// The connections the user added to the active one, by id and in that order, and those taken away, the active one
     /// too while it is one of them. Of this window, until it closes.
     added: Vec<String>,
@@ -397,14 +400,16 @@ impl Sql {
                 },
                 AgentWord::Prompt { agent, unsaved, reply } => {
                     self.desk.answers.prompted(agent);
-                    reply.send(self.agent_context(editor.session(), unsaved));
+                    let mut said = self.agent_context(editor.session(), unsaved);
+                    if let Some(about) = self.take_about() { said = if said.is_empty() { about } else { format!("{said}\n\n{about}") }; }
+                    reply.send(said);
                 }
                 AgentWord::Rested(agent) | AgentWord::Gone(agent) => for seat in &mut self.desk.seats { seat.stop(STOPPED, |j| j.agent == agent); },
             }
         }
         if !self.ai {
             for seat in &mut self.desk.seats { seat.stop(OFF, |_| true); }
-            (self.desk.seats, self.desk.wanted) = (Vec::new(), None);
+            (self.desk.seats, self.desk.wanted, self.desk.about) = (Vec::new(), None, None);
             self.agent_ended();
             return;
         }
@@ -719,12 +724,15 @@ impl Sql {
             Command::ShowAnswer | Command::AboutAnswer => self.agent_answer_ready(command, editor),
             Command::AgentConnections if self.connections.is_empty() => Err(crate::NO_CONNECTIONS),
             Command::AgentConnections => Ok(()),
+            Command::AskAgent => self.agent_ask_ready(editor),
+            Command::DropAbout => self.desk.about.as_ref().map(|_| ()).ok_or("Nothing goes along with your next prompt"),
             _ => self.target(editor).map(|_| ()).ok_or("Open a file with a connection, or select one in the Database panel, first"),
         }
     }
 
     pub(crate) fn agent_run(&mut self, command: &Command, editor: &Session) {
         match command {
+            Command::DropAbout => { self.desk.about = None; }
             Command::StopAgentQuery => {
                 for seat in &mut self.desk.seats { seat.stop(STOPPED, |_| true); }
                 self.notice = Some("Stopped the agent's queries".into());

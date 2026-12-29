@@ -53,6 +53,26 @@ impl Plot {
         Some(name + &series)
     }
 
+    /// The points `mark` marks: where each is, its series and its value, `most` at most.
+    pub fn marked_points(&self, mark: &Marked, most: usize) -> Vec<[String; 3]> {
+        let spots: Vec<Spot> = match &self.shape {
+            Shape::Slices(s) => (0..s.slices.len()).map(Spot::Slice).collect(),
+            Shape::Grid(g) => g.cells.iter().enumerate().flat_map(|(line, cells)| (0..cells.len()).map(move |x| Spot::Cell(x, line))).collect(),
+            Shape::Axes => {
+                let mut xs: Vec<f64> = self.series.iter().flat_map(|s| s.points.iter().map(|p| p.0)).filter(|x| mark.holds(Spot::X(*x))).collect();
+                xs.sort_by(f64::total_cmp);
+                xs.dedup();
+                xs.into_iter().map(Spot::X).collect()
+            }
+            Shape::Number(_) => Vec::new(),
+        };
+        spots.into_iter().filter(|s| mark.holds(*s)).filter_map(|s| self.hover(s))
+            .flat_map(|h| h.values.into_iter().map(move |(i, v)| (i, h.label.clone(), v)))
+            .filter(|(i, ..)| mark.series.is_none_or(|s| s == *i))
+            .map(|(i, label, v)| [label, if matches!(self.shape, Shape::Axes) { self.name(i).to_string() } else { String::new() }, v])
+            .take(most).collect()
+    }
+
     /// What `mark` marks and, when it is one place, the values there.
     pub fn mark_line(&self, mark: &Marked) -> Option<String> {
         let name = self.mark_name(mark)?;

@@ -495,6 +495,11 @@ impl Session {
         }
     }
 
+    /// The host's Ask Agent, whose panes Lenz Code does not know.
+    pub(super) fn point_agent(&mut self, place: Option<(PathBuf, (u32, u32))>) -> Effect {
+        self.point_claude(place.into_iter().map(|(file, lines)| Note::Mentioned { file, lines: Some(lines) }).collect())
+    }
+
     /// Puts places into the prompt of the agent used last, and the user where that prompt is.
     fn point_claude(&mut self, places: Vec<Note>) -> Effect {
         let Some((id, agent, tab)) = self.companion.connected.last().map(|c| (c.id, c.agent, c.tab)) else { return self.notice(NOT_CONNECTED) };

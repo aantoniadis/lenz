@@ -1371,9 +1371,12 @@ fn host_command(key: KeyEvent) -> Option<Command> {
         KeyCode::F(n) => format!("F{n}"),
         KeyCode::Enter => "Enter".into(),
         KeyCode::Char(c @ '0'..='9') => c.to_string(),
+        // A terminal says Shift with the letter's case, some with the modifier too.
+        KeyCode::Char(c) if c.is_ascii_uppercase() && !key.modifiers.contains(KeyModifiers::SHIFT) => format!("Shift+{c}"),
+        KeyCode::Char(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase().to_string(),
         _ => return None,
     };
-    [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel].into_iter()
+    [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel, Command::AskAgent].into_iter()
         .find(|c| c.key(true) == Some(&label) || c.key(false) == Some(&label))
 }
 
@@ -1546,7 +1549,7 @@ impl App {
                 let anchor = self.menu_at.unwrap_or_else(|| {
                     self.cells_at.iter().find(|(_, c)| *c == Cell::Value(s.cursor.0, s.cursor.1)).map_or((self.pane_at.x + 4, self.pane_at.y + 2), |(r, _)| (r.x, r.y + 1))
                 });
-                let rows = sql_core::GRID_MENU.iter().map(|c| (c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).is_ok())).collect();
+                let rows = self.sql.grid_menu().iter().map(|c| (c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).is_ok())).collect();
                 self.menu_box = popup(frame, area, &name, rows, *at, anchor, p);
             }
             Dialog::Commands { selected: at, .. } => {

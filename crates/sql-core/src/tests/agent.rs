@@ -557,3 +557,145 @@ fn an_agent_reaches_the_active_connection_and_those_the_user_adds() {
     f.open(&f.console("Orders"), "select 1");
     assert_eq!(ids(&mut f), ["Orders"], "the active one follows the console in front");
 }
+
+impl Fixture {
+    /// Asks about what has the keys and returns what the prompt gives the agent, after checking what the status bar says
+    /// goes along and which of the file's lines are put into the prompt.
+    #[track_caller]
+    fn asks_about(&mut self, agent: &mut Agent, title: &str, lines: Option<(u64, u64)>) -> String {
+        while agent.claude.told(Duration::from_millis(20)).is_some() {}
+        self.sql.run(Command::AskAgent, &mut self.editor).unwrap();
+        assert_eq!(self.sql.agent_about(), Some(format!("About: {title} ×")));
+        assert!(self.sql.area() == Area::Editor);
+        // Lenz tells an agent that just connected nothing at first.
+        let wait = Duration::from_millis(if lines.is_some() { 5000 } else { 200 });
+        let given = std::iter::from_fn(|| agent.claude.told(wait)).find(|n| n["method"] == "at_mentioned")
+            .map(|n| (n["params"]["lineStart"].as_u64().unwrap(), n["params"]["lineEnd"].as_u64().unwrap()));
+        assert_eq!(given, lines);
+        let said = self.prompts(agent);
+        assert_eq!(self.sql.agent_about(), None, "it goes along once");
+        said
+    }
+
+    /// What goes along with a prompt.
+    fn prompts(&mut self, agent: &Agent) -> String {
+        let (port, token) = agent.claude.address();
+        let prompt = std::thread::spawn(move || stand_in::report(port, &token, "UserPromptSubmit", json!({ "prompt": "why?" })).unwrap());
+        self.settle(|_, _| prompt.is_finished());
+        prompt.join().unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+    }
+}
+
+#[test]
+fn what_the_user_points_at_goes_along_with_their_next_prompt() {
+    let mut f = fixture(&[("Shop", SHOP), ("Other", SHOP)]);
+    assert_eq!(f.sql.ready(&Command::AskAgent, &f.editor), Err("Turn on AI Features first"));
+    let mut agent = f.agent("Shop");
+    f.open(&f.dir.path().join("empty.sql"), "");
+    f.run(Command::Dismiss);
+    assert_eq!(f.sql.ready(&Command::AskAgent, &f.editor), Err("This file has no connection"));
+
+    // The console: the statement at the caret, and the database's words once it failed.
+    let text = "select 1;\n\nselect id,\n  nme from customers;\nselect id, note, total from orders order by id;\n";
+    let console = f.console("Shop").with_file_name("asks.sql");
+    f.open(&console, text);
+    f.caret(13);
+    let said = f.asks_about(&mut agent, "asks.sql, lines 3–4", Some((2, 3)));
+    assert!(said.contains("```sql\nselect id,\n  nme from customers\n```") && !said.contains("failed") && !said.contains("select 1"), "{said}");
+    f.run(Command::Run);
+    let said = f.asks_about(&mut agent, "failed statement, asks.sql, lines 3–4", Some((2, 3)));
+    assert!(said.contains("It failed: ") && said.contains("nme"), "{said}");
+
+    // The table: the selected cells with their columns, in the order shown.
+    f.caret(50);
+    f.run(Command::Run);
+    f.sql.area = Area::Results;
+    f.sql.with_shown(&f.editor, |s| { s.cursor = (1, 0); s.anchor = Some((2, 1)); });
+    let said = f.asks_about(&mut agent, "2 × 2 values of orders", Some((4, 4)));
+    assert!(said.contains(super::super::agent::DATA) && said.contains("{\"columns\":[\"id\",\"note\"],\"rows\":[\n[2,null],\n[3,\"third\"]]}") && !said.contains("10.5"), "{said}");
+
+    // The chart: its settings and the marked points. Its statement was edited since, so the prompt names no lines.
+    f.run(Command::ShowChart);
+    let plot = f.results().shown().unwrap().plot.clone().unwrap();
+    let mark = plot.step(None, GridMove::Right, false).unwrap();
+    f.run(Command::MarkChart(Some(mark)));
+    f.editor.dispatch(Code::InsertText { text: "-- first\n".into(), kind: code_core::text::EditKind::Typing });
+    f.sql.area = Area::Results;
+    f.sql.run(Command::AskAgent, &mut f.editor).unwrap();
+    let title = f.sql.agent_about().unwrap();
+    assert!(title.starts_with("About: chart, "), "{title}");
+    f.sql.run(Command::DropAbout, &mut f.editor).unwrap();
+    assert!(f.sql.agent_about().is_none() && !f.prompts(&agent).contains("They ask about"));
+    assert_eq!(f.sql.ready(&Command::DropAbout, &f.editor), Err("Nothing goes along with your next prompt"));
+    f.sql.area = Area::Results;
+    let said = f.asks_about(&mut agent, title.trim_start_matches("About: ").trim_end_matches(" ×"), None);
+    assert!(said.contains("They see it as a chart: Kind ") && said.contains("They marked "), "{said}");
+
+    // The Database panel: another connection's table, which the agent reaches from then on.
+    f.run(Command::PanelToggle(row_at(&f.sql, "Other")));
+    f.settle(|s, _| s.panel().rows().iter().any(|r| r.connection == "Other" && r.label == "Schema"));
+    let schema = f.sql.panel().rows().iter().position(|r| r.connection == "Other" && r.label == "Schema").unwrap();
+    f.run(Command::PanelToggle(schema));
+    f.settle(|s, _| s.panel().rows().iter().any(|r| r.connection == "Other" && r.label == "orders"));
+    let table = f.sql.panel().rows().iter().position(|r| r.connection == "Other" && r.label == "orders").unwrap();
+    f.run(Command::PanelSelect(table));
+    let said = f.asks_about(&mut agent, "table orders", None);
+    assert!(said.contains("They ask about the table orders, on the connection `Other`.") && said.contains("You also reach `Other`"), "{said}");
+    f.run(Command::PanelToggle(table));
+    f.settle(|s, _| s.panel().rows().iter().any(|r| r.connection == "Other" && r.label == "total"));
+    let column = f.sql.panel().rows().iter().position(|r| r.connection == "Other" && r.label == "total").unwrap();
+    f.run(Command::PanelSelect(column));
+    assert!(f.asks_about(&mut agent, "column orders.total", None).contains("the column orders.total"));
+
+    // Turned off, nothing is attached or offered; without an agent there is no one to ask.
+    f.sql.run(Command::AskAgent, &mut f.editor).unwrap();
+    drop(agent);
+    f.settle(|_, e| !e.agent_connected());
+    assert_eq!(f.sql.ready(&Command::AskAgent, &f.editor), Err("Start Claude Code or pi first"));
+    f.editor.dispatch(Code::SetAiFeatures(false));
+    f.sql.sync(&mut f.editor);
+    assert!(f.sql.agent_about().is_none() && !f.sql.grid_menu().contains(&Command::AskAgent) && !f.sql.row_commands().contains(&Command::AskAgent));
+}
+
+#[test]
+fn asking_about_a_result_gives_no_value_where_rows_are_kept_from_agents() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let mut agent = f.agent("Shop");
+    f.sql.run(Command::AgentRows, &mut f.editor).unwrap();
+    f.settle(|s, _| s.connections.iter().all(|c| !c.agent_rows()));
+    f.open(&f.console("Shop").with_file_name("asks.sql"), "select note, total from orders where id = 3;\nselect json(note) from orders;\n");
+    f.caret(0);
+    f.run(Command::Run);
+    f.sql.area = Area::Results;
+    let table = f.asks_about(&mut agent, "result of orders", Some((0, 0)));
+    f.run(Command::ShowChart);
+    let mark = f.results().shown().unwrap().plot.clone().unwrap().step(None, GridMove::Right, false).unwrap();
+    f.run(Command::MarkChart(Some(mark)));
+    f.sql.area = Area::Results;
+    f.sql.run(Command::AskAgent, &mut f.editor).unwrap();
+    let chart = f.prompts(&agent);
+    f.caret(50);
+    f.run(Command::Run);
+    assert!(matches!(f.states().last(), Some(State::Failed(_))), "{:?}", f.states());
+    let failed = f.asks_about(&mut agent, "failed statement, asks.sql, line 2", Some((1, 1)));
+    for said in [&table, &chart, &failed] {
+        assert!(said.contains("They ask about") && said.contains("keeps this connection's rows from you") && !said.contains("third") && !said.contains("30") && !said.contains("malformed"), "{said}");
+    }
+}
+
+#[test]
+fn a_large_selection_and_a_long_statement_are_cut_and_say_so() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let mut agent = f.agent("Shop");
+    let long = format!("with recursive c(x) as (select 1 union all select x + 1 from c limit 500) select x, x * 2 as y from c /* {} */ where x > 0", "é".repeat(30_000));
+    f.open(&f.console("Shop").with_file_name("long.sql"), &long);
+    f.run(Command::Run);
+    f.sql.area = Area::Results;
+    f.sql.with_shown(&f.editor, |s| { s.cursor = (0, 0); s.anchor = Some((299, 1)); });
+    f.sql.run(Command::AskAgent, &mut f.editor).unwrap();
+    let title = f.sql.agent_about().unwrap();
+    assert!(title.starts_with("About: 300 × 2 values of ") && title.chars().count() < 80, "{title}");
+    f.sql.area = Area::Results;
+    let said = f.asks_about(&mut agent, title.trim_start_matches("About: ").trim_end_matches(" ×"), Some((0, 0)));
+    assert!(said.contains("[100,200]]}\nThese are the first 100 of 300 selected rows.") && said.contains("(cut here: it is longer)") && said.chars().count() < 25_000, "{}", said.len());
+}

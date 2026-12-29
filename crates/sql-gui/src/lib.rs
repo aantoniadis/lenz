@@ -114,7 +114,7 @@ struct PanelRow {
 }
 
 /// Lenz SQL's keys, looked at before Lenz Code's view gets a key ([`Command::key`]).
-const KEYS: [Command; 6] = [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel];
+const KEYS: [Command; 7] = [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel, Command::AskAgent];
 
 /// Run Lenz SQL until its window closes, opening `path` (an SQL file) in it when given.
 pub fn run(path: Option<PathBuf>) {
@@ -1134,7 +1134,7 @@ impl SqlWindow {
         let session = self.session(cx);
         let s = self.sql.results(session).and_then(Results::shown);
         let name = s.and_then(|s| s.rows.columns().get(s.cursor.1)).map_or(String::new(), |c| c.name.clone());
-        let rows = sql_core::GRID_MENU.iter().map(|c| (menu_icon(c), c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).err())).collect();
+        let rows = self.sql.grid_menu().iter().map(|c| (menu_icon(c), c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).err())).collect();
         let at = self.menu_at.unwrap_or_else(|| point(px(f32::from(self.columns.bounds().origin.x) + 40.0), px(self.window_h - self.status_h() - self.pane_h + self.head_h() + 2.0 * self.grid_h())));
         self.popup_menu("grid-menu", name, rows, selected, at, palette, cx)
     }
@@ -2095,6 +2095,8 @@ fn chord(k: &gpui::Keystroke) -> String {
     match key {
         "enter" => out += "Enter",
         _ if key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()) => out += &key.to_uppercase(),
+        // A letter is written as on its key, as [`Command::key`] does.
+        _ if key.len() == 1 => out += &key.to_uppercase(),
         _ => out += key,
     }
     out

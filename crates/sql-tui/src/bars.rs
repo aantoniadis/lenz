@@ -128,6 +128,15 @@ impl App {
             at.push((Rect { x, width: label.width() as u16, ..area }, Press::Sql(Command::AgentConnections)));
             end = x.saturating_sub(3).max(from);
         }
+        if let Some(about) = self.sql.agent_about() {
+            // The × stays where its words are cut.
+            let room = end.saturating_sub(from) / 2;
+            let label = if about.width() > usize::from(room) { format!("{} ×", fit(about.trim_end_matches(" ×"), room.saturating_sub(2))) } else { about };
+            let x = end.saturating_sub(label.width() as u16);
+            text(buf, x, area.y, end, &label, base.add_modifier(Modifier::BOLD));
+            at.push((Rect { x, width: label.width() as u16, ..area }, Press::Sql(Command::DropAbout)));
+            end = x.saturating_sub(3).max(from);
+        }
         if let Some(answer) = self.sql.answer_waiting() {
             let label = fit(&answer, end.saturating_sub(from) / 2);
             let x = end - label.width() as u16;

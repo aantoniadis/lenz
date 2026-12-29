@@ -483,6 +483,10 @@ pub enum Command {
     AllowFolder,
     /// Which connections agents reach, as a checklist: the active one at first.
     AgentConnections,
+    /// Ask Agent About This: the statement, cells, chart or table with the keys goes along with the next prompt.
+    AskAgent,
+    /// Take back what Ask Agent About This attached.
+    DropAbout,
     /// Adds the panel's connection, or the active one, to those agents reach, or takes it from them.
     ToggleAgentConnection,
     /// Show the target connection's rows to agents, or keep them.
@@ -580,7 +584,7 @@ pub const MENU: &[Command] = &[
 ];
 
 /// The commands about agents, before [`MENU`]'s last group while AI Features are on.
-pub const AGENT_MENU: &[Command] = &[Command::ShowAnswer, Command::AboutAnswer, Command::StopAgentQuery, Command::AgentConnections, Command::ToggleAgentConnection, Command::AgentRows, Command::AllowFolder];
+pub const AGENT_MENU: &[Command] = &[Command::AskAgent, Command::DropAbout, Command::ShowAnswer, Command::AboutAnswer, Command::StopAgentQuery, Command::AgentConnections, Command::ToggleAgentConnection, Command::AgentRows, Command::AllowFolder];
 
 /// The heading [`MENU`]'s commands are grouped under, in the menu's order.
 pub fn menu_group(command: &Command) -> &'static str {
@@ -596,17 +600,17 @@ pub fn menu_group(command: &Command) -> &'static str {
             | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
         Command::History | Command::Snippets | Command::SaveSnippet => "Library",
-        Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder | Command::AgentConnections | Command::ToggleAgentConnection => "Agents",
+        Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
     }
 }
 
-/// The grid's menu ([`Dialog::GridMenu`]), each on the grid's selection.
+/// The grid's menu ([`Dialog::GridMenu`]), each on the grid's selection; the last only with AI Features on.
 pub const GRID_MENU: &[Command] = &[
     Command::Copy, Command::CopyWithHeaders, Command::CopyAs, Command::ViewValue, Command::FilterByValue, Command::FilterColumn,
     Command::ClearColumnFilters, Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows,
-    Command::RevertEdits, Command::FollowReference, Command::KeepResult, Command::ExportResult,
+    Command::RevertEdits, Command::FollowReference, Command::KeepResult, Command::ExportResult, Command::AskAgent,
 ];
 
 impl Command {
@@ -744,6 +748,8 @@ impl Command {
             Command::MoveMark { .. } => "Move Chart Mark",
             Command::ShowTheseRows => "Show These Rows",
             Command::KeepResult => "Keep / Let Go of Result",
+            Command::AskAgent => "Ask Agent About This",
+            Command::DropAbout => "Take Back What Goes with the Prompt",
             Command::ShowAnswer => "Show Agent's Answer",
             Command::AboutAnswer => "About This Answer",
             Command::StopAgentQuery => "Stop Agent Query",
@@ -779,6 +785,8 @@ impl Command {
             Command::Stop => Some("Ctrl+F2"),
             Command::SwitchArea => Some("F6"),
             Command::FocusPanel => Some("Alt+1"),
+            // As in Lenz Code.
+            Command::AskAgent => Some("Alt+Shift+A"),
             _ => None,
         }
     }
@@ -1775,7 +1783,7 @@ impl Sql {
                 };
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => self.menu(editor).get(pick).map_or(Err("No such command"), |(_, ready)| *ready),
-                    Some(Dialog::GridMenu { .. }) => GRID_MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
+                    Some(Dialog::GridMenu { .. }) => self.grid_menu().get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Diagram(d)) => d.tables.get(pick).map(|_| ()).ok_or("No such table"),
                     Some(Dialog::RowMenu { .. }) => self.row_commands().get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Pick(_)) => self.pick(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.ready)).unwrap_or(Err("No such row")),
@@ -1895,7 +1903,7 @@ impl Sql {
             Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
                 || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
             Command::Stop => Err("Nothing is running"),
-            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection => self.agent_ready(command, editor),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => self.agent_ready(command, editor),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
                 Some(s) if s.rows.more && (s.answer.is_some() || self.result_link(editor).is_some()) => Ok(()),
@@ -2091,7 +2099,8 @@ impl Sql {
                 self.dialog = Some(Dialog::Connections { selected, to });
             }
             Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add().with_agents(self.ai))),
-            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection => self.agent_run(&command, editor.session()),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection | Command::DropAbout => self.agent_run(&command, editor.session()),
+            Command::AskAgent => self.agent_ask_about(editor),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) => {
                 let Some(Dialog::Form(form)) = &mut self.dialog else { return Effect::None };
                 match command {
@@ -2157,7 +2166,7 @@ impl Sql {
                 let rows = match &self.dialog {
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => self.menu(editor.session()).len(),
-                    Some(Dialog::GridMenu { .. }) => GRID_MENU.len(),
+                    Some(Dialog::GridMenu { .. }) => self.grid_menu().len(),
                     Some(Dialog::Diagram(d)) => d.tables.len(),
                     Some(Dialog::RowMenu { .. }) => self.row_commands().len(),
                     Some(Dialog::Pick(_)) => self.pick(editor.session()).map_or(0, |p| p.1.len()),
@@ -2231,7 +2240,7 @@ impl Sql {
                         }
                     }
                     Some(Dialog::GridMenu { selected }) => {
-                        if let Some(chosen) = GRID_MENU.get(pick(selected)).cloned() {
+                        if let Some(chosen) = self.grid_menu().get(pick(selected)).cloned() {
                             return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
@@ -2952,9 +2961,11 @@ impl Sql {
     }
 
     /// The selected panel row's menu: a table's or view's own commands first, then its connection's.
+    pub fn grid_menu(&self) -> &'static [Command] { if self.ai { GRID_MENU } else { GRID_MENU.split_last().map_or(GRID_MENU, |(_, rest)| rest) } }
+
     pub fn row_commands(&self) -> Vec<Command> {
         use table::Generate as G;
-        let agents: &[Command] = if self.ai { &[Command::ToggleAgentConnection, Command::AgentRows] } else { &[] };
+        let agents: &[Command] = if self.ai { &[Command::AskAgent, Command::ToggleAgentConnection, Command::AgentRows] } else { &[] };
         let own: &[Command] = match self.panel.selected_row().map(|r| &r.item) {
             Some(panel::Item::Relation(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Insert),
                 Command::GenerateSql(G::Update), Command::GenerateSql(G::Delete), Command::GenerateSql(G::Ddl), Command::ImportCsv],

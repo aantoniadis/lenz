@@ -129,6 +129,20 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     f.window.update(&mut f.v, |w, window, cx| w.command(Command::ShowTable, window, cx)).unwrap();
     for (w, h) in [(420.0, 300.0), (240.0, 160.0), (80.0, 40.0), (1400.0, 800.0)] { f.v.simulate_resize(size(px(w), px(h))); draw(&mut f.v); }
 
+    // Alt+Shift+A attaches the selected value; a click in the status bar takes it back.
+    let env = read(&mut f, |w, cx| w.session(cx).claude_env_for_test());
+    let claude = std::thread::spawn(move || lenz_agent::companion::stand_in::Claude::start(&env, 1).unwrap());
+    settle(&mut f, |w, cx| claude.is_finished() && w.session(cx).agent_connected());
+    let claude = claude.join().unwrap();
+    f.window.update(&mut f.v, |w, window, cx| { if w.sql.area() != Area::Results { w.command(Command::SwitchArea, window, cx) } }).unwrap();
+    f.v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(read(&mut f, |w, _| w.sql.agent_about()).as_deref(), Some("About: 1 value of ✻ Doubles ×"));
+    for (w, h) in [(420.0, 300.0), (240.0, 160.0), (80.0, 40.0), (1400.0, 800.0)] { f.v.simulate_resize(size(px(w), px(h))); draw(&mut f.v); }
+    click(&mut f, "status-about");
+    draw(&mut f.v);
+    assert!(read(&mut f, |w, _| w.sql.agent_about()).is_none() && f.v.debug_bounds("status-about").is_none());
+    drop(claude);
+
     // In the agent's panel it comes by itself, and the keys stay the agent's.
     run(&mut f, CommandId::StartClaudeCode);
     settle(&mut f, |w, cx| keys_are_the_agents(w, cx) && w.session(cx).state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));

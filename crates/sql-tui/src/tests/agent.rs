@@ -138,6 +138,24 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     keys(&mut app, &[KeyCode::Esc]);
     for &(w, h) in SIZES { screen(&mut app, w, h); }
 
+    // Alt+Shift+A, as either kind of terminal says it, attaches the chart; a click in the status bar takes it back.
+    let env = app.editor.session().claude_env_for_test();
+    let claude = std::thread::spawn(move || lenz_agent::companion::stand_in::Claude::start(&env, 1).unwrap());
+    settle_until(&mut app, |a| claude.is_finished() && a.editor.session().agent_connected());
+    let claude = claude.join().unwrap();
+    for (code, more) in [('A', KeyModifiers::NONE), ('a', KeyModifiers::SHIFT), ('A', KeyModifiers::SHIFT)] {
+        if app.sql.area() != Area::Results { app.command(Command::SwitchArea); }
+        app.handle(Event::Key(KeyEvent::new(KeyCode::Char(code), KeyModifiers::ALT | more)));
+        let rows = screen(&mut app, 160, 40);
+        let bar = rows.last().unwrap();
+        let x = bar.find("About: chart of ").map(|at| bar[..at].chars().count()).unwrap_or_else(|| panic!("{bar}"));
+        for &(w, h) in SIZES { screen(&mut app, w, h); }
+        screen(&mut app, 160, 40);
+        click(&mut app, x as u16 + 2, 39);
+        assert!(app.sql.agent_about().is_none() && !shows(&screen(&mut app, 160, 40), "About: chart"));
+    }
+    drop(claude);
+
     // In the agent's panel it comes by itself, and the keys stay the agent's.
     app.editor.0.run(CommandId::StartClaudeCode);
     screen(&mut app, 160, 40);
