@@ -1,7 +1,6 @@
 //! `show_result`: an agent's answer as a result tab of the Agent Console, `agent.sql` in the connection's consoles
 //! folder. Its rows come through the agents' session. The query goes into the file, through the editor as one edit; the
 //! user's own text there stays. An answer waits until the user, elsewhere in Lenz SQL, has it shown.
-use std::collections::HashMap;
 use std::ops::Range;
 
 use super::*;
@@ -58,13 +57,13 @@ Give a chart when the answer is a trend, a comparison or a distribution, and let
 const STACKS: [(&str, Stack); 3] = [("beside", Stack::Beside), ("stacked", Stack::Stacked), ("percent", Stack::Percent)];
 
 /// Text of the agent's on one line, at most [`WORDS`] long: nothing in it can end a comment.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     let line = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(WORDS) { Some((at, _)) => format!("{}…", line.get(..at).unwrap_or_default()), None => line }
 }
 
 /// A label as an agent's argument spells it: `count_distinct`.
-fn word(label: &str) -> String { label.to_lowercase().replace([' ', '-'], "_") }
+pub(super) fn word(label: &str) -> String { label.to_lowercase().replace([' ', '-'], "_") }
 
 /// The chart an agent asked for, its columns by name.
 fn wish(given: &Json) -> Result<Wish, String> {
@@ -112,6 +111,8 @@ pub(super) struct Show {
     chart: Option<Wish>,
     /// Its EXPLAIN passed: a failure from now on may quote a value.
     prepared: bool,
+    /// For `save_chart`: the statement as its file has it, where `sql` has its values.
+    keeps: Option<String>,
     /// Why the chart asked for is not drawn.
     problem: Option<String>,
     /// The last fetch of its rows, once the first page came.
@@ -129,8 +130,22 @@ impl Show {
         let assumptions: Vec<String> = given.get("assumptions").and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_str).map(one_line).filter(|a| !a.is_empty()).collect()).unwrap_or_default();
         if assumptions.len() > ASSUMES { return Err(format!("At most {ASSUMES} assumptions: name the ones that would change the answer.")); }
         let chart = given.get("chart").filter(|c| !c.is_null()).map(wish).transpose()?;
-        Ok(Self { id, title, sql, assumptions, chart, prepared: false, problem: None, fetching: None })
+        Ok(Self { id, title, sql, assumptions, chart, prepared: false, keeps: None, problem: None, fetching: None })
     }
+
+    /// A chart to save: its statement runs with the parameters' values, and is kept without.
+    pub(super) fn to_keep(given: &Json, connection: &Connection) -> Result<Self, String> {
+        let mut show = Self::of(given, connection)?;
+        let sql = keep::filled(&show.sql, connection.kind, &keep::values(given)?)?;
+        show.keeps = Some(std::mem::replace(&mut show.sql, sql));
+        Ok(show)
+    }
+
+    pub(super) fn wish(&self) -> Option<&Wish> { self.chart.as_ref() }
+    pub(super) fn title(&self) -> &str { &self.title }
+    pub(super) fn assumptions(&self) -> &[String] { &self.assumptions }
+    /// The statement as the file to keep has it.
+    pub(super) fn written(&self) -> Option<&str> { self.keeps.as_deref() }
 
     /// What to send: with the rows kept from agents an EXPLAIN goes first, whose errors hold no value.
     pub(super) fn next(&self, rows: bool) -> String {
@@ -161,7 +176,9 @@ pub(super) struct Answers {
     /// The Agent Console opens to take them: whether it was asked to.
     placing: Option<bool>,
     /// The user is in the agents' panel, where an answer comes to the front by itself.
-    near: bool,
+    pub(super) near: bool,
+    /// What agents save.
+    pub(super) kept: keep::Kept,
     /// What the Agent Consoles hold of each answer, as Lenz wrote it, by connection and id.
     written: HashMap<(String, String), String>,
     /// What each agent ran since the user's last prompt, or its last answer.
@@ -185,10 +202,20 @@ impl Answers {
     fn waiting(&self) -> Option<&Shown> { self.held.last().filter(|_| self.placing.is_none())?.statement.answer.as_deref() }
 }
 
+/// An agent's sign beside what it made.
+pub(super) fn sign(agent: Agent) -> char { if agent == Agent::Pi { 'π' } else { '✻' } }
+
+/// A saved query that has no chart.
+pub(super) fn plain_block(title: &str, assumptions: &[String], sql: &str) -> String { lines(title, assumptions, None, sql) }
+
 /// An answer's text in the Agent Console: its title and assumptions as comments, then its statement.
 fn block(answer: &Shown, chart: Option<&str>, sql: &str) -> String {
-    let mut text = match chart { Some(line) => format!("-- chart: {}\n-- {line}\n", answer.title), None => format!("-- {}\n", answer.title) };
-    for a in &answer.assumptions { text += &format!("-- Assumes: {a}\n"); }
+    lines(&answer.title, &answer.assumptions, chart, sql)
+}
+
+fn lines(title: &str, assumptions: &[String], chart: Option<&str>, sql: &str) -> String {
+    let mut text = match chart { Some(line) => format!("-- chart: {title}\n-- {line}\n"), None => format!("-- {title}\n") };
+    for a in assumptions { text += &format!("-- Assumes: {a}\n"); }
     // [`readable`] leaves no comment at its end, which would take the semicolon.
     format!("{text}{sql};\n")
 }
@@ -263,6 +290,7 @@ impl Sql {
             if run.job.reply.is_some() { seat.queue.push_front(run.job); }
             return;
         }
+        if show.keeps.is_some() { return self.agent_keeps(at, run, (columns, rows, more), elapsed); }
         let (agent, session, connection) = (run.job.agent, seat.serial, seat.connection.id.clone());
         let (sql, count) = (show.sql.clone(), rows.len() as u64);
         if run.job.reply.is_none() {
@@ -271,7 +299,7 @@ impl Sql {
             return;
         }
         let mut s = Statement::new(run.id, 0..0, sql.clone(), run.since);
-        s.answer = Some(Box::new(Shown { id: show.id.clone(), session, mark: if agent == Agent::Pi { 'π' } else { '✻' }, by: agent.name(), title: show.title.clone(),
+        s.answer = Some(Box::new(Shown { id: show.id.clone(), session, mark: sign(agent), by: agent.name(), title: show.title.clone(),
             assumptions: std::mem::take(&mut show.assumptions), checks: self.desk.answers.take_checks(agent) }));
         s.page(Some(columns), rows, more, changes, elapsed);
         if let Some(wish) = show.chart.as_ref().filter(|_| !s.rows.is_empty()) {
@@ -453,18 +481,22 @@ impl Sql {
     }
 
     /// What the status bar says of an answer that waits, where a click is [`Command::ShowAnswer`].
-    pub fn answer_waiting(&self) -> Option<String> { self.desk.answers.waiting().map(|a| format!("{} New answer: {}", a.mark, a.title)) }
+    pub fn answer_waiting(&self) -> Option<String> { self.desk.answers.waiting().map(|a| format!("{} New answer: {}", a.mark, a.title)).or_else(|| self.desk.answers.kept.waiting()) }
 
     pub(super) fn agent_answer_ready(&self, command: &Command, editor: &Session) -> Ready {
         match command {
-            Command::ShowAnswer if self.desk.answers.waiting().is_some() => Ok(()),
+            Command::ShowAnswer if self.answer_waiting().is_some() => Ok(()),
             Command::ShowAnswer => Err("No answer of an agent waits"),
             _ => self.results(editor).and_then(Results::shown).filter(|s| s.answer.is_some()).map(|_| ()).ok_or("The shown result is not an agent's answer"),
         }
     }
 
     pub(super) fn agent_answer_run(&mut self, command: &Command, editor: &Session) {
-        if *command == Command::ShowAnswer { self.desk.answers.placing = Some(false); return; }
+        if *command == Command::ShowAnswer {
+            if self.desk.answers.waiting().is_some() { self.desk.answers.placing = Some(false); }
+            self.desk.answers.kept.ask();
+            return;
+        }
         let Some((s, answer)) = self.results(editor).and_then(Results::shown).and_then(|s| Some((s, s.answer.as_ref()?))) else { return };
         let (title, pages) = (Command::AboutAnswer.label().to_owned(), answer.pages(&s.sql));
         self.dialog = Some(crate::Dialog::Pages { title, pages, page: 0 });

@@ -9,6 +9,8 @@ pub mod board;
 pub mod cross;
 pub mod file;
 mod read;
+#[cfg(all(feature = "ai", unix))]
+pub(crate) use read::plain;
 pub mod values;
 
 use crate::{Area, Command, Dialog, Editor, GridMove, Pick as List, PickKind, Prompt, PromptField, PromptKind, Ready, Sql, TextField, active_file, chart::Spot, colors::Painted, mark::Marked, panel::Item, saved};
@@ -517,16 +519,11 @@ impl Sql {
         let Some(b) = self.board(session) else { return };
         let old = &b.text;
         let Some(new) = changes.iter().try_fold(old.clone(), |text, c| file::changed(&text, c)) else { self.notice = Some("The file's text cannot be changed so".into()); return };
-        // Only what differs is replaced, so Undo and the marks at the side name that alone.
-        let start: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
-        let (Some(was), Some(is)) = (old.get(start..), new.get(start..)) else { return };
-        if was == is { return; }
-        let end: usize = was.chars().rev().zip(is.chars().rev()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
-        let (range, text) = (start..old.len() - end, is.get(..is.len() - end).unwrap_or_default().to_owned());
+        let Some(edit) = difference(old, &new) else { return };
         let state = session.state();
         let Some((tab, key)) = state.active().and_then(|t| Some((t.id(), state.view(t.id())?.snapshot().key()))) else { return };
         if key != b.key { self.notice = Some("The file changed: try again".into()); return; }
-        editor.dispatch(Code::Edit { tab, expected: key, edits: vec![TextEdit { range, text: text.into() }], kind: EditKind::Replace });
+        editor.dispatch(Code::Edit { tab, expected: key, edits: vec![edit], kind: EditKind::Replace });
     }
 
     fn ask(&mut self, kind: PromptKind, title: &str, note: &str, fields: Vec<PromptField>, submit: &'static str) {
@@ -591,9 +588,7 @@ impl Sql {
         match p.kind {
             PromptKind::NewDashboard { chart } => {
                 let path = self.dash_file(&first);
-                let written = std::fs::create_dir_all(self.dash_folder()).and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&path))
-                    .and_then(|mut f| std::io::Write::write_all(&mut f, file::fresh(&saved::title_line(&first)).as_bytes()));
-                if let Err(e) = written { self.notice = Some(format!("Not made: {}: {e}", path.display())); return; }
+                if let Err(e) = saved::keep(&path, &file::fresh(&saved::title_line(&first))) { self.notice = Some(format!("Not made: {}: {e}", path.display())); return; }
                 self.panel.read_consoles(&self.consoles);
                 self.panel_dirty = true;
                 self.dash_open(path, chart, editor);
@@ -612,7 +607,7 @@ impl Sql {
         }
     }
 
-    fn dash_file(&self, name: &str) -> PathBuf { saved::named(&self.dash_folder(), name, "toml") }
+    pub(crate) fn dash_file(&self, name: &str) -> PathBuf { saved::named(&self.dash_folder(), name, "toml") }
 
     /// Opens dashboard `path`, and adds `chart` to it once it is there.
     pub(crate) fn dash_open(&mut self, path: PathBuf, chart: Option<PathBuf>, editor: &mut dyn Editor) {
@@ -681,9 +676,18 @@ impl Board {
     }
 }
 
+/// The edit that makes `new` of `old`: only what differs is replaced, so Undo and the marks at the side name that alone.
+pub(crate) fn difference(old: &str, new: &str) -> Option<TextEdit> {
+    let start: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
+    let (was, is) = (old.get(start..)?, new.get(start..)?);
+    if was == is { return None; }
+    let end: usize = was.chars().rev().zip(is.chars().rev()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
+    Some(TextEdit { range: start..old.len() - end, text: is.get(..is.len() - end)?.into() })
+}
+
 fn field(label: &str, value: String) -> PromptField { PromptField { label: label.into(), value, choices: Vec::new() } }
 
-fn stem(path: &Path) -> String { path.file_stem().unwrap_or_default().to_string_lossy().into_owned() }
+pub(crate) fn stem(path: &Path) -> String { path.file_stem().unwrap_or_default().to_string_lossy().into_owned() }
 
 /// The files of `folder` that end in `ending`, by name.
 pub(crate) fn files(folder: &Path, ending: &str) -> Vec<PathBuf> {
@@ -693,7 +697,7 @@ pub(crate) fn files(folder: &Path, ending: &str) -> Vec<PathBuf> {
 }
 
 /// The path of `file` from `folder`, with `/` between its parts on every system; as it is when nothing leads there.
-fn between(folder: &Path, file: &Path) -> String {
+pub(crate) fn between(folder: &Path, file: &Path) -> String {
     let (a, b): (Vec<_>, Vec<_>) = (folder.components().collect(), file.components().collect());
     let same = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
     if same == 0 { return file.to_string_lossy().into_owned(); }

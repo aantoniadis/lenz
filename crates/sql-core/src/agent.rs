@@ -5,7 +5,7 @@
 //!
 //! What a query may do is checked by its words ([`readable`]) and then enforced by the database, whose session is
 //! read-only. The words add to that and never replace it: a function the user made can do what its database user can.
-use std::{collections::VecDeque, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 use code_core::host::{Agent, AgentWord, Agents, Offer, Reply, Skill, Tool};
 use code_core::session::{Command as Code, Session};
@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod ask;
+mod keep;
 mod show;
 
 /// How long an agent's call may take: Claude Code gives a tool 60 s to begin its answer.
@@ -85,13 +86,14 @@ Exact numbers come as text, NULL as null. {DATA}"),
     };
     const WORK: &str = "The user works in Lenz SQL, a database editor, beside this terminal. Answer questions about their data with its tools: `schema` first, then `query`. \
 Show the answer with `show_result`, as a chart where one says more than a table, and add a sentence or two on what it means rather than its numbers again. \
+Asked to keep a chart, save it with `save_chart`; asked for a dashboard, save each of its charts so and lay them out with `save_dashboard`. \
 Name the assumptions your SQL makes, such as what counts as revenue. The connections are the user's own: never look for their passwords, and do not reach the databases another way.";
     Agents {
         offer: Offer {
             app: crate::APP_NAME,
             about: "Reads the databases open in Lenz SQL",
             instructions: WORK.into(),
-            tools: vec![schema, query, show::tool(place)],
+            tools: vec![schema, query, show::tool(place.clone()), keep::chart_tool(place), keep::dashboard_tool()],
             skills: vec![Skill { name: "lenz-sql", pi: true,
                 text: format!("---\nname: lenz-sql\ndescription: {}\n---\n\n{WORK}\n", json!("How to answer a question about the data in a database the user has open in Lenz SQL.")) }],
         },
@@ -327,8 +329,10 @@ fn discreet(text: &str, connection: &Connection) -> String {
 }
 
 impl Sql {
-    /// The connection the user works on: of the file in front, or else the panel's.
-    fn agent_active(&self, editor: &Session) -> Option<&Connection> { active_file(editor).and_then(|f| self.connection_of(&f)).or_else(|| self.target(editor)) }
+    /// The connection the user works on: of the file in front, or the dashboard's selected chart, or else the panel's.
+    fn agent_active(&self, editor: &Session) -> Option<&Connection> {
+        active_file(editor).and_then(|f| self.connection_of(&f)).or_else(|| self.connections.iter().find(|c| Some(c.id.as_str()) == self.board(editor).and_then(|b| b.connection()))).or_else(|| self.target(editor))
+    }
 
     /// The connections agents reach, the active one first, then those the user added.
     fn agent_reach(&self, editor: &Session) -> Vec<&Connection> {
@@ -419,9 +423,13 @@ impl Sql {
             self.desk.place = Some(place.clone());
             editor.dispatch(Code::SetHostPlace(Some(place)));
         }
+        // A dashboard reads on sessions of its own: the agent needs the connection open, as beside a console.
+        let page = self.board(editor.session()).and_then(|b| b.connection()).filter(|id| editor.session().agent_connected() && !self.disconnected.contains(*id)).map(str::to_owned);
+        if let Some(id) = page { self.open(&id); }
         self.agent_reconcile();
         let now = (self.config.clock)();
         self.agent_place(editor);
+        self.agent_pages(editor);
         self.agent_overdue(now);
         for seat in &mut self.desk.seats { seat.stop(LATE, |j| j.until <= now); }
         self.agent_pump(now);
@@ -493,7 +501,8 @@ impl Sql {
     pub(crate) fn agent_context(&self, editor: &Session, unsaved: String) -> String {
         let mut said: Vec<String> = Vec::new();
         let of = |c: &Connection| format!("`{}` ({}{}; {})", c.id, c.kind.label(), if c.production { ", Production" } else { "" }, if c.agent_rows() { "you may read its rows" } else { "its rows are not for you" });
-        let file = active_file(editor).filter(|f| crate::is_sql(f)).map_or(String::new(), |f| format!(" The console in front is {}.", f.display()));
+        let file = active_file(editor).filter(|f| crate::is_sql(f)).map_or(String::new(), |f| format!(" The console in front is {}.", f.display()))
+            + &self.board(editor).zip(active_file(editor)).map_or(String::new(), |(_, f)| format!(" The dashboard “{}” is in front.", crate::dash::stem(&f)));
         match (self.agent_active(editor), self.agent_reach(editor).as_slice()) {
             (Some(active), [first, rest @ ..]) if first.id == active.id => {
                 let more = if rest.is_empty() { String::new() } else { format!(" You also reach {}.", rest.iter().map(|c| of(c)).collect::<Vec<_>>().join(", ")) };
@@ -507,7 +516,7 @@ impl Sql {
     }
 
     /// An agent's call: its answer, or what to ask a session for it.
-    fn agent_call(&mut self, _agent: Agent, tool: &str, given: &Json, editor: &Session) -> Result<Told, String> {
+    fn agent_call(&mut self, agent: Agent, tool: &str, given: &Json, editor: &Session) -> Result<Told, String> {
         let asked = given.get("connection").and_then(Json::as_str);
         match tool {
             "schema" => {
@@ -543,6 +552,11 @@ impl Sql {
                 let link = self.agent_link(editor, asked)?;
                 Ok(Told::Later(link, Ask::Show(Box::new(show::Show::of(given, &self.links[link].connection)?))))
             }
+            "save_chart" => {
+                let link = self.agent_link(editor, asked)?;
+                Ok(Told::Later(link, Ask::Show(Box::new(show::Show::to_keep(given, &self.links[link].connection)?))))
+            }
+            "save_dashboard" => Ok(Told::Now(self.agent_dashboard(agent, given, editor)?)),
             _ => Err(format!("Lenz SQL has no tool {tool}.")),
         }
     }
@@ -553,7 +567,10 @@ impl Sql {
         let find = find.map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty());
         let holds = |text: &str| find.as_ref().is_none_or(|f| text.to_lowercase().contains(f));
         let relations: Vec<_> = catalog.relations.iter().filter(|r| holds(&r.name) || r.columns.iter().any(|c| holds(&c.name))).collect();
-        let head = format!("{{\"connections\":{},\"connection\":{},\"tables\":[", Json::Array(connections), json!(self.links[link].connection.id));
+        // What the saving tools can take up, on the first look.
+        let list = |name: &str, all: Vec<String>| if all.is_empty() || find.is_some() { String::new() } else { format!("\"{name}\":{},", json!(all)) };
+        let kept = list("saved_charts", self.agent_charts(editor)) + &list("dashboards", self.dashboards().iter().map(|p| crate::dash::stem(p)).collect());
+        let head = format!("{{\"connections\":{},{kept}\"connection\":{},\"tables\":[", Json::Array(connections), json!(self.links[link].connection.id));
         let list = |full: bool| {
             let (mut out, mut size, mut given) = (head.clone(), head.chars().count(), 0);
             for r in &relations {

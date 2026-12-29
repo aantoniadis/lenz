@@ -47,7 +47,7 @@ pub enum Show {
 
 impl Show {
     pub const ALL: [Show; 3] = [Show::Chart, Show::Table, Show::Figures];
-    fn word(self) -> &'static str { match self { Show::Chart => "chart", Show::Table => "table", Show::Figures => "figures" } }
+    pub fn word(self) -> &'static str { match self { Show::Chart => "chart", Show::Table => "table", Show::Figures => "figures" } }
     pub fn label(self) -> &'static str { match self { Show::Chart => "Chart", Show::Table => "Table", Show::Figures => "Figures" } }
 }
 
@@ -65,8 +65,8 @@ pub enum Place {
 }
 
 impl Place {
-    const ALL: [Place; 3] = [Place::Beside, Place::Below, Place::Row];
-    fn word(self) -> &'static str { match self { Place::Beside => "beside", Place::Below => "below", Place::Row => "row" } }
+    pub(crate) const ALL: [Place; 3] = [Place::Beside, Place::Below, Place::Row];
+    pub fn word(self) -> &'static str { match self { Place::Beside => "beside", Place::Below => "below", Place::Row => "row" } }
     pub fn label(self) -> &'static str { match self { Place::Beside => "Beside", Place::Below => "Below", Place::Row => "New Row" } }
     pub fn next(self) -> Self { Self::ALL[(self as usize + 1) % 3] }
 }
@@ -89,6 +89,14 @@ pub struct Tile {
     pub inks: Named,
 }
 
+impl Tile {
+    /// `file`, or a text, as a file that says no more has it.
+    pub fn of(file: Option<String>) -> Self {
+        let height = if file.is_none() { TEXT_HEIGHT } else { HEIGHT };
+        Self { file, text: None, title: None, connection: None, width: WIDTH, height, place: Place::default(), show: Show::default(), colors: None, inks: Named::new() }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Takes {
@@ -99,6 +107,11 @@ pub enum Takes {
     List,
     /// Gives `:from` and `:to`.
     Period,
+}
+
+impl Takes {
+    pub const ALL: [Takes; 5] = [Takes::Text, Takes::Number, Takes::Date, Takes::List, Takes::Period];
+    pub fn word(self) -> &'static str { match self { Takes::Text => "text", Takes::Number => "number", Takes::Date => "date", Takes::List => "list", Takes::Period => "period" } }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,6 +365,46 @@ fn rewrite(doc: &mut DocumentMut, list: Vec<Table>) -> Option<()> {
     Some(())
 }
 
+/// The text of a file that holds `sheet`.
+pub fn written(sheet: &Sheet) -> String {
+    let inked = |table: &mut Table, inks: &Named| if !inks.is_empty() {
+        table.insert("color", value(inks.iter().map(|(n, h)| (n.as_str(), h.word())).collect::<toml_edit::InlineTable>()));
+    };
+    let mut doc = DocumentMut::new();
+    let mut head = Table::new();
+    head.insert("title", value(sheet.title.as_str()));
+    if let Some(n) = sheet.refresh { head.insert("refresh", value(i64::from(n))); }
+    if sheet.colors != Colors::Theme { head.insert("colors", value(sheet.colors.word())); }
+    inked(&mut head, &sheet.inks);
+    doc.insert(HEAD, Item::Table(head));
+    let mut charts = toml_edit::ArrayOfTables::new();
+    for t in &sheet.tiles {
+        let (mut table, plain) = (Table::new(), Tile::of(t.file.clone()));
+        for (key, said) in [("file", &t.file), ("text", &t.text), ("title", &t.title), ("connection", &t.connection)] { if let Some(said) = said { table.insert(key, value(said.as_str())); } }
+        if t.show != Show::Chart { table.insert("show", value(t.show.word())); }
+        if t.width != plain.width { table.insert("width", value(i64::from(t.width))); }
+        if t.height != plain.height { table.insert("height", value(i64::from(t.height))); }
+        if t.place != Place::Beside { table.insert("place", value(t.place.word())); }
+        if let Some(c) = t.colors { table.insert("colors", value(c.word())); }
+        inked(&mut table, &t.inks);
+        table.decor_mut().set_prefix("\n");
+        charts.push(table);
+    }
+    if !charts.is_empty() { doc.insert("chart", Item::ArrayOfTables(charts)); }
+    let mut parameters = toml_edit::ArrayOfTables::new();
+    for p in &sheet.parameters {
+        let mut table = Table::new();
+        table.insert("name", value(p.name.as_str()));
+        if p.takes != Takes::Text { table.insert("kind", value(p.takes.word())); }
+        if !p.values.is_empty() { table.insert("values", value(p.values.iter().map(String::as_str).collect::<toml_edit::Array>())); }
+        table.insert("value", value(p.value.as_str()));
+        table.decor_mut().set_prefix("\n");
+        parameters.push(table);
+    }
+    if !parameters.is_empty() { doc.insert("parameter", Item::ArrayOfTables(parameters)); }
+    doc.to_string()
+}
+
 /// A new dashboard's text.
 pub fn fresh(title: &str) -> String { format!("[{HEAD}]\ntitle = {}\n", value(title).to_string().trim()) }
 
@@ -420,6 +473,14 @@ mod tests {
         for (wrong, says) in [("colors = \"warmish\"", "warmish"), ("color = { a = \"bluish\" }", "“bluish” is no color")] {
             let said = parse(&SHOP.replace("more = 1", wrong)).unwrap_err();
             assert!(said.starts_with("Line ") && said.contains(says), "{said}");
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_read_as_the_same() {
+        for text in [SHOP, "[lenz-dashboard]\ntitle = \"\"\n", "[lenz-dashboard]\ntitle = \"A \\\"b\\\"\"\nrefresh = 5\ncolors = \"warm\"\ncolor = { \"New York\" = \"red\" }\n\n[[chart]]\nfile = \"a.sql\"\nconnection = \"C\"\ntitle = \"T\"\nshow = \"table\"\nplace = \"row\"\nheight = 3\ncolors = \"theme\"\ncolor = { a = \"#0a66c2\" }\n\n[[parameter]]\nname = \"p\"\nkind = \"period\"\nvalue = \"This Year\"\n"] {
+            let sheet = parse(text).unwrap();
+            assert_eq!(parse(&written(&sheet)).as_ref(), Ok(&sheet), "{}", written(&sheet));
         }
     }
 

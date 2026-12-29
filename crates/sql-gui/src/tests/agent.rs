@@ -92,13 +92,13 @@ fn an_agent_stands_beside_the_editor_and_its_results_and_keeps_its_keys(cx: &mut
 }
 
 /// An agent's call, which goes on while the window is driven.
-fn calls(f: &mut Fixture, given: serde_json::Value) -> std::thread::JoinHandle<(String, bool)> {
+fn calls(f: &mut Fixture, tool: &'static str, given: serde_json::Value) -> std::thread::JoinHandle<(String, bool)> {
     use lenz_agent::companion::stand_in::{self, Claude};
     let env = read(f, |w, cx| w.session(cx).claude_env_for_test());
     std::thread::spawn(move || {
         let claude = Claude::start(&env, 1).unwrap();
         let (port, token) = claude.address();
-        stand_in::tool(port, &token, "show_result", &given).unwrap()
+        stand_in::tool(port, &token, tool, &given).unwrap()
     })
 }
 
@@ -109,7 +109,7 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     console(&mut f, "select x from t;", 3);
     let given = |title: &str| serde_json::json!({ "title": title, "sql": "select x, x * 2 as y from t", "assumptions": ["Every row counts"], "chart": { "kind": "bar", "x": "x", "y": ["y"] } });
     let text = |w: &SqlWindow, cx: &gpui::App| { let s = w.session(cx).state(); s.active().and_then(|t| s.view(t.id())).and_then(|v| { let snap = v.snapshot(); snap.copy_range(0..snap.len_bytes()) }).unwrap_or_default() };
-    let call = calls(&mut f, given("Doubles"));
+    let call = calls(&mut f, "show_result", given("Doubles"));
     settle(&mut f, |w, _| w.sql.answer_waiting().is_some() && call.is_finished());
     let (said, refused) = call.join().unwrap();
     assert!(!refused && said.contains("opens it from the status bar"), "{said}");
@@ -146,11 +146,42 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     // In the agent's panel it comes by itself, and the keys stay the agent's.
     run(&mut f, CommandId::StartClaudeCode);
     settle(&mut f, |w, cx| keys_are_the_agents(w, cx) && w.session(cx).state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
-    let call = calls(&mut f, given("Again"));
+    let call = calls(&mut f, "show_result", given("Again"));
     settle(&mut f, |w, cx| call.is_finished() && text(w, cx).contains("-- chart: Again\n"));
     let (said, refused) = call.join().unwrap();
     assert!(!refused && said.contains("The user sees “Again” now"), "{said}");
     assert!(read(&mut f, keys_are_the_agents) && read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().statements.len()) == 2);
     f.v.simulate_input("more");
     settle(&mut f, |w, cx| agent_text(w, cx).contains("more"));
+}
+
+#[gpui::test]
+fn an_agents_dashboard_waits_in_the_status_bar_and_comes_to_the_front_beside_the_agent(cx: &mut TestAppContext) {
+    let mut f = made(cx, Some(NUMBERS), None, with_claude);
+    f.v.simulate_resize(size(px(1400.0), px(800.0)));
+    console(&mut f, "select x from t;", 3);
+    for title in ["One", "Two"] {
+        let call = calls(&mut f, "save_chart", serde_json::json!({ "title": title, "sql": "select x, x * 2 as y from t", "chart": { "kind": "bar", "x": "x", "y": ["y"] } }));
+        settle(&mut f, |_, _| call.is_finished());
+        let (said, refused) = call.join().unwrap();
+        assert!(!refused && said.contains(&format!("/charts/{title}`")), "{said}");
+    }
+    let page = |titles: &[&str]| serde_json::json!({ "title": "Numbers", "charts": titles.iter().map(|t| serde_json::json!({ "chart": format!("Numbers/charts/{t}") })).collect::<Vec<_>>() });
+    let cells = |n: usize| move |w: &SqlWindow, cx: &gpui::App| w.sql.board(w.session(cx)).is_some_and(|b| b.cells.len() == n && b.cells.iter().all(|c| c.shown.is_some()));
+    let call = calls(&mut f, "save_dashboard", page(&["One"]));
+    settle(&mut f, |w, _| w.sql.answer_waiting().is_some() && call.is_finished());
+    assert!(!call.join().unwrap().1);
+    draw(&mut f.v);
+    click(&mut f, "status-answer");
+    settle(&mut f, cells(1));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("status-answer").is_none() && read(&mut f, |w, _| w.page.tiles.iter().any(|t| t.tile == 0)));
+    // With the keys in the agent's panel it comes by itself, and they stay there.
+    run(&mut f, CommandId::StartClaudeCode);
+    settle(&mut f, |w, cx| keys_are_the_agents(w, cx) && w.session(cx).state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
+    let call = calls(&mut f, "save_dashboard", page(&["One", "Two"]));
+    settle(&mut f, |w, cx| call.is_finished() && cells(2)(w, cx));
+    let (said, refused) = call.join().unwrap();
+    assert!(!refused && said.contains("The user sees it now"), "{said}");
+    assert!(read(&mut f, keys_are_the_agents));
 }

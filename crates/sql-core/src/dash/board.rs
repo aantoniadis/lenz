@@ -107,6 +107,10 @@ pub struct Board {
 pub const LEAST: (u16, u16) = (40, 12);
 
 impl Board {
+    /// The connection of the selected chart, or of the first that has one.
+    #[cfg(all(feature = "ai", unix))]
+    pub(crate) fn connection(&self) -> Option<&str> { self.cells.get(self.selected).into_iter().chain(&self.cells).find_map(|c| c.source.as_ref()).map(|s| s.connection.as_str()) }
+
     pub(crate) fn new(key: SnapshotKey) -> Self {
         Self { key, text: String::new(), sheet: Sheet::default(), problem: None, cells: Vec::new(), slots: Vec::new(), text_shown: false, editing: false, selected: 0, full: None, picks: Vec::new(), at: None, days: None,
             scroll: 0, top: 0, view: View { lines: 0, narrow: false, gap: 1 }, sizing: None, allowed: HashSet::new(), asks: None, due: None, tints: HashMap::new(), wanted: Vec::new() }

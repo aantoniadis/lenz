@@ -102,13 +102,13 @@ fn an_agent_stands_beside_the_editor_and_its_results_and_keeps_its_keys() {
 }
 
 /// An agent's call, which goes on while the app is driven.
-fn calls(app: &mut App, given: serde_json::Value) -> std::thread::JoinHandle<(String, bool)> {
+fn calls(app: &mut App, tool: &'static str, given: serde_json::Value) -> std::thread::JoinHandle<(String, bool)> {
     use lenz_agent::companion::stand_in::{self, Claude};
     let env = app.editor.session().claude_env_for_test();
     std::thread::spawn(move || {
         let claude = Claude::start(&env, 1).unwrap();
         let (port, token) = claude.address();
-        stand_in::tool(port, &token, "show_result", &given).unwrap()
+        stand_in::tool(port, &token, tool, &given).unwrap()
     })
 }
 
@@ -117,7 +117,7 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     let (_dir, mut app) = with_claude("select x from t;\n");
     let given = |title: &str| serde_json::json!({ "title": title, "sql": "select x, x * 2 as y from t", "assumptions": ["Every row counts"], "chart": { "kind": "bar", "x": "x", "y": ["y"] } });
     screen(&mut app, 160, 40);
-    let call = calls(&mut app, given("Doubles"));
+    let call = calls(&mut app, "show_result", given("Doubles"));
     settle_until(&mut app, |a| a.sql.answer_waiting().is_some() && call.is_finished());
     let (said, refused) = call.join().unwrap();
     assert!(!refused && said.contains("opens it from the status bar"), "{said}");
@@ -160,7 +160,7 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     app.editor.0.run(CommandId::StartClaudeCode);
     screen(&mut app, 160, 40);
     settle_until(&mut app, |a| keys_are_the_agents(a) && a.editor.session().state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
-    let call = calls(&mut app, given("Again"));
+    let call = calls(&mut app, "show_result", given("Again"));
     settle_until(&mut app, |a| call.is_finished() && active_text(a).contains("-- chart: Again\n"));
     let (said, refused) = call.join().unwrap();
     assert!(!refused && said.contains("The user sees “Again” now"), "{said}");
@@ -168,4 +168,40 @@ fn an_answer_comes_to_the_front_beside_the_agent_and_waits_in_the_status_bar_els
     screen(&mut app, 160, 40);
     keys(&mut app, &"more".chars().map(KeyCode::Char).collect::<Vec<_>>());
     settle_until(&mut app, |a| agent_text(a).contains("more"));
+}
+
+#[test]
+fn an_agents_dashboard_waits_in_the_status_bar_and_comes_to_the_front_beside_the_agent() {
+    let (_dir, mut app) = with_claude("select x from t;\n");
+    screen(&mut app, 160, 40);
+    for title in ["One", "Two"] {
+        let call = calls(&mut app, "save_chart", serde_json::json!({ "title": title, "sql": "select x, x * 2 as y from t", "chart": { "kind": "bar", "x": "x", "y": ["y"] } }));
+        settle_until(&mut app, |_| call.is_finished());
+        let (said, refused) = call.join().unwrap();
+        assert!(!refused && said.contains(&format!("/charts/{title}`")), "{said}");
+    }
+    let page = |titles: &[&str]| serde_json::json!({ "title": "Numbers", "charts": titles.iter().map(|t| serde_json::json!({ "chart": format!("Numbers/charts/{t}") })).collect::<Vec<_>>() });
+    let cells = |n: usize| move |a: &App| a.sql.board(a.editor.session()).is_some_and(|b| b.cells.len() == n && b.cells.iter().all(|c| c.shown.is_some()));
+    let call = calls(&mut app, "save_dashboard", page(&["One"]));
+    settle_until(&mut app, |a| a.sql.answer_waiting().is_some() && call.is_finished());
+    assert!(!call.join().unwrap().1);
+    let rows = screen(&mut app, 160, 40);
+    let bar = rows.last().unwrap();
+    let x = bar.find("✻ New dashboard: Numbers").map(|at| bar[..at].chars().count()).unwrap_or_else(|| panic!("{bar}"));
+    click(&mut app, x as u16 + 3, 39);
+    settle_until(&mut app, cells(1));
+    let rows = screen(&mut app, 160, 40);
+    assert!(shows(&rows, "Numbers") && shows(&rows, "One") && !rows.last().unwrap().contains("New dashboard"), "{rows:#?}");
+    // The agent reaches the connection of the dashboard's charts, and with the keys in its panel a change comes by itself.
+    app.editor.0.run(CommandId::StartClaudeCode);
+    screen(&mut app, 160, 40);
+    settle_until(&mut app, |a| keys_are_the_agents(a) && a.editor.session().state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
+    let call = calls(&mut app, "query", serde_json::json!({ "sql": "select count(*) from t" }));
+    settle_until(&mut app, |_| call.is_finished());
+    assert!(!call.join().unwrap().1);
+    let call = calls(&mut app, "save_dashboard", page(&["One", "Two"]));
+    settle_until(&mut app, |a| call.is_finished() && cells(2)(a));
+    let (said, refused) = call.join().unwrap();
+    assert!(!refused && said.contains("The user sees it now"), "{said}");
+    assert!(keys_are_the_agents(&app) && shows(&screen(&mut app, 160, 40), "Two"));
 }

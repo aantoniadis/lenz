@@ -713,3 +713,126 @@ fn a_large_selection_and_a_long_statement_are_cut_and_say_so() {
     let said = f.asks_about(&mut agent, title.trim_start_matches("About: ").trim_end_matches(" ×"), Some((0, 0)));
     assert!(said.contains("[100,200]]}\nThese are the first 100 of 300 selected rows.") && said.contains("(cut here: it is longer)") && said.chars().count() < 25_000, "{}", said.len());
 }
+
+const ORDERS: &str = "create table orders(id integer primary key, placed_at text, country text, total real);
+    with recursive k(i) as (select 0 union all select i + 1 from k where i < 299)
+    insert into orders select i, date('2026-01-01', '+' || (i % 240) || ' days'), case i % 3 when 0 then 'Greece' when 1 then 'Spain' else 'Japan' end, i from k;";
+
+fn front(f: &Fixture) -> String { f.text() }
+
+#[test]
+fn an_agent_saves_charts_and_makes_a_dashboard_of_them_that_the_user_undoes() {
+    let mut f = fixture(&[("Shop", ORDERS)]);
+    let agent = f.agent("Shop");
+    let by_country = json!({ "title": "Revenue by country", "sql": "select country, sum(total) as total from orders where placed_at >= :from and placed_at < :to group by 1", "assumptions": ["Revenue is orders.total"],
+        "chart": { "kind": "horizontal_bar", "x": "country", "y": ["total"] }, "parameters": [{ "name": "period", "kind": "period", "value": "2026-01-01 to 2026-12-31" }] });
+    let (said, refused) = f.ask(&agent, "save_chart", by_country.clone());
+    assert!(!refused && said.contains("Saved as `Shop/charts/Revenue by country`. It is drawn as: horizontal bar, x country, y ") && said.contains("Its columns are country, total."), "{said}");
+    let file = f.sql.consoles().join("Shop/charts/Revenue by country.sql");
+    let text = std::fs::read_to_string(&file).unwrap();
+    // As a file runs: the parameters' names stay in it.
+    assert!(text.starts_with("-- chart: Revenue by country\n-- horizontal bar, x country, y ") && text.contains("\n-- Assumes: Revenue is orders.total\nselect country,") && text.contains(":from and placed_at < :to group by 1;\n"), "{text}");
+    assert!(f.sql.panel().rows().iter().any(|r| r.label == "Shop"));
+
+    // What cannot be drawn, or run, is not saved.
+    for (given, why) in [
+        (json!({ "title": "A", "sql": "select country, total from orders where id < :n" }), "Needs a value for :n. Give it in `parameters`."),
+        (json!({ "title": "A", "sql": "select country, total from orders where id < 0" }), "gives no rows"),
+        (json!({ "title": "A", "sql": "select country, total from orders", "chart": { "x": "land" } }), "There is no column `land`. The columns are country, total."),
+        (json!({ "title": "A", "sql": "select nope from orders" }), "no such column"),
+        (json!({ "title": "A", "sql": "delete from orders returning id" }), "Only statements that read"),
+        (json!({ "title": "A", "sql": "select 1", "parameters": [{ "name": "n", "kind": "number", "value": "one" }] }), "n takes a number"),
+        (json!({ "title": "A", "sql": "select 1", "parameters": [{ "name": "n", "kind": "colour", "value": "one" }] }), "`kind` is one of text, number"),
+    ] {
+        let (said, refused) = f.ask(&agent, "save_chart", given);
+        assert!(refused && said.contains(why), "{said}");
+    }
+    assert!(!f.sql.consoles().join("Shop/charts/A.sql").exists());
+    // Its own it replaces, until the user changed it.
+    let mut again = by_country.clone();
+    again["chart"]["kind"] = json!("bar");
+    assert!(!f.ask(&agent, "save_chart", again.clone()).1);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\n-- bar, x country"));
+    std::fs::write(&file, text.replace("sum(total)", "avg(total)")).unwrap();
+    let (said, refused) = f.ask(&agent, "save_chart", again);
+    assert!(refused && said.contains("stays as it is") && std::fs::read_to_string(&file).unwrap().contains("avg(total)"), "{said}");
+    // Words alone are a table's, and a title is a file's name whatever is in it.
+    let (said, _) = f.ask(&agent, "save_chart", json!({ "title": "../Countries: all\n;", "sql": "select distinct country from orders" }));
+    assert!(said.contains("Saved as `Shop/charts/-Countries- all ;`. It has no numbers to draw"), "{said}");
+    assert!(std::fs::read_dir(f.sql.consoles().join("Shop/charts")).unwrap().count() == 2);
+
+    // The schema lists what there is.
+    let (said, _) = f.ask(&agent, "schema", json!({}));
+    assert!(said.contains("\"saved_charts\":[\"Shop/charts/-Countries- all ;\",\"Shop/charts/Revenue by country\"]") && !said.contains("dashboards"), "{said}");
+
+    // A dashboard: refused as a whole where a part is wrong.
+    let page = json!({ "title": "Shop sales", "colors": "warm", "color": { "total": "red" }, "parameters": [{ "name": "period", "kind": "period", "value": "2026-01-01 to 2026-12-31" }],
+        "charts": [{ "chart": "Shop/charts/Revenue by country", "width": 8, "height": 14 }, { "chart": "Shop/charts/-Countries- all ;.sql", "show": "table", "width": 4 }, { "text": "What it is of", "place": "row", "width": 12 }] });
+    for (at, wrong, why) in [("charts", json!([{ "chart": "Shop/charts/None" }]), "Chart 1: there is no saved chart `Shop/charts/None`. There are Shop/charts/"), ("charts", json!([{}]), "Chart 1: give a `chart`, or a `text`."),
+        ("charts", json!([{ "text": "a", "width": 13 }]), "`width` is a number from 2 to 12"), ("charts", json!([{ "chart": "../../../etc/passwd" }]), "there is no saved chart"), ("parameters", json!([]), "Chart 1: Needs a value for :from"), ("charts", json!([]), "one at least")] {
+        let mut given = page.clone();
+        given[at] = wrong;
+        let (said, refused) = f.ask(&agent, "save_dashboard", given);
+        assert!(refused && said.contains(why), "{said}");
+    }
+    assert!(f.sql.dashboards().is_empty() && f.sql.answer_waiting().is_none());
+    let (said, refused) = f.ask(&agent, "save_dashboard", page.clone());
+    assert!(!refused && said.contains("“Shop sales” is ready. The user is elsewhere in Lenz SQL"), "{said}");
+    // The user is in a console of their own: nothing moves until they say so.
+    assert_eq!((front(&f).as_str(), f.sql.answer_waiting().as_deref()), ("select 1", Some("✻ New dashboard: Shop sales")));
+    f.run(Command::ShowAnswer);
+    f.settle(|s, e| s.board(e).is_some_and(|b| b.cells.len() == 3 && b.cells.iter().all(|c| !c.reading)) && !s.dash_busy());
+    let b = f.sql.board(&f.editor).unwrap();
+    assert_eq!((b.title(), b.trouble(0), b.trouble(1), b.sheet.colors), ("Shop sales", None, None, crate::colors::Colors::Warm));
+    assert_eq!(f.sql.answer_waiting(), None);
+    // The whole of it is one change, not saved.
+    assert!(front(&f).contains("file = \"../consoles/Shop/charts/Revenue by country.sql\"\nwidth = 8\nheight = 14\n"), "{}", front(&f));
+    assert_eq!(std::fs::read_to_string(&f.sql.dashboards()[0]).unwrap(), "[lenz-dashboard]\ntitle = \"Shop sales\"\n");
+    let tab = f.editor.state().active().unwrap().id();
+    let said = f.sql.agent_context(&f.editor, String::new());
+    assert!(said.starts_with("In Lenz SQL the user is on the connection `Shop` (SQLite; you may read its rows).") && said.contains("The dashboard “Shop sales” is in front."), "{said}");
+
+    // Changed by hand, the agent hears of it before it may replace it.
+    f.run(Command::Dash(crate::dash::Dash::Select(0)));
+    f.run(Command::Dash(crate::dash::Dash::EditLayout));
+    f.run(Command::Dash(crate::dash::Dash::Wider));
+    let wide = front(&f);
+    assert!(wide.contains("width = 9"), "{wide}");
+    let (said, refused) = f.ask(&agent, "save_dashboard", page.clone());
+    assert!(refused && said.contains("the user changed it since, so nothing was done") && said.contains("\"width\":9") && said.contains("\"color\":{\"total\":\"red\"}"), "{said}");
+    let (said, _) = f.ask(&agent, "save_dashboard", json!({ "title": "Shop sales" }));
+    let mut read: Json = serde_json::from_str(&said).unwrap();
+    assert_eq!((read["charts"][1]["chart"].as_str(), read["parameters"][0]["value"].as_str()), (Some("Shop/charts/-Countries- all ;"), Some("2026-01-01 to 2026-12-31")));
+    // What it was given, it can give back.
+    read["charts"].as_array_mut().unwrap().remove(1);
+    let (said, refused) = f.ask(&agent, "save_dashboard", read);
+    assert!(!refused, "{said}");
+    f.run(Command::ShowAnswer);
+    f.settle(|s, e| s.board(e).is_some_and(|b| b.cells.len() == 2));
+    assert!(front(&f).contains("width = 9"));
+    f.editor.dispatch(Code::Undo { tab });
+    assert_eq!(front(&f), wide);
+    // One the user changes while it waits stays theirs.
+    f.ask(&agent, "save_dashboard", json!({ "title": "Shop sales" }));
+    f.ask(&agent, "save_dashboard", page);
+    f.run(Command::Dash(crate::dash::Dash::Wider));
+    f.run(Command::ShowAnswer);
+    f.settle(|s, _| s.answer_waiting().is_none());
+    f.sql.sync(&mut f.editor);
+    assert!(front(&f).contains("width = 10"), "{}", front(&f));
+    let (said, refused) = f.ask(&agent, "save_dashboard", json!({ "title": "None" }));
+    assert!(refused && said.contains("There is no dashboard “None”. There are “Shop sales”."), "{said}");
+}
+
+#[test]
+fn a_chart_saved_where_rows_are_kept_from_agents_tells_no_value() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    f.sql.run(Command::AgentRows, &mut f.editor).unwrap();
+    f.settle(|s, _| s.connections.iter().all(|c| !c.agent_rows()));
+    let (said, refused) = f.ask(&agent, "save_chart", json!({ "title": "Notes", "sql": "select note, total from orders where note = 'third'" }));
+    assert!(!refused && said.contains("Its columns are note, total.") && !said.contains("30"), "{said}");
+    let (said, refused) = f.ask(&agent, "save_chart", json!({ "title": "Fails", "sql": "select json(note) from orders where id = 3" }));
+    assert!(refused && !said.contains("third") && !said.contains("malformed"), "{said}");
+    assert!(!f.sql.consoles().join("Shop/charts/Fails.sql").exists());
+}

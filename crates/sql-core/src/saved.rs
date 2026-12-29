@@ -265,6 +265,12 @@ pub(crate) fn named(folder: &Path, title: &str, ending: &str) -> PathBuf {
     folder.join(format!("{}.{ending}", if name.is_empty() { "chart" } else { name }))
 }
 
+/// Writes `text` to a new file at `path`; one there already stays.
+pub(crate) fn keep(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() { std::fs::create_dir_all(folder)?; }
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).create_new(true).open(path)?, text.as_bytes())
+}
+
 impl Sql {
     /// Where the chart `name` of a result of `file` is kept.
     pub(crate) fn chart_file(&self, of: &Path, name: &str) -> Option<PathBuf> { Some(file(&self.consoles.join(&self.connection_of(of)?.id), name)) }
@@ -287,9 +293,7 @@ impl Sql {
         let text = self.results.get(of).and_then(|r| r.statements.iter().find(|s| s.id == statement))
             .and_then(|s| Some(file_text(title, &s.chart_line()?, s.answer.as_ref().map_or(&[], |a| a.assumptions.as_slice()), s.text())));
         let Some(text) = text else { self.notice = Some("Not saved: its result is gone".into()); return };
-        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&path)).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
-        if let Err(e) = written { self.notice = Some(format!("Not saved: {}: {e}", path.display())); return; }
+        if let Err(e) = keep(&path, &text) { self.notice = Some(format!("Not saved: {}: {e}", path.display())); return; }
         self.notice = Some(format!("Saved chart {}", title_line(title)));
         let Some(id) = self.connection_of(of).map(|c| c.id.clone()) else { return };
         // Under its connection's Charts, which open for it; the panel keeps what is selected in it otherwise.

@@ -31,7 +31,7 @@ impl Reading {
 pub(super) struct Seat { connection: Connection, serial: u64, db: Db, open: bool }
 
 /// A path without `.` and `..`.
-pub(super) fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part { std::path::Component::ParentDir if out.file_name().is_some() => { out.pop(); } std::path::Component::CurDir => {} part => out.push(part) }
@@ -42,7 +42,7 @@ pub(super) fn plain(path: &Path) -> PathBuf {
 impl Sql {
     /// What tile `t` of the dashboard in `folder` is read from, or why it cannot be; the parameters its SQL names go to
     /// `wanted`.
-    pub(super) fn dash_source(&self, folder: &Path, t: &Tile, sheet: &Sheet, wanted: &mut Vec<String>) -> Result<Source, String> {
+    pub(crate) fn dash_source(&self, folder: &Path, t: &Tile, sheet: &Sheet, wanted: &mut Vec<String>) -> Result<Source, String> {
         let Some(file) = &t.file else { return Err(String::new()) };
         let path = plain(&folder.join(file));
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > LARGE) { return Err(format!("{} is too large for a chart", path.display())); }
