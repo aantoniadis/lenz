@@ -512,6 +512,7 @@ impl ReaderView {
         if self.debug_panel_shown() && let Some((_, id, _)) = self.results_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
             return Some(self.session.tooltip_on(id, &On::Session));
         }
+        if let Some(id) = self.test_button_at(at) { return Some(self.session.find_tooltip(id)); }
         // A switch cut to its icon keeps its name here.
         self.status_items().into_iter().find(|i| i.label.is_empty() && i.bounds.contains(&at)).and_then(|i| i.action).map(|id| self.session.find_tooltip(id))
     }

@@ -109,6 +109,19 @@ new side deflated at level 1, so no unchanged member keeps its stored bytes and 
 Set load of two ~200 MiB zips of 100 stored 2 MiB members that differ in one, five loads after a warm-up, with each
 load's time, peak RSS growth and absolute peak (`VmHWM`, Linux only).
 
+The results of tests have a probe in the core and one in each editor, with 10,000 results in 200 files:
+
+```sh
+LENZ_PERF_JSON=1 cargo test --release -p code-core --lib test_view_perf -- --ignored --nocapture
+LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support --lib test_panel_perf -- --ignored --nocapture
+LENZ_PERF_JSON=1 cargo test --release -p code-tui --lib test_panel_perf -- --ignored --nocapture
+```
+
+`core_test_view` schema 1 has a stand-in runner report all of them at once, then appends one result at a time to its report:
+200 samples each of taking it in with the rows made again, and of a key typed after it, with the files with a failure open, with
+every file open, and with the view hidden; and the process's memory after the first run and after ten more. `gui_test_panel` and
+`tui_test_panel` schema 1 time Down in the list with the frame that follows, 400 times, with every file open.
+
 `scripts/code-launch-bench.py` schema 2 focuses each newly mapped top-level window on its private Xvfb display, as a
 desktop's window manager does, from a separate agent process stopped before the display. GPUI 1.29 paces every
 frame of an inactive window at 30 fps, and a window on a display without a window manager is never active, so schema

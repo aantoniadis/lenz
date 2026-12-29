@@ -261,7 +261,9 @@ impl Session {
     fn named(&self, name: &str) -> Option<Meant> {
         let root = self.state.project.as_ref()?.root();
         let program = self.launches.programs.iter().find(|p| !p.over && p.of.as_ref().is_some_and(|(r, n)| r == root && n == name));
-        program.map(|p| Meant::Program(p.id)).or_else(|| (self.tests_run() && self.test_runs.configuration() == Some(name)).then_some(Meant::Tests))
+        // Tests of no configuration are debugged in a program without one.
+        let tests = || self.test_runs.listed(name).and_then(|_| self.launches.programs.iter().find(|p| !p.over && matches!(p.again, Some(Again::Tests(_)))));
+        program.or_else(tests).map(|p| Meant::Program(p.id)).or_else(|| (self.tests_run() && self.test_runs.name() == Some(name)).then_some(Meant::Tests))
     }
 
     /// Whether `p` can be started again here: its configuration is the open folder's, or it is of none.
@@ -408,6 +410,7 @@ impl Session {
             Some(Ok(c)) => self.launch(c, debug),
             Some(Err(why)) => self.launch_refused(&why),
             None => {
+                if let Some(effect) = self.launch_listed(name, debug) { return effect }
                 let root = self.state.project.as_ref().map(|p| p.root().to_path_buf());
                 let error = root.and_then(|r| run_config::all(&r, &self.state.found).1);
                 self.launch_refused(&error.unwrap_or_else(|| format!("There is no configuration named “{name}”")))
@@ -452,7 +455,7 @@ impl Session {
 
     /// The list was read: the chosen one stays while it is still there, else the first is chosen.
     fn set_runs(&mut self, runs: Contents) {
-        if !self.state.run_selected.as_ref().is_some_and(|s| runs.has(s)) { self.state.run_selected = runs.names().next().map(str::to_owned) }
+        if !self.state.run_selected.as_ref().is_some_and(|s| runs.has(s) || self.test_runs.listed(s).is_some()) { self.state.run_selected = runs.names().next().map(str::to_owned) }
         self.state.runs = runs;
     }
 
@@ -465,8 +468,9 @@ impl Session {
     }
 
     pub(super) fn select_run_configuration(&mut self, name: String) -> Effect {
-        if !self.state.runs.has(&name) { self.reread_runs() }
-        if !self.state.runs.has(&name) { return self.launch_refused(&format!("There is no configuration named “{name}”")) }
+        let there = |s: &Self| s.state.runs.has(&name) || s.test_runs.listed(&name).is_some();
+        if !there(self) { self.reread_runs() }
+        if !there(self) { return self.launch_refused(&format!("There is no configuration named “{name}”")) }
         self.state.run_selected = Some(name);
         Effect { repaint: true, ..Effect::default() }
     }
@@ -681,12 +685,7 @@ impl Session {
                 Ok(c) => self.start_configuration(c, debug),
                 Err(why) => self.launch_refused(&why),
             },
-            Again::Tests(last) => {
-                self.test_runs.debug_next = true;
-                let effect = self.run_again(last);
-                self.test_runs.debug_next = false;
-                effect
-            }
+            Again::Tests(last) => self.repeat(last, true),
         }
     }
 
@@ -727,6 +726,7 @@ impl Session {
         let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) else { return repaint };
         p.restart = false;
         let terminal = p.terminal;
+        if p.tests { self.test_runs.stopped_debugged() }
         if let Some(d) = self.state.session_mut(id) {
             let attached = d.debugger.attached();
             if let (Way::Held { .. }, Some(folder)) = (&d.with.way, &folder) { held::end(folder) }

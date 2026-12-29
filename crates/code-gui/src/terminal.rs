@@ -103,7 +103,7 @@ impl ReaderView {
 
     /// Where `panel` is, if it is on the screen: the agents' at its side with the whole height; at the bottom both side by side, or
     /// the one used last where there is no room for two.
-    fn panel_bounds(&self, panel: Panel) -> Option<Bounds<Pixels>> {
+    pub(super) fn panel_bounds(&self, panel: Panel) -> Option<Bounds<Pixels>> {
         if panel == Panel::Agents && let Some((side, width)) = self.docked() {
             let left = if side == Side::Left { -width } else { self.width };
             return Some(Bounds { origin: point(px(left), px(0.0)), size: size(px(width), px(self.height.max(0.0))) });
@@ -146,11 +146,13 @@ impl ReaderView {
         // At a side the heading continues the toolbar.
         let header = if edge.is_some() { self.bar_h() } else { tabs_h() }.min(height);
         let state = self.session.state().terminal().view(panel);
-        let find_h = if state.find().is_some() { line_h().min((height-header).max(0.0)) } else { 0.0 };
-        let find = (find_h > 0.0).then(|| Bounds { origin: point(px(left), px(top+header)), size: size(bounds.size.width, px(find_h)) });
+        // A test run has a row of tabs of its own, on each of them, so that its program keeps its size.
+        let above = header + if panel == Panel::Run && !self.session.state().test_tabs(true).is_empty() { super::debug_panel::window_tabs_h().min(height - header) } else { 0.0 };
+        let find_h = if state.find().is_some() { line_h().min((height-above).max(0.0)) } else { 0.0 };
+        let find = (find_h > 0.0).then(|| Bounds { origin: point(px(left), px(top+above)), size: size(bounds.size.width, px(find_h)) });
         // At a side the cells leave the edge that drags free.
         let (inset, free) = match edge { Some(Side::Left) => (0.0, EDGE), Some(_) => (EDGE, EDGE), None => { let pad = ui_scale(12.0).min(f32::from(bounds.size.width) / 2.0); (pad, pad) } };
-        let grid = Bounds { origin: point(px(left + inset), px(top + header + find_h)), size: size(bounds.size.width - px(free), px((height - header - find_h).max(0.0))) };
+        let grid = Bounds { origin: point(px(left + inset), px(top + above + find_h)), size: size(bounds.size.width - px(free), px((height - above - find_h).max(0.0))) };
         let right = f32::from(bounds.size.width);
         // A narrow heading has signs for its buttons, so that the name in front stays readable.
         // Run's are the debug toolbar's icons at every width: the same two commands (their tooltips name them).
@@ -461,7 +463,7 @@ impl ReaderView {
         }
         let inside = captured || under.is_some();
         // The panels' edges show the resize cursor, as the editor's dividers do.
-        let edge = if !inside || captured { None } else if self.on_agent_edge(ev.position) { Some(super::Drag::Agents { grab: 0.0 }) } else { self.on_terminal_edge(ev.position).then_some(super::Drag::Terminal) };
+        let edge = if !inside || captured { None } else if self.on_agent_edge(ev.position) { Some(super::Drag::Agents { grab: 0.0 }) } else if self.on_test_split(ev.position) { Some(super::Drag::ResultsList) } else { self.on_terminal_edge(ev.position).then_some(super::Drag::Terminal) };
         if inside && edge != self.hover_divider { self.hover_divider = edge; cx.notify(); }
         inside
     }
@@ -579,7 +581,8 @@ impl ReaderView {
     pub(super) fn terminal_paint(&self, panel: Panel) -> Option<Paint> {
         let layout = self.terminal_layout(panel)?;
         let (all, state) = (self.session.state().terminal(), self.session.state().terminal().view(panel));
-        let tab = state.active();
+        // Behind the list of its tests nothing of the program is drawn.
+        let tab = state.active().filter(|_| panel != Panel::Run || !self.session.state().tests_in_run_window());
         let columns = (f32::from(layout.bounds.size.width)/self.char_w).floor().max(0.0) as usize;
         let disabled = layout.buttons.iter().filter(|(_,id,_)| self.session.panel_disabled(panel,*id).is_some()).map(|(_,id,_)| *id).collect();
         let starts = layout.start.iter().map(|(_,id)| self.session.disabled(*id).is_none()).collect();

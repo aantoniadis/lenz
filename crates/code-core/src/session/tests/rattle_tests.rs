@@ -110,3 +110,15 @@ fn the_installed_rattle_runs_and_tests() {
     slow(&mut s, "the results", |s| !s.state().test_results().running());
     assert_eq!(failures(&s).iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["cart/BUILD.bazel"], "{:?}\n{}", failures(&s), tab_text(&s));
 }
+
+#[test]
+fn debugging_a_rattle_test_is_greyed_with_its_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = rattle_project(&root);
+    let at = TOTAL.find("fn adds()").unwrap();
+    s.dispatch(Command::Select(Selection { anchor: at, head: at }));
+    assert_eq!(s.disabled(CommandId::RunTestAtCaret), None);
+    assert_eq!(s.disabled(CommandId::DebugTestAtCaret), Some(crate::run_config::rattle::UNDEBUGGED));
+    assert!(s.caret_test_tooltip().is_some_and(|t| t.starts_with("Run “") && !t.contains("right-click")), "{:?}", s.caret_test_tooltip());
+}

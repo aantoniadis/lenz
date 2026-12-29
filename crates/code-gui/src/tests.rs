@@ -15,6 +15,7 @@ mod activity;
 mod terminal;
 // Runs go through the integrated terminal, as the terminal tests do.
 #[cfg(target_os = "linux")]
+mod test_panel;
 mod test_runs;
 mod run_debug;
 #[cfg(unix)]

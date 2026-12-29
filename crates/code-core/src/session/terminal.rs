@@ -64,6 +64,7 @@ impl Session {
         let view = self.state.terminal.view(panel);
         let tab = view.active();
         match id {
+            CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath if panel == Panel::Run && self.state.test_view_shown() => Some("Open the test run's Output first"),
             CommandId::WidenAgentPanel | CommandId::NarrowAgentPanel => match self.state.agent_dock() {
                 Some(_) => None,
                 None if !self.state.terminal.view(Panel::Agents).shown() => Some("The agent panel is hidden"),
@@ -316,6 +317,14 @@ impl Session {
     }
 
     pub(super) fn terminal_command(&mut self, command: T) -> Effect {
+        // The program behind the list of its tests gets nothing meant for the list.
+        let typed = |c: &T| matches!(c, T::Text(_) | T::Key(_) | T::Paste(_) | T::Paths(_) | T::Mouse { .. });
+        let front = || self.state.test_view_shown().then(|| self.state.terminal.view(Panel::Run).active().map(|t| t.id)).flatten();
+        let behind = match &command {
+            T::At { id, command } => typed(command) && front() == Some(*id),
+            command => typed(command) && self.state.terminal.current() == Panel::Run && front().is_some(),
+        };
+        if behind { return Effect::default() }
         let shows = matches!(command, T::Show(_) | T::New | T::Activate(_) | T::Next { .. });
         let effect = self.terminal_command_now(command);
         if shows { self.terminal_shown(); }
@@ -386,6 +395,7 @@ impl Session {
                     return self.command(Command::Notice(why.into()));
                 }
                 if self.state.terminal.active().is_some() {
+                    if panel == Panel::Run && self.state.tests_in_run_window() { self.command(Command::Tests(TestCommand::Tab(TestTab::Output))); }
                     self.state.terminal.show(panel);
                     if self.state.terminal.find.is_none() { self.state.terminal.find_cursor=Default::default(); }
                     self.state.terminal.find.get_or_insert_default();
@@ -534,6 +544,7 @@ impl Session {
                 self.state.terminal.prompt = None;
                 if let Some(decision) = self.terminals.decision.take() {
                     if accept {
+                        if let Decision::Stop(id, generation) = decision { self.test_runs.stopped((id, generation)) }
                         self.finish_terminal_decision(decision);
                     } else if matches!(decision, Decision::View(_)) {
                         self.cancel_close();

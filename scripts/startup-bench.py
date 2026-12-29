@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 import platform
-from perf_support import process_stats, prepare_gui_launch, isolate_user_state, read_display_number
+from perf_support import process_stats, prepare_gui_launch, isolate_user_state, private_display, read_display_number
 
 
 def measure(binary, args, env, seconds, cwd=None):
@@ -116,7 +116,7 @@ def main():
         read_fd, write_fd = os.pipe()
         try:
             with open(Path(scratch) / "xvfb.log", "w+") as log, subprocess.Popen(
-                [opt.xvfb, "-displayfd", str(write_fd), "-screen", "0", "1600x1000x24", "-nolisten", "tcp", "-noreset"],
+                [opt.xvfb, private_display(), "-displayfd", str(write_fd), "-screen", "0", "1600x1000x24", "-nolisten", "tcp", "-noreset"],
                 pass_fds=(write_fd,), stdout=log, stderr=log, env=env,
             ) as server:
                 os.close(write_fd)

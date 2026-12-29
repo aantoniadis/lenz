@@ -286,3 +286,15 @@ fn the_installed_lldb_debugs_blood() {
     assert!(tab_text(&s).contains("total 7 200"));
     all_gone(&mut s, d.path());
 }
+
+#[test]
+fn debugging_a_blood_test_is_greyed_with_its_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = blood_project(&root);
+    let at = CART.find("test \"adds prices\"").unwrap();
+    s.dispatch(Command::Select(Selection { anchor: at, head: at }));
+    assert_eq!(s.disabled(CommandId::RunTestAtCaret), None);
+    assert_eq!(s.disabled(CommandId::DebugTestAtCaret), Some("Lenz does not debug Blood's tests: Blood builds and starts their program itself"));
+    assert!(s.caret_test_tooltip().is_some_and(|t| t.starts_with("Run “") && !t.contains("right-click")), "{:?}", s.caret_test_tooltip());
+}

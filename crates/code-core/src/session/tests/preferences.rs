@@ -103,3 +103,17 @@ fn yaml_editing_preferences_say_spaces_only_and_which_formatter_runs() {
     assert!(!details.contains("hunter2"), "{details}");
     assert_eq!(project_files(&root), before);
 }
+
+/// Lenz once opened Lenz Diff by itself unless told not to: a saved `true` was that default, and no choice of the user's.
+#[test]
+fn an_old_choice_of_opening_lenz_diff_is_forgotten() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = d.path().join("state/lenz-code/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, br#"{"open_diff_on_mismatch": true, "folders_first": false}"#).unwrap();
+    let mut s = session(d.path());
+    assert_eq!(s.state().setting(CommandId::OpenDiffOnMismatch), Some(false));
+    assert!(!s.state.settings.folders_first, "the rest of the file still counts");
+    run(&mut s, CommandId::OpenDiffOnMismatch);
+    assert!(saved(d.path(), |s| s.state().setting(CommandId::OpenDiffOnMismatch) == Some(true)), "turned on, it stays on");
+}

@@ -81,7 +81,7 @@ fn hold(plan: &mut Plan, script: &Path) -> Result<(), String> {
 /// `lldb-dap`, told of all but the program: that is not built yet.
 fn begin(plan: &Plan, aid: &Aid) -> Result<Begin, String> {
     // Only a command of tests has a beginning.
-    if plan.start.is_some() { return Err("Lenz does not debug Blood's tests: Blood builds and starts their program itself. `blood test --trace NAME` prints the last steps of one".into()) }
+    if plan.start.is_some() { return Err(format!("{}. `blood test --trace NAME` prints the last steps of one", super::UNDEBUGGED_TESTS)) }
     lldb_begin(plan, aid, ["blood", "Blood"], COMMANDS)
 }
 

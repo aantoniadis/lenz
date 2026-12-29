@@ -83,6 +83,10 @@ impl App {
                 Panel::Agents => Rect { x: area.x + left + 1, width: area.width - left - 1, ..area },
             };
             if shown { resized.extend(self.draw_terminal(frame, geometry, panel, area, true, p)); }
+            // A test run's tab: its own tabs below the heading, and its tests in the place of its text.
+            if shown && panel == Panel::Run && !self.session.state().test_tabs(true).is_empty() {
+                self.draw_tests(frame, geometry, Rect { y: area.y + 1.min(area.height), height: area.height.saturating_sub(1), ..area }, false, p);
+            }
         }
         for command in resized { self.session.dispatch(Command::Terminal(command)); }
     }
@@ -134,7 +138,9 @@ impl App {
             at += w;
         }
         let finding = terminal.find().is_some();
-        let head = u16::from(heading);
+        // A test run's own tabs are a second row, on each of them: its program keeps its size.
+        let own_tabs = heading && panel == Panel::Run && !self.session.state().test_tabs(true).is_empty();
+        let head = u16::from(heading) + u16::from(own_tabs);
         let find_rows = u16::from(finding && area.height > head);
         if find_rows > 0 && let Some(query) = terminal.find() {
             line(frame.buffer_mut(),Rect::new(area.x,area.y+head,area.width,1),"Find: ",style(p.accent,p.header_bg));
@@ -145,9 +151,12 @@ impl App {
             lenz_terminal_ui::paint(frame,lenz_terminal_ui::Field{text:query,cursor:all.find_cursor(),area:Rect::new(area.x+6.min(area.width),area.y+head,area.width.saturating_sub(6+hint_w),1),active:terminal.focused()},style(p.fg,p.header_bg),style(p.fg,p.selected_bg));
         }
         let cells = Rect::new(area.x,area.y.saturating_add(head+find_rows),area.width,area.height.saturating_sub(head+find_rows));
+        let behind = own_tabs && self.session.state().tests_in_run_window();
         let layout = geometry.panel_mut(panel);
-        (layout.cells, layout.active) = (cells, active_id);
-        if let Some(tab) = terminal.active() {
+        (layout.cells, layout.active) = (if behind { Rect::default() } else { cells }, active_id);
+        if behind {
+            // Its tests are drawn there.
+        } else if let Some(tab) = terminal.active() {
             if let Some(screen) = tab.frame() {
                 layout.frame = Some(screen.clone());
                 for row in 0..screen.rows.min(cells.height as usize) {
