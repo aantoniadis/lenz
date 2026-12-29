@@ -66,7 +66,7 @@ impl Session {
         let (tx, file) = (self.tx.clone(), self.state.semantics.settings_file().to_owned());
         self.jobs.submit(Priority::Visible, move || {
             let mut kept = 0;
-            let result = installer::run(&plan, &cancel, &mut |chunk| {
+            let result = installer::run(&plan, &cancel, &mut installer::Progress { bytes: &mut |_| {}, text: &mut |chunk| {
                 let mut end = chunk.len().min(installer::OUTPUT_LIMIT.saturating_sub(kept));
                 while !chunk.is_char_boundary(end) { end -= 1; }
                 if end > 0 && let Some(chunk) = chunk.get(..end) {
@@ -75,11 +75,7 @@ impl Session {
                     // Backpressure must never keep the installer from observing cancellation and killing its group.
                     let _ = tx.try_send(Completion::ServerInstallOutput { request, text: chunk });
                 }
-            }).and_then(|lock| {
-                let result = installer::persist(&plan, &file, &expected, &cancel);
-                drop(lock);
-                result
-            });
+            } }).and_then(|_done| installer::persist(&plan, &file, &expected, &cancel));
             let _ = tx.send_blocking(Completion::ServerInstalled { request, result });
         });
         repaint

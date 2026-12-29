@@ -27,3 +27,6 @@ pub fn tar(compression: Compression, files: &[(&str, &[u8])]) -> Vec<u8> {
     let raw = builder.into_inner().unwrap();
     crate::codecs::encode(compression, &raw, None, crate::Limits::default(), &|| false).unwrap()
 }
+
+/// One packed file, not an archive.
+pub fn gzip(bytes: &[u8]) -> Vec<u8> { crate::codecs::encode(Compression::Gzip, bytes, None, crate::Limits::default(), &|| false).unwrap() }

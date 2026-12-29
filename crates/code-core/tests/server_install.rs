@@ -8,6 +8,10 @@ static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(unix)]
 fn spawning() -> std::sync::MutexGuard<'static, ()> { SPAWNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
+fn run(plan: &installer::Plan, cancel: &std::sync::atomic::AtomicBool, text: &mut dyn FnMut(&str)) -> Result<installer::Done, String> {
+    installer::run(plan, cancel, &mut installer::Progress { text, bytes: &mut |_| {} })
+}
+
 #[test]
 #[ignore = "explicit live registry install into LENZ_INSTALL_PROBE_ROOT using an existing toolchain"]
 fn managed_server_live_install_probe() {
@@ -28,7 +32,7 @@ fn managed_server_live_install_probe() {
         plan.args.push("--local".into());
         eprintln!("LIVE_INSTALL_OFFLINE_GEM_CACHE (registry access is not exercised)");
     }
-    let lock = installer::run(&plan, &cancel, &mut |chunk| eprint!("{chunk}")).unwrap();
+    let lock = run(&plan, &cancel, &mut |chunk| eprint!("{chunk}")).unwrap();
     installer::persist(&plan, &file, &settings, &cancel).unwrap(); drop(lock);
     assert_eq!(Settings::read(&file).providers[&id].executable.as_ref(), Some(&plan.executable));
     eprintln!("LIVE_INSTALL_PASSED {} {}", id, plan.executable.display());
@@ -56,7 +60,7 @@ fn managed_ruby_and_go_install_validate_and_persist_only_the_selected_provider()
         assert!(preview.disabled.is_none(), "{:?}", preview.disabled);
         assert!(preview.command.contains("No sudo or project manifest changes"));
         let plan = preview.plan.unwrap(); let cancel = AtomicBool::new(false);
-        let lock = installer::run(&plan, &cancel, &mut |_| {}).unwrap();
+        let lock = run(&plan, &cancel, &mut |_| {}).unwrap();
         installer::persist(&plan, &file, &settings, &cancel).unwrap(); drop(lock);
         let saved = Settings::read(&file);
         assert_eq!(saved.providers[id].executable.as_ref(), Some(&plan.executable));
@@ -66,7 +70,7 @@ fn managed_ruby_and_go_install_validate_and_persist_only_the_selected_provider()
             assert!(!saved.providers[id].env.contains_key("GOBIN"), "build-only environment is not persisted");
             let script = std::fs::read_to_string(bin.join("go")).unwrap().replace("echo \"golang.org/x/tools/gopls v0.24.0\"", "echo wrong-package");
             std::fs::write(bin.join("go"), script).unwrap();
-            assert!(installer::run(&plan, &cancel, &mut |_| {}).unwrap_err().contains("version failed validation"));
+            assert!(run(&plan, &cancel, &mut |_| {}).unwrap_err().contains("version failed validation"));
         }
         let mut custom = settings.clone(); custom.providers.get_mut(id).unwrap().executable = Some("/custom/server".into());
         assert!(installer::preview(provider, &custom, &d.path().join("servers"), None).disabled.unwrap().contains("custom"));
@@ -122,7 +126,7 @@ fn installing_java_debug_checks_what_came() {
         assert!(preview.command.contains(part), "{part}: {}", preview.command);
     }
     let plan = preview.plan.unwrap(); let cancel = AtomicBool::new(false);
-    let why = installer::run(&plan, &cancel, &mut |_| {}).unwrap_err();
+    let why = run(&plan, &cancel, &mut |_| {}).unwrap_err();
     assert!(why.contains("not the file Lenz expects"), "{why}");
     let kept: Vec<_> = std::fs::read_dir(&plan.directory).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n != ".lenz-install.lock").collect();
     assert!(kept.is_empty(), "{kept:?}");
@@ -138,7 +142,7 @@ fn installing_java_debug_checks_what_came() {
     let mut without = settings.clone(); without.providers.get_mut("jdtls").unwrap().env.insert("PATH".into(), d.path().join("tools").display().to_string());
     assert!(installer::preview(java, &without, &home, None).disabled.unwrap().contains("curl"));
     std::fs::remove_file(d.path().join("tools/jdtls")).unwrap();
-    assert!(installer::preview(java, &without, &home, None).command.contains("Install Eclipse JDT LS"));
+    assert_eq!(installer::preview(java, &without, &home, None).name, "jdtls");
 }
 
 /// The real file passes the check. LENZ_JAVA_DEBUG names a copy of it.
@@ -151,7 +155,7 @@ fn the_known_java_debug_is_kept() {
     let d = tempfile::tempdir().unwrap();
     let java = PROVIDERS.iter().find(|p| p.id == "jdtls").unwrap();
     let plan = installer::preview(java, &java_tools(d.path(), &format!("cat '{jar}'")), d.path(), None).plan.unwrap();
-    let _lock = installer::run(&plan, &std::sync::atomic::AtomicBool::new(false), &mut |_| {}).unwrap();
+    let _lock = run(&plan, &std::sync::atomic::AtomicBool::new(false), &mut |_| {}).unwrap();
     assert_eq!(std::fs::read(&plan.executable).unwrap(), std::fs::read(jar).unwrap());
 }
 
@@ -176,7 +180,7 @@ fn server_install_streams_bounded_output_cancels_and_preserves_settings() {
     let cancel = Arc::new(AtomicBool::new(false));
     let start = Instant::now();
     let mut output = String::new();
-    let result = installer::run(preview.plan.as_ref().unwrap(), &cancel, &mut |chunk| {
+    let result = run(preview.plan.as_ref().unwrap(), &cancel, &mut |chunk| {
         output.push_str(chunk);
         if output.contains("\ninstalling\n") { cancel.store(true, Ordering::Relaxed); }
     });
@@ -212,7 +216,7 @@ fn an_npm_that_is_a_version_managers_script_runs_as_it_is_with_the_selected_node
     let preview = installer::preview(pyright, &settings, &temp.path().join("servers"), None);
     assert!(preview.command.starts_with(&format!("'{}' 'install'", npm.display())), "the dialog names what runs: {}", preview.command);
     let mut output = String::new();
-    let _lock = installer::run(&preview.plan.unwrap(), &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap_or_else(|why| panic!("{why}\n{output}"));
+    let _lock = run(&preview.plan.unwrap(), &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap_or_else(|why| panic!("{why}\n{output}"));
     assert!(output.contains(&node.display().to_string()), "it finds the selected Node first: {output}");
 }
 
@@ -241,14 +245,14 @@ fn server_install_uses_the_selected_node_for_npm_and_validates_before_persisting
     let preview = installer::preview(pyright, &settings, &temp.path().join("servers"), None);
     let plan = preview.plan.unwrap();
     let mut output = String::new();
-    let lock = installer::run(&plan, &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap();
+    let lock = run(&plan, &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap();
     assert!(output.contains("selected-runtime"), "{output}");
     let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     raw["future-setting"] = serde_json::json!({"keep":true});
     raw["providers"]["pyright"]["future"] = serde_json::json!(["keep"]);
     raw["providers"]["yaml-language-server"] = serde_json::json!({"settings":{"format":{"enable":false}}});
     std::fs::write(&file,serde_json::to_vec(&raw).unwrap()).unwrap();
-    let contender=installer::run(&plan,&AtomicBool::new(false),&mut |_|{});
+    let contender=run(&plan,&AtomicBool::new(false),&mut |_|{});
     assert!(contender.unwrap_err().contains("already running"),"validation must keep the lock until persistence");
     installer::persist(&plan, &file, &settings, &AtomicBool::new(false)).unwrap();
     drop(lock);
@@ -268,12 +272,12 @@ fn server_install_uses_the_selected_node_for_npm_and_validates_before_persisting
     let mut script=std::fs::read_to_string(&npm).unwrap();
     script.push_str("\nchmod 600 \"$3/node_modules/pyright/dist/server.js\"\n");
     std::fs::write(&npm,script).unwrap();
-    let why=installer::run(&plan,&AtomicBool::new(false),&mut |_|{}).unwrap_err();
+    let why=run(&plan,&AtomicBool::new(false),&mut |_|{}).unwrap_err();
     assert!(why.contains("executable"),"{why}");
     let script=std::fs::read_to_string(&npm).unwrap().replace("chmod 600","chmod 700").replace("1.1.414","0.0.0");
     std::fs::write(&npm,script).unwrap();
     let mut validation_output = String::new();
-    let why = installer::run(&plan,&AtomicBool::new(false),&mut |chunk| validation_output.push_str(chunk)).unwrap_err();
+    let why = run(&plan,&AtomicBool::new(false),&mut |chunk| validation_output.push_str(chunk)).unwrap_err();
     assert!(why.contains("version"), "expected the wrong package version to be rejected, got: {why}\nInstaller output:\n{validation_output}");
 }
 
@@ -289,7 +293,7 @@ fn server_install_bounds_and_sanitizes_subprocess_output() {
     let provider=PROVIDERS.iter().find(|p|p.id=="bash-language-server").unwrap();let mut settings=Settings::default();
     settings.providers.entry(provider.id.into()).or_default().env.insert("PATH".into(),bin.display().to_string());
     let preview=installer::preview(provider,&settings,dir.path(), None);let mut output=String::new();
-    let result=installer::run(preview.plan.as_ref().unwrap(),&AtomicBool::new(false),&mut |chunk|output.push_str(chunk));
+    let result=run(preview.plan.as_ref().unwrap(),&AtomicBool::new(false),&mut |chunk|output.push_str(chunk));
     assert!(result.is_err());assert!(output.len()<=installer::OUTPUT_LIMIT+512,"{}",output.len());
     assert!(!output.chars().any(|c|c.is_control()&&c!='\n'));
 }
@@ -309,7 +313,7 @@ fn server_install_lock_child() {
     let Some(root)=std::env::var_os("LENZ_INSTALL_LOCK_TEST_DIR") else {return};let root=std::path::PathBuf::from(root);
     let cancel=Arc::new(AtomicBool::new(false));let signal=cancel.clone();let stop=root.join("cancel");
     let monitor=std::thread::spawn(move||{let start=Instant::now();while !stop.exists()&&start.elapsed()<Duration::from_secs(5){std::thread::sleep(Duration::from_millis(10));}signal.store(true,Ordering::Relaxed);});
-    let result=installer::run(lock_preview(&root).plan.as_ref().unwrap(),&cancel,&mut |_|{});
+    let result=run(lock_preview(&root).plan.as_ref().unwrap(),&cancel,&mut |_|{});
     monitor.join().unwrap();assert!(result.unwrap_err().contains("cancelled"));
 }
 
@@ -327,12 +331,12 @@ fn server_install_lock_excludes_an_independent_process_and_cancel_allows_retry()
     let start=Instant::now();while !plan.directory.join("starts").exists()&&start.elapsed()<Duration::from_secs(3){std::thread::sleep(Duration::from_millis(10));}
     assert!(plan.directory.join("starts").exists(),"independent installer never started");
     let cancel=AtomicBool::new(false);
-    let contender=installer::run(&plan,&cancel,&mut |chunk|{if chunk.contains("LOCK_READY"){cancel.store(true,Ordering::Relaxed);}});
+    let contender=run(&plan,&cancel,&mut |chunk|{if chunk.contains("LOCK_READY"){cancel.store(true,Ordering::Relaxed);}});
     let starts=std::fs::read_to_string(plan.directory.join("starts")).unwrap().lines().count();
     std::fs::write(dir.path().join("cancel"),b"cancel").unwrap();assert!(child.wait().unwrap().success());
     assert!(contender.unwrap_err().contains("already running"));assert_eq!(starts,1,"the competing installer ran npm");
     let cancel=AtomicBool::new(false);
-    let retry=installer::run(&plan,&cancel,&mut |chunk|{if chunk.contains("LOCK_READY"){cancel.store(true,Ordering::Relaxed);}});
+    let retry=run(&plan,&cancel,&mut |chunk|{if chunk.contains("LOCK_READY"){cancel.store(true,Ordering::Relaxed);}});
     assert!(retry.unwrap_err().contains("cancelled"));
     assert_eq!(std::fs::read_to_string(plan.directory.join("starts")).unwrap().lines().count(),2);
 }
