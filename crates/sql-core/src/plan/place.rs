@@ -19,19 +19,41 @@ const CLOSE: i64 = 2;
 const FAR: i64 = 1_000_000_000_000_000;
 
 /// Gives `steps` their places in the statement `found` was read from.
-pub(super) fn place(steps: &mut [Step], evidence: &[Evidence], found: &mut Sources) {
-    found.count(&steps.iter().filter(|s| s.kind == StepKind::Cte).map(|s| s.detail.to_lowercase()).collect());
+pub(super) fn place(steps: &mut [Step], evidence: &mut [Evidence], found: &mut Sources) {
+    found.count(&steps.iter().filter(|s| s.kind == StepKind::Cte).map(|s| s.detail.to_lowercase()).collect(), evidence.iter().any(|e| e.partial));
     let found = &*found;
     let children = children(steps);
     let units = units(steps, evidence, found);
     let within = within(steps);
     let mut of: Vec<Option<usize>> = vec![None; steps.len()];
-    for (names, mine) in &units { matched(steps, evidence, &within, found, names, mine, &mut of); }
+    for (name, mine) in &units {
+        let places: Vec<usize> = (0..found.places.len()).filter(|p| found.places.get(*p).is_some_and(|p| p.table == name.0 && p.cte.is_some() == name.1 && !p.opaque)).collect();
+        // A view may read this table as well.
+        let hidden = !name.1 && found.hidden.as_ref().is_none_or(|h| h.contains(&name.0));
+        matched(steps, evidence, &within, found, &places, hidden, mine, &mut of);
+    }
+    // Those known by an alias alone, that several tables have.
+    let mut lost: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
+    for (i, (s, e)) in steps.iter().zip(evidence.iter()).enumerate() { if let (true, Some(t)) = (e.lost, &s.table) { lost.entry(t.name.to_lowercase()).or_default().push(vec![i]); } }
+    for (alias, mine) in &lost {
+        let places: Vec<usize> = (0..found.places.len()).filter(|p| found.places.get(*p).is_some_and(|p| p.alias.as_deref().unwrap_or(&p.table) == alias)).collect();
+        // It may be the rows of a query in FROM as well. And a common table expression carried out apart for one of its
+        // names may be a part of the query around another.
+        let hidden = places.iter().any(|p| found.places.get(*p).is_some_and(|p| p.cte.is_some())) || found.places.iter().any(|p| p.opaque) || found.levels.iter().any(|l| l.role == Role::Derived && l.name == *alias);
+        matched(steps, evidence, &within, found, &places, hidden, mine, &mut of);
+        for i in mine.iter().flatten() {
+            let (Some(p), Some(s), Some(e)) = (of.get(*i).copied().flatten().and_then(|p| found.places.get(p)), steps.get_mut(*i), evidence.get_mut(*i)) else { continue };
+            if let Some(t) = &mut s.table { (t.name, t.schema) = (p.table.clone(), p.schema.clone()); }
+            e.cte = p.cte.map(|_| p.table.clone());
+        }
+    }
+    let evidence = &*evidence;
     for (i, s) in steps.iter_mut().enumerate() {
         if s.kind != StepKind::Read || s.table.is_none() { continue; }
         s.spot = match of.get(i).copied().flatten().and_then(|p| found.places.get(p)) {
             Some(p) if p.outside => Spot::Outside,
             Some(p) => Spot::At(p.range.clone()),
+            None if evidence.get(i).is_some_and(|e| e.lost) => Spot::Unsure,
             None if named(s, evidence.get(i), found) => Spot::Unsure,
             None if found.places.iter().any(|p| p.opaque) => Spot::Outside,
             None => Spot::Unsure,
@@ -51,7 +73,7 @@ fn within(steps: &[Step]) -> Vec<Home> {
     for s in steps {
         let mut home = s.parent.and_then(|p| out.get(p)).cloned().unwrap_or_default();
         if s.kind == StepKind::Cte { home = (Some(s.detail.to_lowercase()), false); }
-        if s.kind == StepKind::Subquery && s.name.starts_with("SubPlan") { home.1 = true; }
+        if s.kind == StepKind::Subquery && (s.name.starts_with("SubPlan") || s.name.contains("SUBQUERY")) { home.1 = true; }
         out.push(home);
     }
     out
@@ -88,7 +110,7 @@ fn units(steps: &[Step], evidence: &[Evidence], found: &Sources) -> BTreeMap<(St
     let mut families: Vec<(Option<usize>, String, &super::sources::Words, Unit)> = Vec::new();
     let opaque = found.places.iter().any(|p| p.opaque);
     for (i, (s, e)) in steps.iter().zip(evidence).enumerate() {
-        let Some(t) = s.table.as_ref().filter(|_| s.kind == StepKind::Read) else { continue };
+        let Some(t) = s.table.as_ref().filter(|_| s.kind == StepKind::Read && !e.lost) else { continue };
         if named(s, Some(e), found) { out.entry((t.name.to_lowercase(), e.cte.is_some())).or_default().push(vec![i]); continue; }
         let (Some(alias), None) = (t.alias.as_deref(), &e.cte) else { continue };
         let append = s.parent.filter(|p| steps.get(*p).is_some_and(|p| matches!(p.name.as_str(), "Append" | "Merge Append")));
@@ -122,12 +144,14 @@ fn fit(step: &Step, e: &Evidence, place: &Place) -> Fit {
     let (w, own, moved) = (&e.words, &place.filter, &place.moved);
     let (mut score, mut strange) = (0, 0);
     if !own.vague && !moved.vague { strange += count(w.values.iter().filter(|v| !own.values.contains(*v) && !moved.values.contains(*v)).count()); }
+    // Of an index or a condition, a column that table does not have.
+    if e.partial && place.has.as_ref().is_some_and(|h| !w.columns.is_subset(h)) { return NONE; }
     if place.exact { strange += count(w.columns.union(&e.joined).filter(|c| !place.columns.contains(*c)).count()); }
     let bounds = &e.bounds;
     score += 3 * count(own.values.iter().filter(|v| w.values.contains(*v) || bounds.values.contains(*v)).count()) - 3 * strange;
     if !w.vague { score -= 3 * count(own.values.iter().filter(|v| !w.values.contains(*v) && !bounds.values.contains(*v)).count()); }
-    score += count(own.columns.intersection(&w.columns).count() + place.joined.intersection(&e.joined).count());
-    score -= count(own.columns.iter().filter(|c| !w.columns.contains(*c) && !bounds.columns.contains(*c)).count());
+    score += count(own.columns.intersection(&w.columns).count() + place.joined.intersection(if e.partial { &w.columns } else { &e.joined }).filter(|c| !e.partial || !own.columns.contains(*c)).count());
+    if !e.partial { score -= count(own.columns.iter().filter(|c| !w.columns.contains(*c) && !bounds.columns.contains(*c)).count()); }
     if let Some(shown) = e.shown.as_ref().filter(|_| place.exact) {
         if shown.is_subset(&place.columns) { score -= count(place.needed.iter().filter(|c| !shown.contains(*c) && !w.columns.contains(*c) && !e.joined.contains(*c) && !bounds.columns.contains(*c)).count()); }
         // A scan that hands on nothing but what is needed cannot be of a place that never says that column.
@@ -136,9 +160,9 @@ fn fit(step: &Step, e: &Evidence, place: &Place) -> Fit {
     Fit { score, strange }
 }
 
-/// Places the steps `units` that read the table `name`, in `of`.
-fn matched(steps: &[Step], evidence: &[Evidence], within: &[Home], found: &Sources, name: &(String, bool), units: &[Unit], of: &mut [Option<usize>]) {
-    let places: Vec<usize> = (0..found.places.len()).filter(|p| found.places.get(*p).is_some_and(|p| p.table == name.0 && p.cte.is_some() == name.1 && !p.opaque)).collect();
+/// Places the steps `units` in `of`, each in one of `places`; `hidden`: a view may read the same.
+#[allow(clippy::too_many_arguments)]
+fn matched(steps: &[Step], evidence: &[Evidence], within: &[Home], found: &Sources, places: &[usize], hidden: bool, units: &[Unit], of: &mut [Option<usize>]) {
     // Each place as often as it may be read.
     let seats: Vec<usize> = places.iter().flat_map(|p| std::iter::repeat_n(*p, found.places.get(*p).map_or(1, |p| p.times.min(units.len())))).collect();
     if units.len() > READS || seats.len() > READS { return; }
@@ -147,17 +171,17 @@ fn matched(steps: &[Step], evidence: &[Evidence], within: &[Home], found: &Sourc
         _ => NONE,
     };
     let give = |i: &Unit, p: usize, of: &mut [Option<usize>]| for i in i { if let Some(o) = of.get_mut(*i) { *o = Some(p); } };
-    // A view may read this table as well.
-    let hidden = !name.1 && found.hidden.as_ref().is_none_or(|h| h.contains(&name.0));
     // The only place that names it: every read of it is there, however many.
-    if let ([p], false) = (places.as_slice(), hidden) {
+    if let ([p], false) = (places, hidden) {
         for u in units { if fits(u, *p).score != NEVER { give(u, *p, of); } }
         return;
     }
     // One of them could be a view's, of which nothing is known.
     if hidden { return; }
     // With a read left out as not needed the best fit proves nothing: only one that can be of no other place is placed.
-    if units.len() < seats.len() {
+    // Nor where SQLite, which says little of each, carries out a part of the statement more than once.
+    let partial = units.iter().flatten().any(|i| evidence.get(*i).is_some_and(|e| e.partial));
+    if units.len() < seats.len() || partial && units.len() > seats.len() {
         for u in units {
             let mut can = places.iter().filter(|p| fits(u, **p).strange == 0);
             if let (Some(p), None) = (can.next(), can.next()) { give(u, *p, of); }
@@ -194,7 +218,7 @@ fn assign(weights: &[Vec<i64>]) -> (i64, Vec<usize>) {
             for j in 1..=m {
                 if used.get(j) == Some(&true) { continue; }
                 let c = cost(i0.wrapping_sub(1), j - 1) - at(&u, i0) - at(&v, j);
-                if c < at(&least, j) { if let (Some(l), Some(w)) = (least.get_mut(j), way.get_mut(j)) { (*l, *w) = (c, j0); } }
+                if c < at(&least, j) && let (Some(l), Some(w)) = (least.get_mut(j), way.get_mut(j)) { (*l, *w) = (c, j0); }
                 if at(&least, j) < delta { (delta, j1) = (at(&least, j), j); }
             }
             for j in 0..=m {
@@ -291,10 +315,10 @@ impl Tree<'_> {
             let mut all = levels.iter().filter(|(_, l, must, may)| l.role == Role::Expression && fits(set, must, may) && joined(l));
             match (all.next(), all.next()) { (Some(l), None) => Some(l.1.range.clone()), _ => None }
         };
-        let links: Vec<(&Range<usize>, Option<BTreeSet<usize>>, Vec<BTreeSet<usize>>)> = self.found.links.iter().map(|l| {
+        let links = self.found.links.iter().map(|l| {
             let of = l.of.iter().filter(|s| Some(**s) != l.right).map(|s| self.of_source(*s, false, &mut must)).collect();
             (&l.range, l.right.map(|r| self.of_source(r, false, &mut must)), of)
-        }).collect();
+        }).collect::<Vec<(_, _, Vec<_>)>>();
         for (i, s) in self.steps.iter().enumerate() {
             match s.kind {
                 StepKind::Subquery => if let Some(at) = reads.get(i).and_then(Option::as_ref).and_then(|r| expression(r, None)) { out.insert(i, at); },
@@ -302,9 +326,8 @@ impl Tree<'_> {
                     let mut named = self.found.levels.iter().zip(0..).filter(|(l, q)| l.role == Role::Cte && self.found.places.iter().any(|p| p.cte == Some(*q) && p.table == s.detail.to_lowercase()));
                     if let (Some((l, _)), None) = (named.next(), named.next()) { out.insert(i, l.range.clone()); }
                 }
-                StepKind::Write => if let (Some((name, at)), true) = (&self.found.target, s.parent.is_none_or(|p| self.step(p).is_some_and(|p| p.kind != StepKind::Write))) {
-                    if s.table.as_ref().is_none_or(|t| t.name.to_lowercase() == *name) { out.insert(i, at.clone()); }
-                },
+                StepKind::Write => if let (Some((name, at)), true) = (&self.found.target, s.parent.is_none_or(|p| self.step(p).is_some_and(|p| p.kind != StepKind::Write)))
+                    && s.table.as_ref().is_none_or(|t| t.name.to_lowercase() == *name) { out.insert(i, at.clone()); },
                 StepKind::Join => {
                     let sides: Vec<&BTreeSet<usize>> = self.children.get(i).into_iter().flatten().filter(|c| self.step(**c).is_some_and(|c| !c.aside)).filter_map(|c| reads.get(*c)?.as_ref()).collect();
                     let [a, b] = sides.as_slice() else { continue };

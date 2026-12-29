@@ -151,7 +151,7 @@ fn names(text: &str) -> Vec<String> {
 
 /// The columns and values of a condition as DuckDB writes it, where columns stand alone; and apart from them those of
 /// `a <= 200`, `a >= 1` and `a BETWEEN 1 AND 200`, which DuckDB adds by itself from what it knows of the data.
-fn words(condition: &str) -> (Words, Words) {
+pub fn words(condition: &str) -> (Words, Words) {
     let (mut out, mut bounds) = (Words::default(), Words::default());
     let Ok(tokens) = Tokenizer::new(&DuckDbDialect {}, condition).tokenize() else { return (out, bounds) };
     let tokens: Vec<Token> = tokens.into_iter().filter(|t| !matches!(t, Token::Whitespace(_))).collect();

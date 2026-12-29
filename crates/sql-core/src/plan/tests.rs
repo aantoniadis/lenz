@@ -5,6 +5,7 @@ use code_core::sql_metadata::{Column, Relation};
 /// It was not worked out here: the statement was run a second time with every place naming a copy of its table.
 #[derive(serde::Deserialize)]
 struct Recorded { name: String, db: String, sql: String, truth: Vec<Option<usize>>, plan: serde_json::Value }
+impl Recorded { fn kind(&self) -> Kind { match self.db.as_str() { "duckdb" => Kind::Duckdb, "sqlite" => Kind::Sqlite, _ => Kind::Postgresql } } }
 
 fn catalog(usual: &str) -> Catalog {
     let table = |name: &str, view: bool, columns: &str| Relation { name: name.replace("public.", usual), view, columns: columns.split(' ').map(|c| Column { name: c.replace('_', " ").replace("  ", "_"), data_type: "text".into() }).collect() };
@@ -24,14 +25,21 @@ fn views() -> Vec<(String, String)> {
 fn recorded(json: &str) -> Vec<(Recorded, Plan)> {
     let all: Vec<Recorded> = serde_json::from_str(json).unwrap();
     all.into_iter().map(|r| {
-        let kind = if r.db == "duckdb" { Kind::Duckdb } else { Kind::Postgresql };
-        let plan = read(kind, &r.sql, &r.plan.to_string(), true, Some(&catalog(if kind == Kind::Duckdb { "main." } else { "public." })), &views()).unwrap();
+        let kind = r.kind();
+        let plan = read(kind, &r.sql, &r.plan.to_string(), true, Some(&catalog(match kind { Kind::Duckdb => "main.", Kind::Sqlite => "", _ => "public." })), &views()).unwrap();
         (r, plan)
     }).collect()
 }
 
 /// The reads of tables, in the plan's order.
-fn reads(plan: &Plan) -> Vec<&Step> { plan.steps.iter().filter(|s| s.kind == StepKind::Read && s.table.as_ref().is_some_and(|t| t.schema.is_some())).collect() }
+fn reads(plan: &Plan) -> Vec<&Step> {
+    let lite: Vec<&Step> = plan.steps.iter().filter(|s| matches!(s.name.as_str(), "SCAN" | "SEARCH")).collect();
+    if !lite.is_empty() { return lite; }
+    plan.steps.iter().filter(|s| s.kind == StepKind::Read && s.table.as_ref().is_some_and(|t| t.schema.is_some())).collect()
+}
+
+/// The truth of a read of which the recording does not know what it reads.
+const UNKNOWN: usize = 999_999_999;
 
 /// The wrong marks, how many reads have one, and how many of the statement's own reads there are.
 fn judge(all: &[(Recorded, Plan)]) -> (Vec<String>, usize, usize) {
@@ -40,6 +48,7 @@ fn judge(all: &[(Recorded, Plan)]) -> (Vec<String>, usize, usize) {
         let reads = reads(plan);
         assert_eq!(reads.len(), r.truth.len(), "{} {}", r.db, r.name);
         for (step, truth) in reads.iter().zip(&r.truth) {
+            if *truth == Some(UNKNOWN) { continue; }
             own += usize::from(truth.is_some());
             match &step.spot {
                 Spot::At(at) if Some(at.start) == *truth => marked += 1,
@@ -52,6 +61,8 @@ fn judge(all: &[(Recorded, Plan)]) -> (Vec<String>, usize, usize) {
 }
 
 const PLANS: &str = include_str!("../golden/plans.json");
+/// SQLite's, of the same statements and of some made up, whose places alone are known.
+const LITE: &str = include_str!("../golden/lite.json");
 
 /// Every step but the quiet ones, each with the text of its place.
 fn written(all: &[(Recorded, Plan)]) -> String {
@@ -86,7 +97,7 @@ fn no_step_is_marked_in_a_wrong_place() {
 /// person: `LENZ_WRITE=1` writes them anew, to be read again.
 #[test]
 fn every_step_has_the_place_it_was_reviewed_with() {
-    let now = written(&recorded(PLANS));
+    let now = written(&recorded(PLANS)) + &written(&recorded(LITE));
     if std::env::var_os("LENZ_WRITE").is_some() { std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/golden/plans.txt"), &now).unwrap(); return; }
     for (now, was) in now.split("-- ").zip(include_str!("../golden/plans.txt").split("-- ")) { assert_eq!(now, was); }
 }
@@ -103,8 +114,8 @@ fn white_space_changes_no_place() {
             sql.push(c);
             if c == ' ' && quote.is_none() { sql += "\n -- é, not a table: from orders\n\t"; }
         }
-        let kind = if r.db == "duckdb" { Kind::Duckdb } else { Kind::Postgresql };
-        let again = read(kind, &sql, &r.plan.to_string(), true, Some(&catalog(if kind == Kind::Duckdb { "main." } else { "public." })), &views()).unwrap();
+        let kind = r.kind();
+        let again = read(kind, &sql, &r.plan.to_string(), true, Some(&catalog(match kind { Kind::Duckdb => "main.", Kind::Sqlite => "", _ => "public." })), &views()).unwrap();
         for (a, b) in plan.steps.iter().zip(&again.steps) {
             match (&a.spot, &b.spot) { (Spot::At(a), Spot::At(b)) => assert_eq!(moved.get(a.start), Some(&b.start), "{}", r.name), (a, b) => assert_eq!(a, b, "{}", r.name) }
         }
@@ -127,16 +138,61 @@ fn own_times_add_up_to_the_whole() {
 fn a_broken_plan_is_none_or_a_plan() {
     let all: Vec<Recorded> = serde_json::from_str(PLANS).unwrap();
     for r in all.iter().step_by(7) {
-        let kind = if r.db == "duckdb" { Kind::Duckdb } else { Kind::Postgresql };
+        let kind = r.kind();
         let text = r.plan.to_string();
         for part in 1..20 { let _ = read(kind, &r.sql, text.get(..text.len() * part / 20).unwrap_or_default(), true, None, &[]); }
         // Every number a text, and every name another's.
         for (from, to) in [(":1", ":\"x\""), ("Node Type", "Node"), ("children", "child"), ("Seq Scan", "Hash Join"), ("SEQ_SCAN", "CTE"), ("Actual Loops", "Loops"), ("(", ")")] { let _ = read(kind, &r.sql, &text.replace(from, to), true, None, &[]); }
         for sql in ["", "select", "é", "delete from orders", "select 1; select 2", &r.sql.replace("select", "with")] { let _ = read(kind, sql, &text, true, None, &[]); }
     }
-    for text in ["", "[]", "{}", "null", "[{\"Plan\":{}}]", "{\"operator\":[]}", "[[[[]]]]"] {
-        for kind in [Kind::Postgresql, Kind::Duckdb] { let _ = read(kind, "select 1", text, false, None, &[]); }
+    for r in serde_json::from_str::<Vec<Recorded>>(LITE).unwrap().iter().step_by(5) {
+        let text = r.plan.to_string();
+        for part in 1..20 { let _ = read(Kind::Sqlite, &r.sql, text.get(..text.len() * part / 20).unwrap_or_default(), false, None, &[]); }
+        // Rows that name each other or none, and names that are no longer the statement's.
+        for (from, to) in [("\"0\"", "\"3\""), ("SCAN ", "SCAN  ("), ("SEARCH", "SCAN"), ("(", ")"), ("SUBQUERY", "MATERIALIZE t"), (",\"", ",null,\"")] { let _ = read(Kind::Sqlite, &r.sql, &text.replace(from, to), false, None, &[]); }
     }
+    for text in ["", "[]", "{}", "null", "[{\"Plan\":{}}]", "{\"operator\":[]}", "[[[[]]]]"] {
+        for kind in Kind::ALL { let _ = read(kind, "select 1", text, false, None, &[]); }
+    }
+}
+
+#[test]
+fn sqlite_marks_no_step_in_a_wrong_place() {
+    let all = recorded(LITE);
+    let (wrong, marked, own) = judge(&all);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(own > 100 && marked * 10 >= own * 6, "{marked} of {own}");
+}
+
+/// Written after the examples in AWS's documentation: no cluster was at hand.
+#[test]
+fn redshift_is_read_from_its_text() {
+    let sql = "select lastname, catname, sum(pricepaid) from sales s join event e on s.eventid = e.eventid join category c on c.catid = e.catid where s.qtysold > 3 group by lastname, catname order by 3 limit 10";
+    let text = r#"XN Limit  (cost=1000815367.16..1000815367.18 rows=10 width=103)
+  ->  XN Merge  (cost=1000815367.16..1000815369.80 rows=1058 width=103)
+        Merge Key: sum(sales.pricepaid)
+        ->  XN Network  (cost=1000815367.16..1000815369.80 rows=1058 width=103)
+              Send to leader
+              ->  XN Sort  (cost=1000815367.16..1000815369.80 rows=1058 width=103)
+                    Sort Key: sum(sales.pricepaid)
+                    ->  XN HashAggregate  (cost=815311.41..815314.05 rows=1058 width=103)
+                          ->  XN Hash Join DS_BCAST_INNER  (cost=109.98..3871130276.17 rows=172456 width=132)
+                                Hash Cond: ("outer".eventid = "inner".eventid)
+                                ->  XN Seq Scan on sales s  (cost=0.00..1724.56 rows=172456 width=14)
+                                      Filter: (qtysold > 3)
+                                ->  XN Hash  (cost=87.98..87.98 rows=8798 width=25)
+                                      ->  XN Hash Join DS_DIST_NONE  (cost=0.14..87.98 rows=8798 width=25)
+                                            Hash Cond: ("outer".catid = "inner".catid)
+                                            ->  XN Seq Scan on event e  (cost=0.00..87.98 rows=8798 width=25)
+                                            ->  XN Hash  (cost=0.11..0.11 rows=11 width=10)
+                                                  ->  XN Seq Scan on category c  (cost=0.00..0.11 rows=11 width=10)
+"#;
+    let plan = read(Kind::Redshift, sql, text, false, None, &[]).unwrap();
+    let said: Vec<String> = plan.steps.iter().filter(|s| !s.quiet).map(|s| format!("{:?} {} {:?} {}", s.kind, s.table.as_ref().map_or("", |t| &t.name), s.expected.unwrap_or(-1.0), match &s.spot { Spot::At(at) => &sql[at.clone()], _ => "-" })).collect();
+    assert_eq!(said, ["Limit  10.0 limit 10", "Sort  1058.0 order by 3", "Group  1058.0 group by lastname, catname", "Join  172456.0 on s.eventid = e.eventid", "Read sales 172456.0 sales", "Join  8798.0 on c.catid = e.catid", "Read event 8798.0 event", "Read category 11.0 category"]);
+    let sales = plan.steps.iter().find(|s| s.table.as_ref().is_some_and(|t| t.name == "sales")).unwrap();
+    assert_eq!((sales.detail.as_str(), &sales.way), ("qtysold > 3", &Way::Whole));
+    for cut in 0..text.len() { let _ = read(Kind::Redshift, sql, &text[..cut], false, None, &[]); }
 }
 
 /// Judges the plans recorded in the file `LENZ_PLANS` names, by `scripts/plan-marks.py`.
@@ -145,6 +201,11 @@ fn a_broken_plan_is_none_or_a_plan() {
 fn a_recording_has_no_wrong_mark() {
     let all = recorded(&std::fs::read_to_string(std::env::var("LENZ_PLANS").unwrap()).unwrap());
     let (wrong, marked, own) = judge(&all);
+    if std::env::var_os("LENZ_UNMARKED").is_some() {
+        for (r, plan) in &all { for (step, truth) in reads(plan).iter().zip(&r.truth) {
+            if truth.is_some_and(|t| t != UNKNOWN) && !matches!(step.spot, Spot::At(_)) { println!("not marked: {} {}: {:?} {:?} {:?}", r.db, r.name, step.spot, step.table.as_ref().map(|t| (&t.name, &t.alias)), step.way); }
+        } }
+    }
     println!("{marked} of {own} marked, {} wrong, {} plans", wrong.len(), all.len());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

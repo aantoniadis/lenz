@@ -7,6 +7,7 @@ says which place each step reads. Where the database plans the two differently, 
 
     plan-marks.py --postgres 'host=/tmp/pg port=5533 user=postgres' --duckdb plans.duckdb setup
     plan-marks.py … record crates/sql-core/src/golden/plans.sql crates/sql-core/src/golden/plans.json
+    plan-marks.py --sqlite record crates/sql-core/src/golden/plans.sql crates/sql-core/src/golden/lite.json
     plan-marks.py … random <seed> <statements> random.json
 
 `setup` creates its tables in the PostgreSQL database and the DuckDB file it is given: use an empty, throwaway one. `random`
@@ -17,9 +18,11 @@ makes statements up, with about 20,000 plans a minute. Judge a recording with
 Needs `psql` and the `duckdb` program.
 """
 import argparse
+import itertools
 import json
 import random
 import re
+import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,6 +34,8 @@ TABLES = {'customers': "select g::int id, 'c'||g as name, case when g%50=0 then 
           '"Order Notes"': 'select id, note as "The Note" from orders where id%100=0',
           's2.orders': 'select * from orders where id < 50000'}
 EVENTS = "select g::int id, date '2025-01-01' + (g%365)::int as at, 'k'||(g%5) kind from generate_series(1,50000) t(g)"
+LITE = {'customers': 'id integer primary key, name text, country text, parent_id int', 'orders': 'id integer primary key, customer_id int, created text, total numeric, note text, product_id int', 'products': 'id integer primary key, name text, category int, price numeric',
+        'items': 'id int, order_id int, product_id int, quantity int', '"Order Notes"': 'id int, "The Note" text', 's2.orders': 'id int, customer_id int, created text, total numeric, note text, product_id int', 'events': 'id int, at text, kind text'}
 VIEWS = """create view gr as select * from customers where country='GR';
 create view busy as select c.id, count(*) n from customers c join orders o on o.customer_id=c.id group by c.id having count(*)>14;"""
 # What the reader reads; the rest of a plan is left out of the recording.
@@ -75,6 +80,48 @@ def duckdb(script, write=False):
     return r.stdout
 
 
+def sqlite():
+    """The tables in SQLite, without rows: only the plans are asked for."""
+    db = sqlite3.connect(':memory:')
+    db.execute("attach ':memory:' as s2")
+    for name, columns in LITE.items():
+        for table in [name] + [copy(name, k) for k in range(1, COPIES + 1)]:
+            db.execute(f'create table {table}({columns})')
+            at = re.sub(r'\W', '_', table)
+            if name == 'orders': db.execute(f'create index {at}_c on {table}(customer_id)')
+            if name == 'items': db.execute(f'create index {at}_o on {table}(order_id, product_id)')
+            if name == 'customers': db.execute(f'create index {at}_n on {table}(country)')
+    db.executescript(VIEWS.replace('create view gr as select *', 'create view gr as select id, name, country, parent_id'))
+    return db
+
+
+# A read whose place the recording does not know: of a common table expression, of a query in FROM, or in a statement
+# written by hand, whose places have no numbers.
+UNKNOWN = 999999999
+
+
+def lites(made):
+    """What [`record`] records, of SQLite, whose plan names a table by its alias: `made` has an alias of its own at every
+    place, which changes no plan."""
+    db, out, left = sqlite(), [], []
+    for name, marked in made:
+        # SQLite's dates are texts.
+        marked = re.sub(r"\bdate '", "'", marked)
+        sql, _, at = forms(marked)
+        twin = re.sub(r'§(\d+)', r'__\1', re.sub(r'\{((?:\w+\.)?)(\w+)§(\d+)\}', r'\1\2 as \2§\3', marked)).replace('{', '').replace('}', '')
+        numbers = [m[1] for m in re.finditer(r'\{[^}]*§(\d+)\}', marked)]
+        try: a, b = (db.execute('explain query plan ' + s).fetchall() for s in (sql, twin))
+        except sqlite3.Error as e: left.append(f'sqlite refuses ({e}): {name}'); continue
+        if a != [(*r[:3], re.sub(r'__\d+', '', r[3])) for r in b]: left.append(f'sqlite plans it in another way: {name}'); continue
+
+        # The lines as the reader goes through them: each before those under it.
+        def walk(up): return [r for row in b if row[1] == up for r in [row] + walk(row[0])]
+        lines = [re.search(r'^\w+ (?:\w+?__(\d+)|(\S+))', r[3]) for r in walk(0) if r[3].startswith(('SCAN ', 'SEARCH ')) and 'CONSTANT ROW' not in r[3]]
+        viewed = re.search(r'\{(gr|busy)\b', marked)
+        out.append({'name': name, 'db': 'sqlite', 'sql': sql, 'truth': [at[numbers.index(m[1])] if m[1] else UNKNOWN if not numbers else None if viewed and m[2] in ('c', 'o', 'customers') and not re.search(rf'(\)|\b(t|u|big|orders)) {m[2]}\b', marked) else UNKNOWN for m in lines], 'plan': [[None if v is None else str(v) for v in r] for r in a]})
+    return out, left
+
+
 def statements(path):
     """The statements of a file, each named by the comment above it."""
     out, name, lines = [], None, []
@@ -88,6 +135,7 @@ def statements(path):
 
 def forms(marked):
     """The statement, the same with a copy at every place, and the byte each place starts at."""
+    marked = re.sub(r'§\d+', '', marked)
     sql, twin, at, done = '', '', [], 0
     for m in re.finditer(r'\{((?:"[^"]*"|\w+)(?:\.(?:"[^"]*"|\w+))?)(\s+\w+)?\}', marked):
         sql += marked[done:m.start()]; twin += marked[done:m.start()]; done = m.end()
@@ -140,6 +188,7 @@ def slim(db, node):
 def record(named, analyze):
     """What the tests read of each statement whose two plans are the same, and why the others are left out."""
     out, left = [], []
+    if ARGS.sqlite: return lites(named)
     made = [(name, *forms(s)) for name, s in named]
     for db in ('postgresql', 'duckdb'):
         plans, twins = explain(db, [m[1] for m in made], analyze), explain(db, [m[2] for m in made], analyze)
@@ -161,7 +210,7 @@ TEXT = {'name': ["'c12'", "'p3'"], 'country': ["'GR'", "'DE'"], 'note': ["'a gif
 
 
 def gen(rng):
-    weights=[5,7,2,3,2,2,1,1]
+    weights=[5,7,2,3,2,2,1,1]; places=itertools.count(1)
     def cond(a,cols,q):
         c=rng.choice(cols); x=(a+'.' if q else '')+('"at"' if c=='at' and not q else c)
         if c in NUM: return rng.choice([f'{x} = {rng.choice([3,5,7,40])}',f'{x} > {rng.choice([5,100])}',f'{x} < {rng.choice([100,5])}',f'{x} in (3, 5)',f'{x} between 5 and 40',f'{x} is not null'])
@@ -185,7 +234,9 @@ def gen(rng):
             if name in used:
                 al=rng.choice([z for z in 'abcdexyz' if z not in used]); name=al
             used.add(name)
-            item=ref+(f' {al}' if al else '')+('}' if tbl else '')
+            # The number of the place, wherever its name is written: see `lites`.
+            if tbl: name+=f'§{next(places)}'
+            item=ref+(f' {name}' if al else name[name.index('§'):] if tbl else '')+('}' if tbl else '')
             if i==0: frm=item
             else:
                 l,lc=rng.choice(src); nl=[c for c in lc if c in NUM]; nr=[c for c in cols if c in NUM]
@@ -200,7 +251,7 @@ def gen(rng):
         w=[cond(*rng.choice(src),q) for _ in range(rng.choice([0,1,1,2]))]
         if outer and rng.random()<.8:
             o,oc=rng.choice(outer); a=[c for c in src[0][1] if c in NUM]; b=[c for c in oc if c in NUM]
-            if a and b and o!=src[0][0]: w.append(f'{src[0][0]}.{rng.choice(a)} = {o}.{rng.choice(b)}')
+            if a and b and o.split('§')[0] not in used: w.append(f'{src[0][0]}.{rng.choice(a)} = {o}.{rng.choice(b)}')
         if depth<2 and rng.random()<.35:
             a,ac=rng.choice(src); nn=[c for c in ac if c in NUM]
             if nn:
@@ -253,14 +304,19 @@ def write(path, recorded):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--postgres', required=True, help='a connection string of a throwaway database')
-    p.add_argument('--duckdb', required=True, help='a throwaway file')
+    p.add_argument('--sqlite', action='store_true', help='SQLite alone, which needs no database')
+    p.add_argument('--postgres', help='a connection string of a throwaway database')
+    p.add_argument('--duckdb', help='a throwaway file')
     p.add_argument('what', choices=('setup', 'record', 'random'))
     p.add_argument('rest', nargs='*')
     ARGS = p.parse_args()
     if ARGS.what == 'setup': setup()
     elif ARGS.what == 'record':
-        found, left = record(statements(ARGS.rest[0]), True)
+        named = statements(ARGS.rest[0])
+        if ARGS.sqlite:
+            rng = random.Random(5)
+            named += [(f'made up {i}', s) for i, s in enumerate(gen(rng)[:-1] for _ in range(300)) if len(s) < 420][:60]
+        found, left = record(named, True)
         print(*left, sep='\n')
         write(ARGS.rest[1], found)
     else:
@@ -271,5 +327,6 @@ if __name__ == '__main__':
             return record([(f'{seed + k}/{i}', gen(rng)[:-1]) for i in range(200)], False)
         with ThreadPoolExecutor(3) as pool: parts = list(pool.map(batch, range(max(1, count // 200))))
         found = [r for p in parts for r in p[0]]
-        print(f'{len(found)} plans, {sum(len(p[1]) for p in parts)} left out')
+        left = [why for p in parts for why in p[1]]
+        print(f'{len(found)} plans, {len(left)} left out, such as', *left[:5], sep='\n')
         write(ARGS.rest[2], found)

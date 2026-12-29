@@ -9,6 +9,7 @@ use code_core::sql_metadata::Catalog;
 use crate::connections::Kind;
 
 mod duckdb;
+mod plain;
 pub(crate) mod place;
 mod postgres;
 pub(crate) mod sources;
@@ -96,6 +97,10 @@ struct Evidence {
     shows: Shows,
     /// The name of the common table expression whose rows it reads.
     cte: Option<String>,
+    /// The database says only a part of its conditions.
+    partial: bool,
+    /// What it reads cannot be told from what it says.
+    lost: bool,
 }
 
 /// What the columns a read hands on tell of those the statement needs.
@@ -123,14 +128,16 @@ pub const UNREAD: &str = "Lenz SQL cannot read this statement, so the plan has n
 /// Reads what `EXPLAIN` answered for `sql` on a database of `kind`: `None` when it is not a plan known here.
 /// `views`: the names and definitions of the database's views, for a statement that names one.
 pub fn read(kind: Kind, sql: &str, answer: &str, measured: bool, catalog: Option<&Catalog>, views: &[(String, String)]) -> Option<Plan> {
-    let (mut steps, evidence, total, cut) = match kind {
+    let (mut steps, mut evidence, total, cut) = match kind {
         Kind::Postgresql => postgres::steps(answer)?,
         Kind::Duckdb => duckdb::steps(answer)?,
-        Kind::Sqlite | Kind::Redshift => return None,
+        Kind::Sqlite => plain::sqlite(answer)?,
+        Kind::Redshift => plain::redshift(answer)?,
     };
     stopped(&mut steps);
     let mut found = sources::sources(sql, kind, catalog, views);
-    if let Some(found) = &mut found { place::place(&mut steps, &evidence, found); }
+    if let (Some(found), Kind::Sqlite) = (&found, kind) { plain::resolve(&mut steps, &mut evidence, found); }
+    if let Some(found) = &mut found { place::place(&mut steps, &mut evidence, found); }
     Some(Plan { steps, measured, total, unplaced: found.is_none().then_some(UNREAD), cut })
 }
 

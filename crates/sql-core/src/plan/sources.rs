@@ -77,7 +77,7 @@ pub struct Level {
     pub role: Role,
     /// The query it stands in.
     pub around: Option<usize>,
-    /// Its parentheses, or a common table expression's name, and that name in lower case.
+    /// Its parentheses, or a common table expression's name; and that name, or its alias, in lower case.
     pub name: String,
     pub range: Range<usize>,
     /// What its `FROM`s name, and the places in its subqueries, which a database may read there too.
@@ -115,12 +115,13 @@ pub struct Sources {
 
 impl Sources {
     /// Counts how often each place may be read: as often as the statement names the common table expressions around it,
-    /// but for those carried out `once` for all.
-    pub fn count(&mut self, once: &BTreeSet<String>) {
+    /// but for those carried out `once` for all. `both`: SQLite carries one out for one of its names and makes it a part of
+    /// the query around another.
+    pub fn count(&mut self, once: &BTreeSet<String>, both: bool) {
         let mut times = vec![None; self.levels.len()];
-        for q in 0..times.len() { self.times(q, once, &mut times); }
+        for q in 0..times.len() { self.times(q, once, both, &mut times); }
         let mut homes = vec![None; self.levels.len()];
-        for q in 0..homes.len() { self.homes(q, once, &mut homes); }
+        for q in 0..homes.len() { self.homes(q, once, both, &mut homes); }
         for p in &mut self.places {
             p.times = times.get(p.query).copied().flatten().unwrap_or(1);
             p.homes = homes.get(p.query).cloned().flatten().unwrap_or_default();
@@ -128,32 +129,35 @@ impl Sources {
     }
     /// What query `q` can be carried out in: the common table expression done once for all, or none, and whether it is
     /// then in an expression's query.
-    fn homes(&self, q: usize, once: &BTreeSet<String>, known: &mut Vec<Option<BTreeSet<Home>>>) -> BTreeSet<Home> {
+    fn homes(&self, q: usize, once: &BTreeSet<String>, both: bool, known: &mut Vec<Option<BTreeSet<Home>>>) -> BTreeSet<Home> {
         if let Some(Some(h)) = known.get(q) { return h.clone(); }
         let Some(level) = self.levels.get(q) else { return BTreeSet::new() };
         if let Some(k) = known.get_mut(q) { *k = Some(BTreeSet::new()); }
-        let mut around = |q| self.homes(q, once, known);
+        let mut around = |q| self.homes(q, once, both, known);
         let h: BTreeSet<Home> = match level.role {
             Role::Whole => BTreeSet::from([(None, false)]),
-            Role::Cte if once.contains(&level.name) => BTreeSet::from([(Some(level.name.clone()), false)]),
-            Role::Cte => self.places.iter().filter(|p| p.cte == Some(q) && p.query != q).flat_map(|p| around(p.query)).collect(),
+            Role::Cte => {
+                let own = once.contains(&level.name).then(|| (Some(level.name.clone()), false));
+                let uses = self.places.iter().filter(|p| p.cte == Some(q) && p.query != q && (both || own.is_none())).flat_map(|p| around(p.query)).collect::<Vec<_>>();
+                own.into_iter().chain(uses).collect()
+            }
             Role::Derived => level.around.map(around).unwrap_or_default(),
             Role::Expression => level.around.map(around).unwrap_or_default().into_iter().map(|h| (h.0, true)).collect(),
         };
         if let Some(k) = known.get_mut(q) { *k = Some(h.clone()); }
         h
     }
-    fn times(&self, q: usize, once: &BTreeSet<String>, known: &mut Vec<Option<usize>>) -> usize {
+    fn times(&self, q: usize, once: &BTreeSet<String>, both: bool, known: &mut Vec<Option<usize>>) -> usize {
         if let Some(Some(n)) = known.get(q) { return *n; }
         let Some(level) = self.levels.get(q) else { return 1 };
         // One that names itself counts once for that.
         if let Some(k) = known.get_mut(q) { *k = Some(1); }
         let n = match level.role {
             Role::Whole => 1,
-            Role::Cte if once.contains(&level.name) => 1,
+            Role::Cte if !both && once.contains(&level.name) => 1,
             // One never named is not carried out.
-            Role::Cte => self.places.iter().filter(|p| p.cte == Some(q) && p.query != q).map(|p| self.times(p.query, once, known)).fold(0, usize::saturating_add).min(64),
-            Role::Derived | Role::Expression => level.around.map_or(1, |o| self.times(o, once, known)),
+            Role::Cte => self.places.iter().filter(|p| p.cte == Some(q) && p.query != q).map(|p| self.times(p.query, once, both, known)).fold(usize::from(once.contains(&level.name)), usize::saturating_add).min(64),
+            Role::Derived | Role::Expression => level.around.map_or(1, |o| self.times(o, once, both, known)),
         };
         if let Some(k) = known.get_mut(q) { *k = Some(n); }
         n
@@ -240,9 +244,10 @@ impl Spread {
 
 fn once(whole: &Spread, kind: Kind, catalog: Option<&Catalog>, views: &[(String, String)]) -> Option<Sources> {
     let sql = &whole.text();
-    let parsed = Parser::new(dialect(kind)).try_with_sql(sql).ok()?.parse_statements().ok()?;
-    let [statement] = parsed.as_slice() else { return None };
     let tokens = Tokens::read(sql, kind)?;
+    let parse = |sql: &str| Parser::new(dialect(kind)).try_with_sql(sql).ok()?.parse_statements().ok();
+    let parsed = parse(sql).or_else(|| parse(&tokens.without_materialized(sql)?))?;
+    let [statement] = parsed.as_slice() else { return None };
     let mut walk = Walk { tokens: &tokens, whole, scopes: Vec::new(), queries: Vec::new(), roles: HashMap::new(), stack: Vec::new(), conditions: Vec::new(), links: Vec::new(), equal: Vec::new(), uses: Vec::new(), relations: Vec::new(), places: Vec::new(), target: None };
     walk.statement(statement);
     let _ = Visit::visit(statement, &mut walk);
@@ -282,6 +287,17 @@ fn hidden(places: &[Place], views: &[(String, String)]) -> Option<BTreeSet<Strin
 struct Tokens { list: Vec<(Token, Range<usize>, usize)>, starts: Vec<usize>, text: String }
 
 impl Tokens {
+    /// `sql` with blanks for the `[NOT] MATERIALIZED` of its common table expressions, which the parser knows of
+    /// PostgreSQL only.
+    fn without_materialized(&self, sql: &str) -> Option<String> {
+        let mut out = sql.to_owned();
+        for i in (0..self.list.len()).filter(|i| self.word(*i).as_deref() == Some("MATERIALIZED")) {
+            let not = i.checked_sub(1).filter(|n| self.word(*n).as_deref() == Some("NOT"));
+            if not.unwrap_or(i).checked_sub(1).and_then(|a| self.word(a)).as_deref() != Some("AS") { continue; }
+            for i in not.into_iter().chain([i]) { if let Some((_, r, _)) = self.list.get(i) { out.replace_range(r.clone(), &" ".repeat(r.len())); } }
+        }
+        (out != sql).then_some(out)
+    }
     fn read(sql: &str, kind: Kind) -> Option<Self> {
         let starts: Vec<usize> = std::iter::once(0).chain(sql.match_indices('\n').map(|(at, _)| at + 1)).collect();
         let (mut depth, mut list) = (0usize, Vec::new());
@@ -343,6 +359,8 @@ struct Named { alias: String, source: Source, columns: Option<BTreeSet<String>> 
 /// A name met in a scope, `*` for all columns.
 struct Use { scope: usize, qualifier: Option<String>, name: String }
 
+type Condition = (usize, Expr, Range<usize>, Option<Option<Source>>);
+
 struct Walk<'a> {
     tokens: &'a Tokens,
     whole: &'a Spread,
@@ -352,7 +370,7 @@ struct Walk<'a> {
     roles: HashMap<usize, (Role, Range<usize>, usize)>,
     stack: Vec<Frame>,
     /// The conditions met, each with its scope, where it stands and, for a `JOIN`'s, what is joined.
-    conditions: Vec<(usize, Expr, Range<usize>, Option<Option<Source>>)>,
+    conditions: Vec<Condition>,
     links: Vec<Link>,
     /// Columns said to be equal: each of its scope, or the first of a query's output by where that starts.
     equal: Vec<(usize, Column, Column)>,
@@ -498,6 +516,7 @@ impl Walk<'_> {
             }
             TableFactor::Derived { subquery, alias, .. } => {
                 let query = self.enter(Role::Derived, 0..0);
+                if let (Some(q), Some(a)) = (self.queries.get_mut(query), alias) { q.name = lower(&a.name); }
                 if let (Some(l), Some(a)) = (self.queries.get_mut(query), alias) { l.columns = a.columns.iter().map(|c| lower(&c.name)).collect(); }
                 self.roles.insert(std::ptr::from_ref::<Query>(subquery).addr(), (Role::Derived, 0..0, query));
                 Named { alias: alias.as_ref().map(|a| lower(&a.name)).unwrap_or_default(), source: Source::Query(query), columns: None }
@@ -582,7 +601,10 @@ impl Walk<'_> {
         for u in &uses {
             let all = u.name == "*";
             for (source, sure) in self.resolve(u.scope, u.qualifier.as_deref(), &u.name) {
-                if let Source::Place(p) = source && let Some(p) = self.places.get_mut(p) { if all || !sure { p.exact = false; } if !all { p.columns.insert(u.name.clone()); } }
+                if let Source::Place(p) = source && let Some(p) = self.places.get_mut(p) {
+                    if all || !sure { p.exact = false; }
+                    if !all { p.columns.insert(u.name.clone()); }
+                }
             }
         }
         let mut links = std::mem::take(&mut self.links);

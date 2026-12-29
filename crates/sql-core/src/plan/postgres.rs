@@ -148,7 +148,7 @@ impl Reader {
         let mut moved: Vec<(f64, Vec<usize>)> = Vec::new();
         for i in 0..self.steps.len() {
             let Some((s, x, time)) = self.steps.get(i).zip(self.extra.get(i)).zip(all.get(i)).map(|((s, x), t)| (s, x, *t)) else { continue };
-            if matches!(s.kind, StepKind::Subquery | StepKind::Cte) { if let Some(o) = own.get_mut(i) { *o = 0.0; } }
+            if matches!(s.kind, StepKind::Subquery | StepKind::Cte) && let Some(o) = own.get_mut(i) { *o = 0.0; }
             let Some(parent) = s.parent else { continue };
             if let Some(cte) = &x.cte {
                 moved.push((time, (0..self.steps.len()).filter(|j| self.evidence.get(*j).is_some_and(|e| e.cte.as_deref() == Some(cte.to_lowercase().as_str()))).collect()));
