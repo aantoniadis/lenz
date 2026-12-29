@@ -382,3 +382,112 @@ fn an_install_shows_in_the_status_bar() {
     assert_ne!(control(&s), installing);
     assert_eq!(idle.action, CommandId::LanguageServer);
 }
+
+#[test]
+fn a_choice_that_is_written_after_an_install_keeps_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    let root = std::fs::canonicalize(d.path().join("shop")).unwrap();
+    // The folder is trusted, and what writes that down comes to it only when Delve is installed.
+    let choice = s.state.semantics.set_trust(root.clone(), true, false, None);
+    press(&mut s, DELVE);
+    settle(&mut s, |s| is(s, DELVE, &ToolState::Installed));
+    s.save_provider_settings(choice);
+    settle(&mut s, |s| s.state().provider_saves == 0);
+    let file = settings(d.path());
+    assert!(file["providers"]["gopls"]["debugger"].is_string(), "{file}");
+    assert_eq!(file["trusted"], serde_json::json!([root]));
+}
+
+#[test]
+fn a_choice_that_is_not_written_yet_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    let root = std::fs::canonicalize(d.path().join("shop")).unwrap();
+    let trusted = |s: &Session| s.state().semantics.settings().trusted.contains(&root);
+    let choice = s.state.semantics.set_trust(root.clone(), true, false, None);
+    show(&mut s, DELVE);
+    assert!(trusted(&s), "the page opened");
+    tools(&mut s, ToolsCommand::Press);
+    settle(&mut s, |s| is(s, DELVE, &ToolState::Installed));
+    assert!(trusted(&s), "an install ended");
+    s.save_provider_settings(choice);
+    settle(&mut s, |s| s.state().provider_saves == 0);
+    // Written, it is as good as any other: what the file says next counts.
+    std::fs::write(d.path().join("config/lenz-code/providers.json"), "{}").unwrap();
+    show(&mut s, DELVE);
+    assert!(!trusted(&s));
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_not_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    let file = d.path().join("config/lenz-code/providers.json");
+    std::fs::write(&file, "{ \"providers\": ").unwrap();
+    s.dispatch(Command::SetProjectToolsTrusted(true));
+    settle(&mut s, |s| s.state().provider_saves == 0);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"providers\": ");
+    assert!(said(&s).last().is_some_and(|said| said.starts_with("Language server settings were not saved: Provider settings contain invalid JSON")), "{:?}", said(&s));
+}
+
+/// A folder whose toolchain has no rust-analyzer can take the copy that Lenz installs; one whose toolchain has it cannot.
+#[test]
+fn an_install_shows_on_the_folders_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    let root = std::fs::canonicalize(d.path().join("shop")).unwrap();
+    let toolchain = |name: &str| d.path().join(".rustup/toolchains").join(name);
+    for file in [root.join("core/main.rs"), root.join("cli/main.rs"), toolchain("1.90.0/bin/cargo"), toolchain("1.91.0/bin/cargo"), toolchain("1.91.0/bin/rust-analyzer")] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    let file = d.path().join("config/lenz-code/providers.json");
+    let mut all = settings(d.path());
+    all["providers"]["rust-analyzer"] = serde_json::json!({ "env": { "PATH": d.path().join("bin"), "HOME": d.path(), "RUSTUP_HOME": d.path().join(".rustup") } });
+    for (folder, version) in [("core", "1.90.0"), ("cli", "1.91.0")] { all["tools"][root.join(folder).to_str().unwrap()]["rust"]["environment"] = serde_json::json!(toolchain(version)); }
+    std::fs::write(file, all.to_string()).unwrap();
+    open_root(&mut s, &root);
+    curl(d.path(), "while [ ! -e \"$D/go\" ]; do /bin/sleep 0.02; done\necho a proxy is in the way\necho other > \"$OUT\"");
+    hold(d.path());
+    show(&mut s, "rust-analyzer");
+    let at = |s: &Session, folder: &str| s.state().tools().unwrap().rows.iter().position(|r| r.folder.as_deref() == Some(folder)).unwrap();
+    let of = |s: &Session, folder: &str| s.state().tools().unwrap().rows[at(s, folder)].clone();
+    let core = at(&s, "core");
+    tools(&mut s, ToolsCommand::Select(core));
+    assert_eq!(chosen(&s).button(), Some(ToolButton::Install));
+    tools(&mut s, ToolsCommand::Press);
+    assert_eq!((of(&s, "core").state, of(&s, "cli").state), (ToolState::Installing(0), ToolState::Chosen(toolchain("1.91.0"))));
+    release(d.path());
+    settle(&mut s, |s| s.installing().is_none() && !s.state().tools().unwrap().looking);
+    assert_eq!((chosen(&s).folder.as_deref(), chosen(&s).button()), (Some("core"), Some(ToolButton::Retry)));
+    let detail = &s.state().tools().unwrap().detail;
+    assert!(detail.contains("SHA-256 differs") && detail.contains("a proxy is in the way"), "{detail}");
+    assert_eq!(of(&s, "cli").failed, None);
+}
+
+/// `gopls` is on the PATH and ends with an error: its row says so, and offers the copy that Lenz installs.
+#[test]
+fn a_server_that_does_not_run_says_why_in_its_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    let file = d.path().join("bin/gopls");
+    std::fs::write(&file, "#!/bin/sh\necho no toolchain has it >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    provider(&mut s, d.path(), "gopls", "executable", serde_json::json!("gopls"));
+    s.dispatch(Command::SetProjectToolsTrusted(true));
+    let root = d.path().join("shop");
+    write(&root, "go.mod", b"module shop\n");
+    open(&mut s, Command::OpenRetained(root.join("main.go")), "main.go");
+    settle(&mut s, |s| s.state().provider().is_some_and(|v| v.root.is_some() && matches!(v.status, semantics::Status::Missing(_))));
+    let control = s.language_server_control();
+    assert_eq!((control.label.as_str(), control.action), ("Install gopls…", CommandId::InstallServer));
+    show(&mut s, "gopls");
+    let row = chosen(&s);
+    assert_eq!((&row.state, row.button()), (&ToolState::Found(file), Some(ToolButton::Install)));
+    assert!(row.says().ends_with(". It does not run"), "{}", row.says());
+    let detail = &s.state().tools().unwrap().detail;
+    assert!(detail.contains("no toolchain has it"), "{detail}");
+    // Another language's row has nothing to do with it.
+    assert_eq!(self::row(&s, "typescript-language-server").failed, None);
+}

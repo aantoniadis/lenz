@@ -224,3 +224,16 @@ fn long_details_scroll_and_stay_in_range() {
     press(&mut a, KeyCode::Tab); press(&mut a, KeyCode::Home);
     assert_eq!(at(&mut a, 110, 30).0, 0);
 }
+
+/// A narrow window cuts a row's state; the text under the list has all of it.
+#[test]
+fn what_a_row_says_is_whole_in_the_text_under_it() {
+    let (_shop, mut a) = opened();
+    a.dispatch(Command::Tools(ToolsCommand::Open(Some("jdtls"))));
+    looked(&mut a);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 40)).unwrap();
+    terminal.draw(|f| a.draw(f)).unwrap();
+    let area = a.layout.tools.detail;
+    let shown = area.rows().map(|row| row.positions().map(|at| terminal.backend().buffer()[at].symbol()).collect::<String>().trim().to_owned()).collect::<Vec<_>>().join(" ");
+    for part in ["There is no such file", "providers.json names /nonexistent/jdtls as `executable` for jdtls"] { assert!(shown.contains(part), "{part}: {shown}"); }
+}

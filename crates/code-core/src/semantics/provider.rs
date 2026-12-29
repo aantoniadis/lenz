@@ -1317,7 +1317,7 @@ impl Settings {
         lenz_content::theme::read_bounded(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    /// Best effort, atomically: a failed save loses the setting, never a project file. Private (see [`write_private`]).
+    /// Writes the whole file, over what others wrote to it: for the files of tests. The user's is changed by [`Edit`].
     pub fn save(&self, file: &Path) -> bool {
         let Some(dir) = file.parent() else { return false };
         std::fs::create_dir_all(dir).is_ok() && serde_json::to_vec_pretty(self).is_ok_and(|json| write_private(file, &json, || Ok(())).is_ok())
@@ -1659,6 +1659,43 @@ pub fn reset_project(file: &Path, provider: &str, root: &Path) -> Result<(), Str
     })
 }
 
+/// What the user just chose about servers. Others may write the settings before it is written, so it is made again on
+/// what the file holds then.
+#[derive(Clone, Debug)]
+pub enum Edit {
+    /// `inner` keeps the answers for folders inside `folder`; else they are replaced.
+    Trust { folder: PathBuf, trusted: bool, inner: bool },
+    Enabled { provider: &'static str, browse: PathBuf, enabled: bool },
+    Root { provider: &'static str, browse: PathBuf, root: Option<PathBuf> },
+}
+
+impl Edit {
+    pub(super) fn apply(&self, settings: &mut Settings) {
+        match self {
+            Self::Trust { folder, trusted: false, inner: true } => settings.stay_restricted(folder.clone()),
+            Self::Trust { folder, trusted, .. } => settings.set_trust(folder.clone(), *trusted),
+            Self::Enabled { provider, browse, enabled } => {
+                let disabled = &mut settings.providers.entry((*provider).into()).or_default().disabled;
+                if *enabled { disabled.remove(browse); } else { disabled.insert(browse.clone()); }
+            }
+            Self::Root { provider, browse, root } => {
+                let roots = &mut settings.providers.entry((*provider).into()).or_default().roots;
+                match root { Some(root) => roots.insert(browse.clone(), root.clone()), None => roots.remove(browse) };
+            }
+        }
+    }
+
+    pub(crate) fn save(&self, file: &Path) -> Result<(), String> {
+        change_settings(file, "language server", |object| {
+            let mut settings: Settings = serde_json::from_value(Value::Object(object.clone())).map_err(|e| format!("Invalid provider settings: {e}"))?;
+            self.apply(&mut settings);
+            // shortcut: what only another version of Lenz knows is dropped, merge by key when there is such a field.
+            if let Ok(Value::Object(new)) = serde_json::to_value(settings) { *object = new }
+            Ok(())
+        })
+    }
+}
+
 /// Atomically change one provider while preserving unrelated and unknown settings.
 pub(super) fn update_settings(
     file: &Path,
@@ -1728,6 +1765,9 @@ fn object_in<'a>(parent: &'a mut serde_json::Map<String, Value>, key: &str, what
 /// Change the settings in `file`, all else in it left as it is; what `update` refuses, or another program changed
 /// meanwhile, is not written.
 fn change_settings(file: &Path, label: &str, update: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<(), String>) -> Result<(), String> {
+    /// Two changes in this process wait for each other; one in another process is noticed before the rename.
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let original = match std::fs::symlink_metadata(file) {
         Ok(_) => Some(
             lenz_content::theme::read_bounded(file)

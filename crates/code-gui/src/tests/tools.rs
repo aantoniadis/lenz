@@ -256,3 +256,15 @@ fn long_details_scroll_and_stay_in_range(cx: &mut TestAppContext) {
     v.simulate_resize(size(px(1100.0), px(700.0)));
     assert_eq!(detail(&mut v).first, 0);
 }
+
+/// A narrow window cuts a row's state; the text under the list has all of it.
+#[gpui::test]
+fn what_a_row_says_is_whole_in_the_text_under_it(cx: &mut TestAppContext) {
+    let (shop, mut v) = shop(cx);
+    shop.f.view.update(cx, |r, cx| r.dispatch(Command::Tools(ToolsCommand::Open(Some("jdtls"))), cx));
+    settle(cx, &shop.f, |r| r.session().state().tools().is_some_and(|page| !page.looking));
+    draw(&mut v);
+    let d = shop.layout(&v).detail.unwrap();
+    let shown = d.lines[d.first..d.first + d.visible].join("");
+    for part in ["There is no such file", "as `executable` for jdtls"] { assert!(shown.contains(part), "{part}: {shown}"); }
+}

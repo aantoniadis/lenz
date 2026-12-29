@@ -128,7 +128,7 @@ pub struct Row {
     pub version: Option<String>,
     /// What it still lacks to run.
     pub note: Option<String>,
-    /// Why its last install in this session failed.
+    /// Why its last install in this session failed, or why it does not run.
     pub failed: Option<String>,
     /// What the user does where Lenz cannot install it.
     pub how: Option<String>,
@@ -151,6 +151,8 @@ impl Row {
             ToolState::Needs(_) => installer::node_package(self.tool.id).map(|_| ToolButton::Runtime),
             // It is there, and the Java it runs on is not, or is too old.
             ToolState::Installed | ToolState::Found(_) if self.tool.id == "jdtls" && self.note.as_ref().is_some_and(|note| note.contains("Java")) => Some(ToolButton::Runtime),
+            // It is there and does not run: Lenz's own copy may.
+            ToolState::Found(_) if self.failed.is_some() && installable(self.tool.id) => Some(ToolButton::Install),
             ToolState::Own(_) | ToolState::Chosen(_) | ToolState::Installed | ToolState::Found(_) => None,
         }
     }
@@ -179,7 +181,7 @@ impl Row {
         let version = new.map(Recipe::version).or(self.version.as_deref()).map(|v| format!(" {v}")).unwrap_or_default();
         let mut text = format!("{}{version}: {}.", self.tool.name, self.tool.about);
         if let Some(release) = new.and_then(Recipe::release) { text.push_str(&format!(" {} MiB.", (release.bytes + (1 << 19)) >> 20)) }
-        for more in [Some(&self.source), self.how.as_ref()].into_iter().flatten().filter(|more| !more.is_empty()) { text.push('\n'); text.push_str(more) }
+        for more in [self.note.as_ref(), Some(&self.source), self.how.as_ref()].into_iter().flatten().filter(|more| !more.is_empty()) { text.push('\n'); text.push_str(more) }
         for more in [self.failed.as_deref().unwrap_or_default(), output.trim_end()].into_iter().filter(|more| !more.is_empty()) { text.push_str("\n\n"); text.push_str(more) }
         text
     }
@@ -331,11 +333,14 @@ fn row(ask: &Ask, root: &Path, group: &'static Group, tool: &'static Tool, looke
     let there = match looked.found {
         Ok(path) => path,
         Err(_) => {
-            if let Some(own) = set { return Row { state: ToolState::Own(own.clone()), note: Some("There is no such file".into()), ..blank } }
+            if let Some(own) = set {
+                let (key, provider) = if tool.role == Role::Debugger { ("debugger", group.provider) } else { ("executable", tool.id) };
+                let how = format!("providers.json names {} as `{key}` for {provider}: correct the path, or remove it for what Lenz finds or installs", shown_path(own));
+                return Row { state: ToolState::Own(own.clone()), note: Some("There is no such file".into()), how: Some(how), ..blank }
+            }
             if let Some(why) = looked.blocked { return Row { how: Some(why), ..blank } }
             let how = Some(looked.how.to_owned());
-            // On such a system Lenz has nothing for it.
-            if !cfg!(unix) || recipe.is_none_or(|recipe| matches!(recipe, Recipe::Download(_)) && recipe.release().is_none()) { return Row { how, ..blank } }
+            if !installable(tool.id) { return Row { how, ..blank } }
             let offer = offer();
             return match (offer.needs, offer.disabled) {
                 (Some(needs), why) => Row { state: ToolState::Needs(format!("Needs {needs}")), version: newest, note: None, how: why, ..blank },
@@ -357,6 +362,9 @@ fn row(ask: &Ask, root: &Path, group: &'static Group, tool: &'static Tool, looke
     }
     Row { state: looked.chosen.map_or(ToolState::Found(there), ToolState::Chosen), ..blank }
 }
+
+/// Whether Lenz has something to install for `tool` on this system.
+fn installable(tool: ToolId) -> bool { cfg!(unix) && recipe(tool).is_some_and(|recipe| !matches!(recipe, Recipe::Download(_)) || recipe.release().is_some()) }
 
 /// A version to compare: `1.128.0` is after `1.28.0`. One that is no version is before all.
 fn numbers(version: Option<&str>) -> Option<Vec<u32>> { version?.split(['.', '-']).map(|part| part.parse().ok()).collect() }
@@ -536,6 +544,10 @@ mod tests {
         let (server, debugger, lldb) = (row(&ask, "gopls"), row(&ask, "delve"), row(&ask, "lldb"));
         assert_eq!((&server.state, server.says().as_str(), server.button()), (&ToolState::Own("/own/gopls".into()), "Your own: /own/gopls. There is no such file", None));
         assert_eq!((&debugger.state, &debugger.note, debugger.button()), (&ToolState::Own(s.path("own/dlv")), &None, None));
+        assert!(server.detail("").contains("\nproviders.json names /own/gopls as `executable` for gopls: correct the path"), "{}", server.detail(""));
+        set(&mut ask, "gopls", true, "/own/dlv".into());
+        let gone = row(&ask, "delve").detail("");
+        assert!(gone.contains("\nproviders.json names /own/dlv as `debugger` for gopls: correct the path"), "{gone}");
         assert_eq!((&lldb.state, lldb.button()), (&ToolState::Own(s.path("own/lldb-dap")), None));
     }
 
@@ -604,6 +616,7 @@ mod tests {
         assert_eq!(shown[..2], [
             ("Java".into(), "Eclipse JDT LS", "Missing. Needs Java 21 or newer and Python 3".to_owned(), Some(ToolButton::Install)),
             ("Java".into(), "java-debug", "Needs Eclipse JDT LS".into(), None)]);
+        assert!(rows(&ask)[0].detail("").contains("Needs Java 21 or newer and Python 3"), "what the row may cut is in the text under it");
         assert_eq!((shown[3].0.as_str(), shown[3].2.as_str()), ("Kotlin", "Needs Eclipse JDT LS"));
         s.programs(&["bin/java", "bin/python3", "bin/jdtls"]);
         assert_eq!(rows(&ask)[..2].iter().map(Row::says).collect::<Vec<_>>(), [format!("Found: {}", s.path("bin").display()), "Missing".into()]);

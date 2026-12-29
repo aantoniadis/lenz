@@ -78,16 +78,21 @@ impl Installs {
     /// Whose settings the running install changes.
     pub(super) fn provider(&self) -> Option<&'static str> { self.jobs.front().map(|job| installer::settings_of(job.tool.id).0) }
 
-    /// `row` with what this session does and did about its tool. Another project's Ruby has a row, and no install.
-    fn lay(&self, row: &Row) -> Row {
+    /// `row` with what this session does and did about its tool, and why its server is `broken`. A folder whose own version
+    /// brings the server, or has to get it, has nothing of an install.
+    fn lay(&self, row: &Row, broken: Option<&str>) -> Row {
         let mut row = row.clone();
-        if row.folder.is_some() { return row }
+        if row.folder.is_some() && (row.how.is_some() || matches!(row.state, ToolState::Chosen(_))) { return row }
         let last = self.last.get(row.tool.id);
         match self.jobs.iter().find(|job| job.tool == row.tool) {
             Some(job) => row.state = if job.worker.is_some() { ToolState::Installing(job.bytes) } else { ToolState::Waiting },
             None if matches!(row.state, ToolState::Missing | ToolState::Update | ToolState::Own(_)) => row.failed = last.and_then(|last| last.failed.clone()),
             None if row.state == ToolState::Installed && row.note.is_none() => row.note = last.and_then(|last| last.note.clone()),
             None => {}
+        }
+        if let Some(why) = broken && row.folder.is_none() && matches!(row.state, ToolState::Own(_) | ToolState::Installed | ToolState::Found(_)) {
+            row.note.get_or_insert_with(|| "It does not run".into());
+            row.failed = last.and_then(|last| last.failed.clone()).or_else(|| Some(why.to_owned()));
         }
         row
     }
@@ -269,8 +274,8 @@ impl Session {
 
     /// The rows as they are now, and what is said about the one in use.
     fn lay_tools(&mut self) {
-        let Some(page) = &mut self.state.tools else { return };
-        page.rows = page.found.iter().map(|row| self.installs.lay(row)).collect();
+        let (Some(page), semantics) = (&mut self.state.tools, &self.state.semantics) else { return };
+        page.rows = page.found.iter().map(|row| self.installs.lay(row, semantics.broken(row.tool.id))).collect();
         page.detail = page.chosen().map(|row| row.detail(self.installs.output(row))).unwrap_or_default();
     }
 

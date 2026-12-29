@@ -2394,7 +2394,7 @@ pub enum Completion {
     Sql(Box<sql_work::Reply>),
     SqlMetadata { request: u64, result: Result<crate::sql_metadata::Catalog, String> },
     ServerRuntimeSaved { request: u64, kind: semantics::runtime::Kind, result: Result<Option<PathBuf>, String> },
-    ProviderSettingsSaved { ok: bool },
+    ProviderSettingsSaved { result: Result<(), String> },
     ProjectProviderSaved { provider: usize, root: PathBuf, reset: bool, result: Result<(), String> },
     /// Maven profiles saved for JDT LS's import of `root` (or why not).
     MavenProfilesSaved { root: PathBuf, profiles: Vec<String>, result: Result<(), String> },
@@ -7930,8 +7930,8 @@ impl Session {
                 let Some((provider, _)) = doc.language().and_then(semantics::provider::for_language) else { return Effect::default() };
                 self.state.asking = None;
                 self.cancel_semantic_analysis();
-                let settings = self.state.semantics.set_enabled(provider, browse, enabled);
-                self.save_provider_settings(settings);
+                let choice = self.state.semantics.set_enabled(provider, browse, enabled);
+                self.save_provider_settings(choice);
                 self.synced = 0;
                 repaint
             }
@@ -7960,9 +7960,9 @@ impl Session {
                 self.state.asking = None;
                 let root = root.map(|r| normalized(&r));
                 self.cancel_semantic_analysis();
-                let settings = self.state.semantics.set_root(provider, browse, root);
+                let choice = self.state.semantics.set_root(provider, browse, root);
                 self.synced = 0;
-                self.save_provider_settings(settings);
+                self.save_provider_settings(choice);
                 repaint
             }
             Command::ExcludeRubyTooling => self.save_project_provider(Some(true)),
@@ -8537,10 +8537,10 @@ impl Session {
 
     /// Bring language servers in line with the documents tabs hold; roots resolve off the UI thread. Nothing
     /// happens when the tabs' documents are as they were at the last synchronization.
-    fn save_provider_settings(&mut self, settings: semantics::provider::Settings) {
+    fn save_provider_settings(&mut self, choice: semantics::provider::Edit) {
         self.state.provider_saves += 1;
         let (file, tx) = (self.state.semantics.settings_file().to_owned(), self.tx.clone());
-        self.jobs.submit(Priority::Background, move || { let ok = settings.save(&file); let _ = tx.send_blocking(Completion::ProviderSettingsSaved { ok }); });
+        self.jobs.submit(Priority::Background, move || { let result = choice.save(&file); let _ = tx.send_blocking(Completion::ProviderSettingsSaved { result }); });
     }
 
 /// The active file's Maven project for JDT LS: its root, the profiles its pom.xml declares, and those Lenz activates
@@ -9074,9 +9074,10 @@ impl Session {
             Completion::Projected(done) => {
                 Effect { repaint: self.projections.finish(done, |r| projection_current(&self.state, r)), copy: None, ..Effect::default() }
             }
-            Completion::ProviderSettingsSaved { ok } => {
+            Completion::ProviderSettingsSaved { result } => {
                 self.state.provider_saves = self.state.provider_saves.saturating_sub(1);
-                if !ok { self.state.messages.push("Could not save language server settings".into()); }
+                self.state.semantics.written();
+                if let Err(why) = result { self.state.messages.push(format!("Language server settings were not saved: {why}")); }
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::ThisClass { request, tab, version, class } => {
