@@ -366,6 +366,9 @@ fn a_rust_service_and_its_front_end_side_by_side() {
     for folder in [&node, &lldb] { std::fs::create_dir_all(folder).unwrap() }
     for tool in ["node", "npm"] { python_debug::stands_in(&node, &root.join("tools").join(tool), "--cwd=*|*/lenz-*-debug.*js", "*") }
     python_debug::stands_in(&lldb, &root.join("tools/lldb-dap"), "''", "--comm-file");
+    // Its adapter names the launcher by that folder.
+    std::fs::create_dir(lldb.join("tools")).unwrap();
+    std::os::unix::fs::symlink(root.join("tools/lldb-dap"), lldb.join("tools/lldb-dap")).unwrap();
     rust_debug::stands_for_cargo(&root);
     for (file, text) in [("starts", "shop"), ("built", "0"), ("tools/dapDebugServer.js", "")] { std::fs::write(root.join(file), text).unwrap() }
     let run = "[[configuration]]\nname = \"Api\"\nkind = \"cargo\"\ncwd = \"api\"\npackage = \"shop\"\n

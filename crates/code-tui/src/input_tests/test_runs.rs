@@ -7,6 +7,12 @@ use ratatui::buffer::Buffer;
 /// A spec with a failing and a passing example (lines 2, 3 and 7 start tests, 0-based).
 const SPEC: &str = "require \"json\"\n\nRSpec.describe \"Api\" do\n  it \"matches\" do\n    expect(1).to eq 2\n  end\n\n  it \"passes\" do\n    expect(1).to eq 1\n  end\nend\n";
 
+/// The run is over: its results are read and its tab has ended. Until the tab has, the same tests are not run again.
+pub(super) fn tests_ended(a: &App) -> bool {
+    let state = a.session.state();
+    !state.test_results().running() && !state.terminal().view(code_core::terminal::Panel::Run).tabs().any(|t| t.running())
+}
+
 /// A stand-in `bin/rspec` that records its arguments and writes what Lenz's reporter would.
 fn fake_rspec(root: &Path) {
     let file = root.join("spec/api_spec.rb");
@@ -113,7 +119,7 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
     assert!(drawn(&a, &buf, 0).iter().all(|(_, glyph)| glyph == "●"));
     // A second click while it runs is refused by the core, not queued.
     click_line(&mut a, 7);
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
     let buf = buffer(&mut a, 100, 30);
     assert_eq!(drawn(&a, &buf, 0), [(2, "✗".into()), (3, "✗".into()), (7, "✓".into())]);
@@ -140,7 +146,7 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
     // Clicking a single example's control runs only that example.
     std::fs::remove_file(root.join("args")).unwrap();
     click_line(&mut a, 7);
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), SPEC, "running never writes the file");
 
@@ -258,7 +264,7 @@ fn the_run_menu_and_intellij_chords_reach_the_shared_run_commands() {
     assert!(a.modal.is_none());
     assert!(a.session.state().test_results().running());
     assert_eq!(a.session.disabled(CommandId::RunTestsInFile), Some("A test run is in progress"));
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
 
     // IntelliJ's chords, as a terminal reporting modified function keys delivers them.
@@ -271,10 +277,10 @@ fn the_run_menu_and_intellij_chords_reach_the_shared_run_commands() {
     a.dispatch(Command::Select(Selection { anchor: at, head: at }));
     key(&mut a, KeyCode::F(10), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
     assert!(a.modal.is_none(), "the chord runs, not the command menu");
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
     key(&mut a, KeyCode::F(10), KeyModifiers::SHIFT);
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\nspec/api_spec.rb:8\n", "Rerun repeats the last run");
     // Plain F10 still opens the command menu.
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
@@ -329,7 +335,7 @@ fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
     let labels: Vec<String> = a.choices().into_iter().map(|c| c.label).collect();
     assert_eq!(labels[..3], ["Run Test at Caret", "Debug Test at Caret", "Run Tests in File"]);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n')));
+    settle(&mut a, |a| tests_ended(a) && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n')));
     assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap(), "spec/api_spec.rb:4\n");
 
     // The explorer: with lib expanded, right-click api.rb and choose Run Tests: its spec runs whole.
@@ -346,7 +352,7 @@ fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
     assert_eq!(choices[index].disabled, None);
     for _ in 0..index { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
+    settle(&mut a, |a| tests_ended(a) && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
     assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
 
     // A folder's Run Tests runs every test in it and in the folders inside it, under the folder's name.
@@ -365,7 +371,7 @@ fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
     for _ in 0..index { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(a.session.state().test_results().running());
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     let mut ran: Vec<String> = std::fs::read_to_string(dir.path().join("args")).unwrap().lines().map(str::to_owned).collect();
     ran.sort();
     assert_eq!(ran, ["spec/api_spec.rb", "spec/models/user_spec.rb"]);
@@ -424,7 +430,7 @@ fn a_right_click_on_a_run_control_offers_run_and_debug() {
     assert!(screen.contains("Debug Test at Caret"), "{screen}");
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(a.session.state().test_results().running());
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
 }
 
@@ -437,14 +443,14 @@ fn the_last_tests_run_again_from_the_run_widget_and_its_list() {
     a.run(CommandId::RunTestsInFile);
     draw_screen(&mut a, 140, 30);
     assert!(cell(&a, CommandId::StopLaunch).is_some(), "it is stopped there");
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     let screen = draw_screen(&mut a, 140, 30);
     assert!(screen.lines().next().unwrap().contains(" RSpec: spec/api_spec.rb ▾ "), "{screen}");
     // Run in the widget.
     std::fs::remove_file(dir.path().join("args")).unwrap();
     let run = cell(&a, CommandId::RunSelectedConfiguration).unwrap();
     click(&mut a, run.x + 1, run.y);
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(args(), "spec/api_spec.rb\n");
     // First in Run…, where Enter runs it.
     std::fs::remove_file(dir.path().join("args")).unwrap();
@@ -452,6 +458,6 @@ fn the_last_tests_run_again_from_the_run_widget_and_its_list() {
     let screen = draw_screen(&mut a, 140, 30);
     assert!(screen.contains("RSpec: spec/api_spec.rb") && screen.contains("last test run"), "{screen}");
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| !a.session.state().test_results().running());
+    settle(&mut a, tests_ended);
     assert_eq!(args(), "spec/api_spec.rb\n");
 }

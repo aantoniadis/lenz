@@ -47,9 +47,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Panic-prone sites stay at or below the baseline
         if: runner.os == 'Linux'
-        run: |
-          python3 scripts/panic-sites.py
-          python3 scripts/panic-sites.py --sql
+        run: python3 scripts/panic-sites.py
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p lenz
 

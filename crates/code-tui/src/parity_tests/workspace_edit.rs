@@ -133,13 +133,9 @@ fn project_replace_preview_input_selection_cancel_apply_and_undo_match_in_both_a
 #[gpui::test]
 fn symbol_rename_prompt_and_multi_file_preview_match_in_both_adapters(cx: &mut TestAppContext) {
     let dir=tempfile::tempdir().unwrap();
-    let profile=code_core::test_profile::dir();
-    let mut build=std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_|"cargo".into()));
-    build.args(["build","-q","-p","code-core","--example","fake_lsp"]);
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
+    let fake = code_core::test_profile::fake_lsp();
     let server=dir.path().join("server");
-    std::fs::write(&server,format!("#!/bin/sh\nexport FAKE_LSP_RENAME=1\nexec '{}' \"$@\"\n",profile.join("examples/fake_lsp").display())).unwrap();
+    std::fs::write(&server,format!("#!/bin/sh\nexport FAKE_LSP_RENAME=1\nexec '{}' \"$@\"\n",fake.display())).unwrap();
     std::fs::set_permissions(&server,std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let make=|name:&str| {
         let root=dir.path().join(name).join("project");std::fs::create_dir_all(&root).unwrap();

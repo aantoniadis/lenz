@@ -54,6 +54,12 @@ fn running(v: &ReaderView) -> bool {
     v.session().state().test_results().running()
 }
 
+/// The run is over: its results are read and its tab has ended. Until the tab has, the same tests are not run again.
+pub(super) fn tests_ended(v: &ReaderView) -> bool {
+    let state = v.session().state();
+    !state.test_results().running() && !state.terminal().view(code_core::terminal::Panel::Run).tabs().any(|t| t.running())
+}
+
 #[gpui::test]
 fn gui_run_controls_mark_test_lines_and_a_click_runs_that_test(cx: &mut TestAppContext) {
     let (f, root) = spec_project(cx);
@@ -83,7 +89,7 @@ fn gui_run_controls_mark_test_lines_and_a_click_runs_that_test(cx: &mut TestAppC
     assert_eq!(glyphs(&mut v, &f), [(0, 2, '●'), (0, 3, '●'), (0, 7, '●')]);
     let accent = f.view.read_with(&v, |r, _| r.session().state().palette().accent);
     assert!(f.view.read_with(&v, |r, _| r.run_controls().iter().all(|c| c.3 == accent)));
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     // The group holds every test in the file, so the file runs.
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
     draw(&mut v);
@@ -144,7 +150,7 @@ fn gui_only_a_tab_with_tests_reserves_the_run_column_in_either_pane(cx: &mut Tes
     draw(&mut v);
     v.simulate_click(control(spec_pane, 7.0), Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| running(r) && r.session().state().focused_pane() == focused));
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
 }
 
@@ -187,7 +193,7 @@ fn gui_the_menu_and_keys_run_tests_and_show_their_results(cx: &mut TestAppContex
     for _ in 0..at { v.simulate_keystrokes("down"); }
     v.simulate_keystrokes("enter");
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && running(r)));
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
     // Test Results: the Run window lists the outcomes with their marks, and has the keys.
     f.view.update(&mut v, |r, cx| r.dispatch(Command::ShowTestResults, cx));
@@ -207,9 +213,9 @@ fn gui_the_menu_and_keys_run_tests_and_show_their_results(cx: &mut TestAppContex
     });
     v.simulate_keystrokes("ctrl-shift-f10");
     assert!(f.view.read_with(&v, |r, _| running(r)));
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     v.simulate_keystrokes("shift-f10");
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\nspec/api_spec.rb:8\n");
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |r, _| r.nav_buttons().into_iter().map(|b| b.2).collect::<Vec<_>>()), toolbar, "the toolbar is unchanged");
@@ -317,7 +323,7 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     assert_eq!(rows.iter().take(2).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Run Test at Caret", "Debug Test at Caret"]);
     v.simulate_keystrokes("enter");
     drop(v);
-    settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n')));
+    settle(cx, &f, |r| tests_ended(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n')));
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:4\n");
 
     // The explorer: with lib expanded, right-click api.rb, choose Run Tests: its spec runs whole.
@@ -336,7 +342,7 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     for _ in 0..index - rows[..index].iter().filter(|r| r.0 == "—").count() { v.simulate_keystrokes("down"); }
     v.simulate_keystrokes("enter");
     drop(v);
-    settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
+    settle(cx, &f, |r| tests_ended(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
 
     // A folder's Run Tests runs every test in it and in the folders inside it, under the folder's name.
@@ -356,7 +362,7 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     v.simulate_keystrokes("enter");
     assert!(f.view.read_with(&v, |r, _| running(r)));
     drop(v);
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     let mut ran: Vec<String> = std::fs::read_to_string(root.join("args")).unwrap().lines().map(str::to_owned).collect();
     ran.sort();
     assert_eq!(ran, ["spec/api_spec.rb", "spec/models/user_spec.rb"]);
@@ -410,7 +416,7 @@ fn gui_a_right_click_on_a_run_control_offers_run_and_debug(cx: &mut TestAppConte
     });
     v.simulate_keystrokes("enter");
     assert!(f.view.read_with(&v, |r, _| running(r)));
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
 }
 
@@ -427,13 +433,13 @@ fn gui_the_last_tests_run_again_from_the_run_widget_and_its_list(cx: &mut TestAp
     let args = || std::fs::read_to_string(root.join("args")).unwrap_or_default();
     f.view.update(&mut v, |r, cx| r.dispatch(Command::RunTests(code_core::session::RunScope::File), cx));
     assert!(button(&mut v, CommandId::StopLaunch).is_some(), "it is stopped there");
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     assert_eq!(button(&mut v, CommandId::ChooseRunConfiguration).unwrap().1, "RSpec: spec/api_spec.rb");
     // Run in the widget.
     std::fs::remove_file(root.join("args")).unwrap();
     let run = button(&mut v, CommandId::RunSelectedConfiguration).unwrap().0;
     v.simulate_click(run, Modifiers::default());
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     assert_eq!(args(), "spec/api_spec.rb\n");
     // First in Run…, where Enter runs it.
     std::fs::remove_file(root.join("args")).unwrap();
@@ -441,6 +447,6 @@ fn gui_the_last_tests_run_again_from_the_run_widget_and_its_list(cx: &mut TestAp
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| { let row = &r.session().state().navigation().unwrap().rows[0]; row.label == "RSpec: spec/api_spec.rb" && row.detail == "last test run" }));
     v.simulate_keystrokes("enter");
-    settle(cx, &f, |r| !running(r));
+    settle(cx, &f, tests_ended);
     assert_eq!(args(), "spec/api_spec.rb\n");
 }

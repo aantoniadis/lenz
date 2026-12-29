@@ -437,6 +437,15 @@ fn gui_the_agent_panel_stands_where_it_stood_after_a_restart(cx: &mut TestAppCon
     drag(&mut v, (edge, 300.0), (edge + 150.0, 300.0));
     let dragged = f.view.read_with(&v, |r, _| r.global(r.terminal_layout(Panel::Agents).unwrap().bounds));
     assert!((dragged.size.width - first.size.width - px(150.0)).abs() <= px(8.0) && dragged.left() == px(0.0));
+    // The width is saved in the background: a session started before that finds the old one.
+    let share = f.view.read_with(&v, |r, _| r.session().state().layout().agent_permille).unwrap();
+    let settings = (f.make)(true).settings;
+    let saved = || serde_json::from_slice::<Value>(&std::fs::read(&settings).ok()?).ok()?["layout"]["agent_permille"].as_u64();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while saved() != Some(share.into()) {
+        assert!(std::time::Instant::now() < until, "saved: {:?}, not {share}", saved());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 
     let view = cx.new(|cx| {
         let mut session = Session::new((f.make)(true));

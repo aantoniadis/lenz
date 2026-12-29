@@ -2,6 +2,7 @@
 //! rules and compiler in `LENZ_RATTLE_TESTS`, and does nothing without it.
 
 use super::*;
+use super::test_runs::tests_ended;
 use super::{java_debug::{slow, tab_text}, js_tests::open, run_debug::{lines, said, wait}, rust_debug::tool};
 
 const MAIN: &str = "mod total;
@@ -61,7 +62,7 @@ fn a_rattle_target_runs_and_its_tests_are_marked() {
     assert_eq!(marks(&s), [(8, '▶'), (10, '▶'), (13, '▶'), (21, '▶')]);
     std::fs::write(root.join("out"), "==================== Test output for //cart:cart_test:\nok      cart::total::tests::adds\nFAILED  cart::total::tests::is_wrong: panicked\nignored cart::total::tests::waits\n1 passed, 1 failed\n================================================================================\n//cart:cart_test  FAILED in 0.1s\n").unwrap();
     s.dispatch(Command::Launch { name: "Tests".into(), debug: false });
-    settle(&mut s, |s| !s.state().test_results().running());
+    settle(&mut s, tests_ended);
     assert_eq!(lines(&root.join("ran")), ["cart", "test", "--test_output=all", "//cart:cart_test"]);
     assert_eq!(marks(&s), [(8, '✗'), (10, '✓'), (13, '✗'), (21, '○')]);
     assert!(s.state().messages.iter().any(|m| m == "Tests: 1 passed, 1 failed, 1 skipped"), "{:?}", s.state().messages);

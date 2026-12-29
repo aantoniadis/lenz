@@ -1670,15 +1670,20 @@ fn themes_change_through_the_chooser_and_persist_for_the_reader_only(cx: &mut Te
     let mut v = visual(cx, &f);
     draw(&mut v);
     let themes = lenz_content::theme::builtin_entries();
-    for entry in &themes {
+    for (i, entry) in themes.iter().enumerate() {
         let (id, bg) = (entry.id.as_str(), entry.palette.bg);
-        // Theme… from the command menu (Ctrl+T finds declarations, as the spec's table says).
-        let theme = menu_index(&f, &v, CommandId::ChooseTheme);
-        v.simulate_keystrokes("f10");
-        for _ in 0..theme {
-            v.simulate_keystrokes("down");
+        if i == 0 {
+            // Theme… from the command menu (Ctrl+T finds declarations, as the spec's table says). Once: it is hundreds
+            // of keys away, each drawn, and leads to the same chooser every time.
+            let theme = menu_index(&f, &v, CommandId::ChooseTheme);
+            v.simulate_keystrokes("f10");
+            for _ in 0..theme {
+                v.simulate_keystrokes("down");
+            }
+            v.simulate_keystrokes("enter");
+        } else {
+            f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::ChooseTheme, w, cx));
         }
-        v.simulate_keystrokes("enter");
         let at = f.view.read_with(&v, |v, _| match &v.modal {
             Some(Modal::Themes { ids, .. }) => ids.iter().position(|(i, _)| i == id).unwrap(),
             other => panic!("{other:?}"),
@@ -2596,20 +2601,8 @@ fn definitions_follow_f12_alt_f12_and_ctrl_click_but_never_a_plain_click(cx: &mu
     assert_eq!(std::fs::read_to_string(&main).unwrap(), "fn main() { helper(); }\n");
 }
 
-/// The core's fake language server (its `fake_lsp` example), built for this profile.
-fn fake_lsp() -> PathBuf {
-    let profile = code_core::test_profile::dir();
-    static BUILD: std::sync::Once = std::sync::Once::new();
-    BUILD.call_once(|| {
-        let mut cargo = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-        cargo.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-        if profile.ends_with("release") {
-            cargo.arg("--release");
-        }
-        assert!(cargo.status().is_ok_and(|s| s.success()), "building the fake server failed");
-    });
-    profile.join("examples/fake_lsp")
-}
+/// The core's fake language server (its `fake_lsp` example).
+fn fake_lsp() -> PathBuf { code_core::test_profile::fake_lsp() }
 
 #[gpui::test]
 fn indexing_percentage_is_visible_in_the_footer_and_status_dialog(cx: &mut TestAppContext) {

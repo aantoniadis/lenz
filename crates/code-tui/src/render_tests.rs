@@ -140,15 +140,7 @@ fn open(app: &mut App, dir: &std::path::Path, name: &str, bytes: &[u8]) {
 
 #[test]
 fn indexing_percentage_is_visible_in_the_footer_and_status_dialog() {
-    let profile = code_core::test_profile::dir();
-    let mut build =
-        std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]);
-    if profile.ends_with("release") {
-        build.arg("--release");
-    }
-    assert!(build.status().unwrap().success());
-    let fake = profile.join(format!("examples/fake_lsp{}", std::env::consts::EXE_SUFFIX));
+    let fake = code_core::test_profile::fake_lsp();
     for dark in [true, false] {
         let now = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
         let clock = now.clone();
