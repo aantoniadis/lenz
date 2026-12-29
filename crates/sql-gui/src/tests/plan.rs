@@ -107,6 +107,8 @@ fn run_and_explain_draws_bars_and_what_stands_out(cx: &mut TestAppContext) {
 /// 500 branches of a union on lines of their own, four steps in each.
 fn huge() -> String { (0..500).map(|i| format!("select a.id from o a join c b on b.id = a.c join o d on d.c = b.id where a.id > {i}")).collect::<Vec<_>>().join("\nunion all\n") + ";\n" }
 
+type Act = Box<dyn FnMut(&mut Fixture, usize)>;
+
 /// Opens, scrolls and types beside the largest plan, and the same without it: `-- --ignored --nocapture` in release.
 #[gpui::test]
 #[ignore = "a benchmark"]
@@ -114,13 +116,13 @@ fn plan_bench(cx: &mut TestAppContext) {
     let mut f = fixture(cx, Some(DATA));
     f.v.simulate_resize(size(px(1440.0), px(900.0)));
     console(&mut f, &huge(), 0);
-    let timed = |f: &mut Fixture, name: &str, mut act: Box<dyn FnMut(&mut Fixture, usize)>| {
+    let timed = |f: &mut Fixture, name: &str, mut act: Act| {
         let mut ms: Vec<f64> = (0..60).map(|n| { let at = std::time::Instant::now(); act(f, n); draw(&mut f.v); at.elapsed().as_secs_f64() * 1000.0 }).collect();
         ms.sort_by(f64::total_cmp);
         println!("{name}: median {:.2} ms, worst {:.2}", ms[30], ms[59]);
     };
-    let typing = || Box::new(|f: &mut Fixture, _: usize| { f.v.simulate_input(" "); }) as Box<dyn FnMut(&mut Fixture, usize)>;
-    let moving = || Box::new(|f: &mut Fixture, n: usize| editor(f, Code::Select(Selection { anchor: 100 + n * 90, head: 100 + n * 90 }))) as Box<dyn FnMut(&mut Fixture, usize)>;
+    let typing = || Box::new(|f: &mut Fixture, _: usize| { f.v.simulate_input(" "); }) as Act;
+    let moving = || Box::new(|f: &mut Fixture, n: usize| editor(f, Code::Select(Selection { anchor: 100 + n * 90, head: 100 + n * 90 }))) as Act;
     timed(&mut f, "caret, no plan", moving());
     let at = std::time::Instant::now();
     run(&mut f, Command::ExplainPlan);
