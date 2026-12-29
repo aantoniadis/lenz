@@ -85,6 +85,28 @@ fn refused(sql: &str, writes: bool) -> Option<String> {
     }
 }
 
+/// Whether `sql` is a query, which `DESCRIBE` takes: by its first word, and after WITH by what follows the tables.
+fn queries(sql: &str) -> bool {
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let Ok(tokens) = Tokenizer::new(&sqlparser::dialect::DuckDbDialect {}, sql).tokenize() else { return false };
+    let mut depth = 0_usize;
+    let mut with = false;
+    for token in &tokens {
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            Token::Word(w) if w.quote_style.is_none() => match w.value.to_ascii_uppercase().as_str() {
+                "WITH" if !with => with = true,
+                "INSERT" | "UPDATE" | "DELETE" | "MERGE" if with && depth == 0 => return false,
+                _ if with => {}
+                word => return matches!(word, "SELECT" | "FROM" | "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" | "SUMMARIZE" | "PIVOT" | "UNPIVOT"),
+            },
+            _ => {}
+        }
+    }
+    with
+}
+
 /// What the core and the connection's thread share for Stop.
 struct Shared {
     /// Statements and exports to stop when they run.
@@ -304,8 +326,10 @@ impl Cli {
         })
     }
 
-    /// `sql`'s column types, by position, or why `DESCRIBE` does not take it.
+    /// `sql`'s column types, by position, or why `DESCRIBE` does not take it; none for a statement that is no query,
+    /// which is not asked about: DuckDB 2.0 aborts the transaction where `DESCRIBE` meets a write.
     fn types(&mut self, sql: &str) -> Result<Result<Vec<String>, String>, Ended> {
+        if !queries(sql) { return Ok(Ok(Vec::new())); }
         Ok(self.query(&format!("describe {sql}"), 10_000)?.map(|(_, rows)| rows.into_iter().map(|r| r.get(1).cloned().unwrap_or_default()).collect()))
     }
 
