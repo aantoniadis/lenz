@@ -962,6 +962,8 @@ test = "adds"                    # a part of names
 
 ### Debugging Blood
 
+![Lenz Code debugging a Blood program: stopped at a breakpoint inside a loop, with the values its lines name after their text, and below it the call stack and the local variables](../images/code-blood.png)
+
 Blood is debugged with LLDB, which you install [as for Rust](#lldb); `debugger` under `providers.blood` names one by hand.
 Lenz builds the program with `blood build --dev --symbols` into a private folder, then starts it. `--release` among the Blood
 arguments is left out, since a release build has little to step through.
@@ -1039,6 +1041,6 @@ args = ["--nocache_test_results"]
 - **Nothing is debugged.** Rattle's compiler writes the names of functions into a program, but no line numbers, so a debugger has
   no line to stop at.
 
-**Not tried with the real tool.** Rattle has no release to install, and its compiler was not built for this. All of the above
-follows its documentation at commit `3237c14` (2026-12-17) and was tested with a stand-in for `bazel`. Rattle itself runs on x86-64
-Linux only.
+Tested on Linux with Rattle at commit `3237c14` (2026-12-17) and Bazel 9.3.1: a program, tests that pass, fail and are ignored, and
+a proof that does not hold. Rattle has no official release; that compiler was a community build. Rattle runs on x86-64 Linux only. A
+crate needs what Rattle asks of it: a program that prints has `#[unconfined]` on its `main`, for example.

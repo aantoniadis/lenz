@@ -90,7 +90,7 @@ keep the user's active desktop and repositories outside stress workloads.
   duration. Distinguish first feedback from completed actions and display latency,
   and RSS from GPU memory or leak proof. Report skipped workloads and untested
   platforms, including native macOS, explicitly as unverified.
-- After optimization work, update the README's metrics and the notebook with
+- After optimization work, update `docs/performance.md` and the notebook with
   successful, unsuccessful, and inconclusive experiments and their evidence.
   Keep detailed measurements in performance reports rather than this file.
 

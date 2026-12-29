@@ -458,6 +458,7 @@ Provider {
     no_root: "no folder holds this file; set a workspace root",
     initialization: || json!({}),
     config_section: "blood",
+    locate: Some(blood_executable),
     limits: "Problems, hover, definitions and symbols of the project's packages: Blood's server has no usages, suggestions, rename or formatting yet",
     runs: "Blood's language server would start the version of Blood that this project's package.blood or workspace.blood names",
     ..DEFAULT
@@ -850,6 +851,9 @@ fn typescript_go_serves(tls: &Provider, root: &Path, settings: &Settings, browse
     let own = find_executable(&launch.executable, launch.path()).and_then(|e| std::fs::canonicalize(e).ok());
     !own.is_some_and(|e| e.ancestors().any(|d| d.join("node_modules/typescript/lib/tsserver.js").is_file()))
 }
+
+/// Blood's program, looked up as for running: on the launch's `PATH`, else where its installer puts it.
+fn blood_executable(_: &Path, launch: &Launch) -> Result<PathBuf, String> { crate::run_config::blood::blood(&launch.env) }
 
 /// typescript-go's executable for workspace `root`: the one its settings name, else a TypeScript 7 `tsc` (older
 /// ones have no `--lsp`): the project's own (`node_modules/.bin`, at the root or above but never above the trusted
@@ -2564,6 +2568,20 @@ mod tests {
             "a.json": ["/home/u/.config/app\\[1\\]/**/config/*.yaml", "!/home/u/.config/app\\[1\\]/**/config/skip.yaml", "/abs/*.yml"],
             "b.json": "/home/u/.config/app\\[1\\]/**/*.yml", "c.json": 3 } }));
         assert_eq!(yaml_anchored_globs(serde_json::json!({ "schemas": { "a.json": "*.yml" } }), None), serde_json::json!({ "schemas": { "a.json": "*.yml" } }));
+    }
+
+    #[test]
+    fn bloods_server_is_found_where_its_installer_puts_it() {
+        let d = tempfile::tempdir().unwrap();
+        let blood = PROVIDERS.iter().find(|p| p.id == "blood").unwrap();
+        let mut settings = Settings::default();
+        settings.providers.entry("blood".into()).or_default().env.extend([("PATH".into(), "/none".into()), ("HOME".into(), d.path().display().to_string())]);
+        let locate = blood.locate.expect("a lookup of its own");
+        assert!(locate(d.path(), &settings.launch(blood)).unwrap_err().contains("not on PATH"));
+        let own = d.path().join(".blood/bin/blood");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "").unwrap();
+        assert_eq!(locate(d.path(), &settings.launch(blood)), Ok(own));
     }
 
     #[test]

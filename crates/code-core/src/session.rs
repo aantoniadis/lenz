@@ -11292,14 +11292,7 @@ impl Session {
         let (list, file) = (list.clone(), self.recent_alone_file.clone());
         self.recent_alone_seq += 1;
         let (seq, saves) = (self.recent_alone_seq, self.recent_alone_saves.clone());
-        self.jobs.submit(Priority::Background, move || {
-            // Two quick opens save from two workers: the newer list wins.
-            let mut written = saves.lock().unwrap_or_else(|e| e.into_inner());
-            if *written < seq {
-                save_json(&file, &list);
-                *written = seq;
-            }
-        });
+        self.jobs.submit(Priority::Background, move || save_recent(&file, &list, seq, &saves));
     }
 
     fn open_root(&mut self, root: PathBuf) {
@@ -11381,13 +11374,7 @@ impl Session {
         let asked = self.launches.asked;
         // Discovery is background work: loads of files the user is waiting for go first.
         self.jobs.submit(Priority::Background, move || {
-            // Two quick root changes save from two workers: the newer list wins.
-            let mut written = saves.lock().unwrap_or_else(|e| e.into_inner());
-            if *written < seq {
-                save_json(&file, &recent);
-                *written = seq;
-            }
-            drop(written);
+            save_recent(&file, &recent, seq, &saves);
             let _ = saved.recv();
             let (file, from) = crate::places::files_for(&places_dir, &root);
             let result = crate::places::read(&from, &root);
@@ -13312,6 +13299,9 @@ impl Session {
             }
         }
         self.checkpoint_workspace();
+        // Their jobs may still wait for a worker, and are not run any more.
+        save_recent(&self.recent_file, &self.state.recent, self.recent_seq, &self.recent_saves);
+        save_recent(&self.recent_alone_file, &self.state.recent_alone, self.recent_alone_seq, &self.recent_alone_saves);
         // The shown file is left at exit; the saver (a field) drops after this body and writes it.
         if let Some(id) = self.state.active {
             self.release(id);
@@ -13526,6 +13516,15 @@ fn read_settings(file: &Path) -> Settings {
 pub fn extend_path() {
     let settings = read_settings(&code_folder(&xdg_config()).join("settings.json"));
     lenz_content::launch_path::extend(&settings.path.iter().map(|dir| crate::open_path::expand(dir, Path::new(""))).collect::<Vec<_>>());
+}
+
+/// Saves the recent list `seq`, unless that or a newer one is saved: two quick changes save from two workers.
+fn save_recent(file: &Path, list: &[PathBuf], seq: u64, saves: &std::sync::Mutex<u64>) {
+    let mut written = saves.lock().unwrap_or_else(|e| e.into_inner());
+    if *written < seq {
+        save_json(file, &list);
+        *written = seq;
+    }
 }
 
 /// Best effort, atomically: a failed save loses history or a setting, never a project file.

@@ -3224,6 +3224,22 @@ fn reopening_the_open_folder_keeps_its_tabs_index_and_drafts() {
     }
 }
 
+/// Closing Lenz does not lose what waits to be saved.
+#[test]
+fn what_was_opened_last_is_recent_also_when_lenz_closes_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (lone, root) = (d.path().join("lone.txt"), d.path().join("root"));
+    std::fs::write(&lone, "alone\n").unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let mut s = session(d.path());
+    for _ in 0..8 { s.jobs.submit(Priority::Visible, || std::thread::sleep(Duration::from_millis(200))); }
+    s.dispatch(Command::Open(lone.clone()));
+    s.dispatch(Command::OpenRoot(root.clone()));
+    drop(s);
+    let s = session(d.path());
+    assert_eq!((s.state().recent_alone.clone(), s.state().recent.clone()), (vec![lone], vec![root]));
+}
+
 #[test]
 fn files_opened_without_a_folder_are_recent_on_the_start_screen() {
     let d = tempfile::tempdir().unwrap();

@@ -36,7 +36,7 @@ On the generated 100k pair, then on a Change Set (`target/release/lenz "$REG/tok
 - [ ] `i` toggles Ignore Case (`ignoring case`); `h` cycles Highlight Level (word → char → line) and Inline Changes update.
 - [ ] `]` / `[` (and Ctrl/Cmd+] / Ctrl/Cmd+[) switch to the next / previous file; the window title follows; nothing happens past the first or last file.
 - [ ] Syntax highlighting appears on `.rs` files, including after scrolling far down and after switching files.
-- [ ] `git difftool -d HEAD~5` with the README's difftool config opens one window for the whole Change Set; closing it returns to the shell.
+- [ ] `git difftool -d HEAD~5` with the [difftool config](diff.md#git-difftool) opens one window for the whole Change Set; closing it returns to the shell.
 - [ ] `n` / `p` (F7, Alt+↓/↑) step through Change Blocks; at a file's edge a toast asks to press again and the second press opens the next/previous file with changes at its first/last change; the header shows `change j/M`.
 - [ ] `z` toggles Collapsed Regions keeping the view in place; **clicking** a `⋯  N unchanged lines` band expands it.
 - [ ] **Mouse:** click places the caret, drag / shift-click / double-click / triple-click select, `ctrl-c` copies (Linux: middle-click pastes the selection elsewhere); right-click menu offers Copy selection and Copy reference (path:line) with a selection, Fold / Unfold Change Block, Move change, Open focused side in editor and the blame entries; a right-click on a file in the File Navigator offers Copy file path and Show file history.

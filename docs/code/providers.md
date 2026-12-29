@@ -702,11 +702,11 @@ Ticket 57: the routing seam templates are served through. The table records tick
 
 | | |
 | --- | --- |
-| Tested version | **Blood 0.0.25** (the released archive for Linux x64), Linux, 2026-12-27. Fixture: `the_installed_blood_answers_the_editor` in `crates/code-core/src/session/tests/blood_tests.rs` (a workspace with one package), run only with `LENZ_BLOOD_TESTS` naming a `blood`. |
-| Launch | `blood lsp`, the compiler's own server, with `blood` from `PATH`, or `executable` under `providers.blood`. |
+| Tested version | **Blood 0.0.25** (the released archive for Linux x64), Linux, 2026-12-28. Fixture: `the_installed_blood_answers_the_editor` in `crates/code-core/src/session/tests/blood_tests.rs` (a workspace with one package), run only with `LENZ_BLOOD_TESTS` naming a `blood`. |
+| Launch | `blood lsp`, the compiler's own server, with `blood` from `PATH`, else from `~/.blood/bin`, where its installer puts it; or `executable` under `providers.blood`. |
 | Installation | By hand, as [Blood's own guide](https://github.com/anomalyco/blood) says. Lenz does not install it. |
 | Workspace root | The nearest `workspace.blood`, else the nearest `package.blood`, never above the opened folder; else the opened folder. It starts only in a folder you trust ([folder trust](#project-tools-and-folder-trust)). |
-| Operations | Verified: definition in another file of the package. Offered by the server and not exercised: hover, file and workspace symbols, problems. |
+| Operations | Verified: definition in another file of the package, documentation of a declaration (its signature; 0.0.25 has none for a local variable), the file's symbols, and problems as you type. Offered by the server and not exercised: workspace symbols. |
 | Not provided | Usages, completion, rename, formatting, call hierarchy: Blood's server has none yet, and the commands say so. |
 | Debugger | [LLDB](debugging.md#debugging-blood), found on the `PATH` of this `env`, or named by `debugger` here. |
 | Platforms | Linux; macOS and Windows unverified. |

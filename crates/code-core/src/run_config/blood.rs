@@ -85,7 +85,7 @@ fn blood_of(c: &Configuration, place: &Place) -> Result<PathBuf, String> {
 }
 
 /// The `blood` of `env` (the first of two alike counts): on its `PATH`, else where its installer puts it.
-fn blood(env: &[(String, String)]) -> Result<PathBuf, String> {
+pub(crate) fn blood(env: &[(String, String)]) -> Result<PathBuf, String> {
     let home = env.iter().find(|(k, _)| k == "HOME").map(|(_, v)| OsString::from(v)).or_else(|| std::env::var_os("HOME"));
     let own = || home.map(|home| Path::new(&home).join(".blood/bin/blood")).filter(|p| p.is_absolute() && p.is_file());
     find_executable(Path::new("blood"), path_in(env)).or_else(own).ok_or_else(|| "Blood is not on PATH. Install it, or set PATH in the environment of providers.blood".to_owned())

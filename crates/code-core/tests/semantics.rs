@@ -855,6 +855,9 @@ fn writer_failure_fails_the_request_and_stops_a_helper_that_keeps_output_open() 
     f.open("src/main.rs");
     let log = f.log.clone(); f.settle_until(move || messages(&log).iter().any(|m| m.get("input_child").is_some()));
     let child = messages(&f.log).iter().find_map(|m| m["input_child"].as_u64()).unwrap();
+    // Until it has exited, what is written to it vanishes without an error.
+    let server = messages(&f.log).iter().find_map(|m| m["pid"].as_u64()).unwrap();
+    f.settle_until(|| !alive(server));
     f.definition("target", false); f.asked();
     assert!(matches!(f.s.state().provider().unwrap().status, Status::Failed(_)));
     let until = Instant::now() + Duration::from_secs(8);

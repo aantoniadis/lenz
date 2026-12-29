@@ -234,6 +234,26 @@ fn the_installed_blood_answers_the_editor() {
     s.dispatch(Command::Select(Selection { anchor: at, head: at }));
     s.dispatch(Command::Definition { peek: false });
     slow(&mut s, "the definition", |s| s.state().current_source().is_some_and(|d| d.source() == cart));
+    // Quick documentation, the file's symbols, and what is wrong as it is typed.
+    // (0.0.25 documents declarations, and says nothing of a local.)
+    let total = CART.find("total").unwrap() + 1;
+    s.dispatch(Command::Select(Selection { anchor: total, head: total }));
+    slow(&mut s, "the server", |s| s.state().provider().is_some_and(|v| v.status == crate::semantics::Status::Ready));
+    s.dispatch(Command::Documentation);
+    slow(&mut s, "the documentation", |s| s.state().documentation().is_some());
+    assert!(s.state().documentation().unwrap().preview.doc.text.contains("pub fn total(items: [Item]) -> i64"), "{}", s.state().documentation().unwrap().preview.doc.text);
+    s.dispatch(Command::FileSymbols);
+    slow(&mut s, "the symbols", |s| s.state().results().is_some_and(|r| r.done()));
+    let names: Vec<String> = s.state().results().unwrap().hits().iter().map(|h| h.text.to_string()).collect();
+    assert!(["Item", "total"].iter().all(|n| names.iter().any(|h| h == n)), "{names:?}");
+    let tab = s.state().active().unwrap().id();
+    let price = CART.find("item.price").unwrap();
+    s.dispatch(Command::Select(Selection { anchor: price, head: price + 10 }));
+    s.enable_text_input_for_test();
+    s.dispatch(Command::InsertText { text: "\"x\"".into(), kind: crate::text::EditKind::Paste });
+    slow(&mut s, "the problem", |s| s.state().diagnostics(tab).is_some_and(|d| !d.items.is_empty()));
+    let found: Vec<_> = s.state().diagnostics(tab).unwrap().items.iter().map(|p| (p.range.clone(), p.message.clone())).collect();
+    assert!(found.iter().any(|(range, _)| range.start >= CART.find("sum = sum").unwrap() && range.end <= price + 3), "{found:?}");
 }
 
 #[test]
