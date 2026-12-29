@@ -262,7 +262,7 @@ fn how(s: &Step, measured: bool) -> String {
     if s.parts > 1 { all.push(format!("{} partitions", s.parts)); }
     if let Some(kb) = s.disk { all.push(format!("{} on disk", size(kb))); }
     if s.stopped && measured && s.expected.zip(s.rows).is_some_and(|(e, r)| r < e) { all.push("stopped early".into()); }
-    if s.rounded { all.push("about".into()); }
+    if s.rounded { all.push("rows rounded".into()); }
     if s.kind == StepKind::Read && s.table.as_ref().is_some_and(|t| !own_table(&t.name)) {
         match s.spot { Spot::Unsure => all.push("in two possible places".into()), Spot::Outside => all.push("not in this statement".into()), _ => {} }
     }
@@ -273,7 +273,8 @@ pub(super) fn size(kb: f64) -> String { if kb >= 1024.0 * 1024.0 { format!("{:.1
 
 /// The database's own name for a step and what it says of it.
 fn detail(s: &Step) -> String {
-    let mut out = if matches!(s.kind, StepKind::Other) { String::new() } else { s.name.clone() };
+    // The name is said already where it is the step's own.
+    let mut out = if s.kind == StepKind::Other || s.name == label(s) { String::new() } else { s.name.clone() };
     if !s.detail.is_empty() && s.kind != StepKind::Cte { let _ = write!(out, "{}{}", if out.is_empty() { "" } else { " · " }, s.detail); }
     out
 }
@@ -310,7 +311,7 @@ impl Folded {
         let mut goes_on = vec![false; deep + 1];
         let mut least = usize::MAX;
         for d in self.depth.iter().skip(row + 1).copied() {
-            if d <= deep && d < least { if let Some(g) = goes_on.get_mut(d) { *g = true; } }
+            if d <= deep && d < least && let Some(g) = goes_on.get_mut(d) { *g = true; }
             least = least.min(d);
             if least <= 1 { break; }
         }

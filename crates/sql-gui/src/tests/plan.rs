@@ -103,3 +103,41 @@ fn run_and_explain_draws_bars_and_what_stands_out(cx: &mut TestAppContext) {
     f.window.update(&mut f.v, |w, window, cx| w.command(Command::RunExplain, window, cx)).unwrap();
     assert!(read(&mut f, |w, _| w.sql.notice().unwrap().to_owned()).contains("would carry out this change"));
 }
+
+/// 500 branches of a union on lines of their own, four steps in each.
+fn huge() -> String { (0..500).map(|i| format!("select a.id from o a join c b on b.id = a.c join o d on d.c = b.id where a.id > {i}")).collect::<Vec<_>>().join("\nunion all\n") + ";\n" }
+
+/// Opens, scrolls and types beside the largest plan, and the same without it: `-- --ignored --nocapture` in release.
+#[gpui::test]
+#[ignore = "a benchmark"]
+fn plan_bench(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(DATA));
+    f.v.simulate_resize(size(px(1440.0), px(900.0)));
+    console(&mut f, &huge(), 0);
+    let timed = |f: &mut Fixture, name: &str, mut act: Box<dyn FnMut(&mut Fixture, usize)>| {
+        let mut ms: Vec<f64> = (0..60).map(|n| { let at = std::time::Instant::now(); act(f, n); draw(&mut f.v); at.elapsed().as_secs_f64() * 1000.0 }).collect();
+        ms.sort_by(f64::total_cmp);
+        println!("{name}: median {:.2} ms, worst {:.2}", ms[30], ms[59]);
+    };
+    let typing = || Box::new(|f: &mut Fixture, _: usize| { f.v.simulate_input(" "); }) as Box<dyn FnMut(&mut Fixture, usize)>;
+    let moving = || Box::new(|f: &mut Fixture, n: usize| editor(f, Code::Select(Selection { anchor: 100 + n * 90, head: 100 + n * 90 }))) as Box<dyn FnMut(&mut Fixture, usize)>;
+    timed(&mut f, "caret, no plan", moving());
+    let at = std::time::Instant::now();
+    run(&mut f, Command::ExplainPlan);
+    println!("explained in {:.0} ms: {} steps, {} noted lines", at.elapsed().as_secs_f64() * 1000.0, read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().shown().unwrap().order.len()),
+        read(&mut f, |w, cx| { let s = w.session(cx).state(); s.host_notes(s.active().unwrap()).len() }));
+    timed(&mut f, "down the steps", Box::new(|f, _| f.v.simulate_keystrokes("down")));
+    timed(&mut f, "a page of steps", Box::new(|f, _| f.v.simulate_keystrokes("pagedown")));
+    keys(&mut f, "f6");
+    timed(&mut f, "caret, with a plan", moving());
+    let end = huge().len() - 1;
+    editor(&mut f, Code::Select(Selection { anchor: end, head: end }));
+    timed(&mut f, "typing below, with a plan", typing());
+    f.window.update(&mut f.v, |w, window, cx| w.command(Command::CloseResult(0), window, cx)).unwrap();
+    timed(&mut f, "typing below, no plan", typing());
+    timed(&mut f, "caret, no plan or tab", moving());
+    let path = read(&mut f, |w, cx| w.session(cx).state().active().unwrap().source().to_path_buf());
+    let notes = (0..999).map(|line| code_core::host::HostNote { line, text: "▲ 40 times · read 2,400,000 · kept about 1,200 · 129 ms, 100%".into(), loud: line % 7 == 0 }).collect();
+    editor(&mut f, Code::SetHostNotes { path, notes });
+    timed(&mut f, "caret, a note on each of 999 lines", moving());
+}

@@ -116,8 +116,8 @@ fn off(s: &Step) -> bool {
 /// Whether step `i` is under step `top`.
 fn under(plan: &Plan, i: usize, top: usize) -> bool {
     let mut at = plan.steps.get(i).and_then(|s| s.parent);
-    while let Some(p) = at { if p == top { return true; } if p < top { return false; } at = plan.steps.get(p).and_then(|s| s.parent); }
-    false
+    while let Some(p) = at.filter(|p| *p > top) { at = plan.steps.get(p).and_then(|s| s.parent); }
+    at == Some(top)
 }
 
 /// What a step says at the end of its line in the statement.

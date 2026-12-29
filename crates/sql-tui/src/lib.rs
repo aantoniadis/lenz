@@ -1482,7 +1482,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Pale
     };
     let width_of = |c: usize| -> usize {
         let head = columns[c].name.width() + 1 + s.rows.type_label(c).width() + 1 + marks(c).width();
-        s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.shown_value(r, c)?.display().width() + s.was(r, c).map_or(0, |v| v.display().width() + 3))).chain([head]).max().unwrap_or(4).clamp(s.width(c).map_or(4, |w| w.0), s.width(c).map_or(30, |w| w.1))
+        s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.written(s.shown_value(r, c)?).width() + s.was(r, c).map_or(0, |v| v.display().width() + 3))).chain([head]).max().unwrap_or(4).clamp(s.width(c).map_or(4, |w| w.0), s.width(c).map_or(30, |w| w.1))
     };
     let rows_drawn = shown.min(s.order.len().saturating_sub(top));
     let number_w = (top + rows_drawn).max(1).to_string().len() as u16;
@@ -1524,7 +1524,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Pale
         for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
             let Some(value) = s.shown_value(r, c) else { continue };
             // A comparison's changed value after the one it was.
-            let text = s.was(r, c).map_or_else(|| value.display(), |was| format!("{} → {}", was.display(), value.display()).into());
+            let text = s.was(r, c).map_or_else(|| s.written(value), |was| format!("{} → {}", was.display(), value.display()).into());
             let text = clip(&text, usize::from(w));
             let pad = usize::from(w).saturating_sub(text.width());
             let cell = if numeric { format!("{}{text}", " ".repeat(pad)) } else { format!("{text}{}", " ".repeat(pad)) };

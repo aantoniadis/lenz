@@ -131,6 +131,7 @@ impl Sql {
 
     /// The database's answer to Explain Plan; `text`: it was asked for its own text already.
     pub(crate) fn plan_read(&mut self, request: u64, statement: u64, link: u64, text: bool, tables: Result<Vec<crate::db::Table>, String>) {
+        let open = self.links.iter().any(|l| l.serial == link);
         let Some(s) = self.find(statement) else { return };
         let (sql, at) = (s.sql.clone(), s.at);
         let Some(kind) = s.plan.as_ref().filter(|t| t.working == Some(request)).map(|t| t.kind) else { return };
@@ -141,7 +142,7 @@ impl Sql {
                 self.plan_make(statement, link, answer, at.elapsed());
             }
             // An older version may know its text only.
-            Err(_) if !text && matches!(kind, Kind::Postgresql | Kind::Duckdb) => {
+            Err(_) if !text && matches!(kind, Kind::Postgresql | Kind::Duckdb) && open => {
                 self.reads.insert(request, Reading::Plan { statement, link, text: true });
                 if let Some(l) = self.links.iter().find(|l| l.serial == link) { l.db.read(request, vec![meta::explain_query(kind, &sql)]); }
             }
@@ -188,7 +189,7 @@ impl Sql {
         let measured = tab.measured;
         (s.state, s.elapsed) = (State::Done, Some(elapsed));
         s.replan();
-        if !measured { self.notice = None; }
+        if !measured { self.notice = Some("Explained: nothing ran".into()); }
     }
 
     /// Whether a plan is on its way, in any file.

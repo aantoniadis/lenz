@@ -147,8 +147,14 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   inserts one at the caret and Delete removes the selected one while the filter is empty. **Format SQL** rewrites the
   selection or the statement at the caret (clauses on their own lines, a SELECT's columns one a line, AND/OR in
   conditions, subqueries indented, SQL's words in capitals; strings, quoted names and comments as they were) as one
-  undoable edit. **Explain Plan** shows the plan of the selection or the statement at the caret: SQLite's EXPLAIN
-  QUERY PLAN as a tree, the servers' and DuckDB's text as given. The editor completes table names after FROM and
+  undoable edit. **Explain Plan** and **Run and Explain** (F7) take the selection or the statement at the
+  caret and open its plan as a tab: its steps as a tree, what stands out above them, and what each step did at the end of
+  its line in the SQL. In both apps `g` goes to the step's place, `m` shows every step, `n` takes the lines off the SQL and
+  `t` shows the database's own text; the chips above do the same, and a line that stands out selects its step. Moving over the
+  steps lights each place, and the caret selects its step. An edit of the statement hides its lines until it is undone.
+  Run and Explain (PostgreSQL and DuckDB) refuses what writes, in Write Mode too; SQLite and Redshift do not
+  measure a plan's steps here. A plan has at most 2,000 steps; it has no chart, is not compared and
+  its cells are not edited. See [the guide](sql.md#why-a-statement-is-slow). The editor completes table names after FROM and
   columns, qualified or not, from the connection's schema.
 - Selection and copy: a click selects a value, Shift+click, Shift+arrows or a drag a rectangle, a row number its
   row, Ctrl+A every fetched value; the wheel scrolls without changing it, and sorting or filtering narrows it to the
@@ -279,7 +285,7 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   primary key's fetched values, then each new row's INSERT, in the connection's transaction: Commit or Rollback ends
   it (or auto-commit does). A row the table no longer has as fetched changes nothing; its edits stay staged and the
   notice counts it. Applied values replace the fetched ones; deleted rows leave the result.
-- Paged dialogs: Object Details, Explain Plan and Preview Pending Changes show their text in pages under tabs (Tab,
+- Paged dialogs: Object Details, a plan as text and Preview Pending Changes show their text in pages under tabs (Tab,
   Shift+Tab, Left/Right or a digit turn them, as does a click on a tab), SQL highlighted in the connection's
   dialect; the arrows, Page Up/Down, Home/End and the wheel scroll it, and the box keeps its longest page's height
   as the pages turn.
@@ -381,7 +387,7 @@ reports modified keys, and some terminals do not report Shift+F9 (F9 always runs
 the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
 roll it back without asking;
 a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. DuckDB's Object
-Details, Explain and editing queries (`duckdb_columns()`, `duckdb_constraints()` and friends) have not been run here,
+Details and editing queries (`duckdb_columns()`, `duckdb_constraints()` and friends) have not been run here,
 for want of the `duckdb` CLI; SSH tunnels have been checked only against a failing `ssh`, not a live bastion. The results pane
 uses Lenz Code's theme. About shows text without the logo. The terminal's schema diagram lists the tables with their
 references named rather than drawn as lines, and both stop at 60 tables; Sessions is PostgreSQL's only.

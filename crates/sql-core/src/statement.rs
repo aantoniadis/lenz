@@ -193,6 +193,16 @@ impl Statement {
         self.reorder();
     }
 
+    /// What a cell writes of its value. A plan's numbers are to be read: their digits in groups, and nothing where a step
+    /// has none.
+    pub fn written<'a>(&self, value: &'a Value) -> std::borrow::Cow<'a, str> {
+        match value {
+            Value::Null if self.plan.is_some() => "".into(),
+            Value::Integer(n) if self.plan.is_some() && *n >= 0 => crate::diff::grouped(*n as usize).into(),
+            _ => value.display(),
+        }
+    }
+
     /// The value fetched row `row` shows in column `column`: an edit staged on it, else as fetched.
     pub fn shown_value(&self, row: usize, column: usize) -> Option<&Value> {
         if let Some(diff) = &self.diff { return diff.value(row, column); }

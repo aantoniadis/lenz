@@ -1984,7 +1984,7 @@ impl SqlWindow {
         for (c, column) in s.rows.columns().iter().enumerate() {
             let kind = s.rows.type_label(c).into_owned();
             let sort = s.view.sort.filter(|(sc, _)| *sc == c).map(|(_, up)| if up { glyphs::ARROW_UP } else { glyphs::ARROW_DOWN });
-            let fit = s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.shown_value(r, c)?.display().chars().count() + s.was(r, c).map_or(0, |v| v.display().chars().count() + 3)))
+            let fit = s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.written(s.shown_value(r, c)?).chars().count() + s.was(r, c).map_or(0, |v| v.display().chars().count() + 3)))
                 .max().unwrap_or(4);
             let (least, most) = s.width(c).unwrap_or((4, 40));
             let fit = fit.clamp(least, most);
@@ -1997,7 +1997,7 @@ impl SqlWindow {
             for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
                 let value = s.shown_value(r, c);
                 let null = matches!(value, Some(sql_core::result::Value::Null));
-                let text = value.map(|v| v.display().into_owned()).unwrap_or_default();
+                let text = value.map(|v| s.written(v).into_owned()).unwrap_or_default();
                 let row = top + n;
                 let mark = s.mark(r, c);
                 // The cell typed in holds a field; a staged value is tinted, a row to delete struck through.

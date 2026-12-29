@@ -93,3 +93,43 @@ fn run_and_explain_draws_bars_and_what_stands_out() {
     app.command(Command::RunExplain);
     assert!(app.sql.notice().unwrap().contains("would carry out this change"));
 }
+
+/// As the window's of the same name: 500 branches of a union on lines of their own, four steps in each.
+#[test]
+#[ignore = "a benchmark"]
+fn plan_bench() {
+    let text = (0..500).map(|i| format!("select a.id from o a join c b on b.id = a.c join o d on d.c = b.id where a.id > {i}")).collect::<Vec<_>>().join("\nunion all\n") + ";\n";
+    let dir = folder(Some(DATA));
+    let (mut app, _) = open(dir.path(), &text);
+    let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+    let mut timed = |app: &mut App, name: &str, act: &dyn Fn(&mut App, usize)| {
+        let mut ms: Vec<f64> = (0..60).map(|n| { let at = Instant::now(); act(app, n); app.sql.sync(&mut app.editor); terminal.draw(|frame| app.draw(frame)).unwrap(); at.elapsed().as_secs_f64() * 1000.0 }).collect();
+        ms.sort_by(f64::total_cmp);
+        println!("{name}: median {:.2} ms, worst {:.2}", ms[30], ms[59]);
+    };
+    timed(&mut app, "caret, no plan", &|app, n| caret(app, 100 + n * 90));
+    let at = Instant::now();
+    run(&mut app, Command::ExplainPlan);
+    println!("explained in {:.0} ms: {} steps", at.elapsed().as_secs_f64() * 1000.0, shown(&app).order.len());
+    if app.sql.area() != Area::Results { keys(&mut app, &[KeyCode::F(6)]); }
+    timed(&mut app, "down the steps", &|app, _| keys(app, &[KeyCode::Down]));
+    timed(&mut app, "a page of steps", &|app, _| keys(app, &[KeyCode::PageDown]));
+    keys(&mut app, &[KeyCode::F(6)]);
+    timed(&mut app, "caret, with a plan", &|app, n| caret(app, 100 + n * 90));
+    caret(&mut app, text.len() - 1);
+    timed(&mut app, "typing below, with a plan", &|app, _| keys(app, &[KeyCode::Char(' ')]));
+    app.command(Command::CloseResult(0));
+    timed(&mut app, "typing below, no plan", &|app, _| keys(app, &[KeyCode::Char(' ')]));
+    // Its own memory, over and over.
+    let own = || std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("RssAnon:")?.trim().strip_suffix(" kB")?.trim().parse::<f64>().ok())).unwrap_or(0.0) / 1024.0;
+    caret(&mut app, 0);
+    print!("own MB: {:.1} before", own());
+    for n in 1..=100 {
+        run(&mut app, Command::ExplainPlan);
+        if n == 1 { print!(", {:.1} with a plan", own()); }
+        app.command(Command::CloseResult(0));
+        app.sql.sync(&mut app.editor);
+        if [1, 10, 50, 100].contains(&n) { print!(", {:.1} after {n}", own()); }
+    }
+    println!();
+}

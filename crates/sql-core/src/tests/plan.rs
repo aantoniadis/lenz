@@ -30,6 +30,7 @@ fn explain_opens_a_tab_and_marks_the_statement() {
     planned(&mut f, Command::ExplainPlan);
     let s = f.shown();
     assert_eq!((s.state.clone(), s.title().starts_with("Plan · select c.name"), f.sql.area()), (State::Done, true, Area::Results));
+    assert_eq!(f.sql.notice(), Some("Explained: nothing ran"));
     assert_eq!(s.rows.columns().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Step", "How", "Detail"], "no column without values");
     assert_eq!(labels(&f).iter().filter(|l| l.contains("Read")).count(), 2, "{:?}", labels(&f));
     // Each table's line says how it is read; the text is as it was.
@@ -290,5 +291,41 @@ fn stop_ends_run_and_explain() {
         f.run(Command::Run);
         f.settle(|s, _| !s.busy());
         assert_eq!(f.shown().rows.rows(), [vec![Value::Integer(7)]]);
+    }
+}
+
+#[test]
+fn a_plan_on_its_way_ends_with_its_connection() {
+    for (kind, mut f) in live() {
+        let console = f.console("live");
+        f.open(&console, "select * from nowhere");
+        f.sql.run(Command::ExplainPlan, &mut f.editor).unwrap();
+        std::fs::write(f.list(), "").unwrap();
+        f.sql.run(Command::Reload, &mut f.editor).unwrap();
+        f.settle(|s, _| !s.busy());
+        assert!(f.sql.results(&f.editor).is_none_or(|r| r.statements.iter().all(|s| matches!(s.state, State::Failed(_)))), "{kind:?}");
+    }
+}
+
+/// In a write transaction an error in a plan says why, and the transaction goes on where the database lets it.
+#[test]
+fn a_plan_in_a_transaction_says_its_own_error() {
+    for (kind, mut f) in live() {
+        let console = f.console("live");
+        f.open(&console, "insert into customers values (-1, 'x');\nselect * from customers c where c.id = -1;\nselect * from nowhere;\n");
+        f.run(Command::AllowWrites);
+        f.settle(|s, _| s.links.first().is_some_and(|l| l.writes && l.catalog.is_some()));
+        f.run(Command::Run);
+        f.settle(|s, _| !s.busy());
+        assert_eq!(f.sql.links[0].tx, Tx::Open);
+        f.caret(f.text().find("where c.id").unwrap());
+        planned(&mut f, Command::RunExplain);
+        let rows = f.shown().rows.columns().iter().position(|c| c.name == "Rows").unwrap();
+        assert_eq!((f.shown().state.clone(), &f.shown().rows.rows()[0][rows]), (State::Done, &Value::Integer(1)), "{kind:?}: it sees the transaction's row");
+        f.caret(f.text().find("nowhere").unwrap());
+        planned(&mut f, Command::ExplainPlan);
+        assert!(matches!(&f.shown().state, State::Failed(e) if e.contains("nowhere")), "{kind:?} {:?}", f.shown().state);
+        f.run(Command::Rollback);
+        f.settle(|s, _| !s.busy());
     }
 }
