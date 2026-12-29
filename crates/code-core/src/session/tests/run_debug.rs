@@ -1,4 +1,5 @@
 use super::*;
+use super::test_runs::tests_ended;
 use crate::session::{DebugCommand, DebugMark, DebugTab, DialogCommand, On, Running};
 use crate::terminal::Command as T;
 use serde_json::{Value, json};
@@ -246,7 +247,8 @@ fn a_program_that_ended_runs_again_in_its_own_tab() {
     wait(&mut s, "its second end", ended(2));
     assert_eq!(run_tabs(&s).iter().map(|(id, label, _)| (*id, label.as_str())).collect::<Vec<_>>()[0], (tab, "api"));
     assert_eq!(run_tabs(&s).len(), 2);
-    // Restart Terminal on its tab is a run of it too.
+    // Restart Terminal on its tab is a run of it too. A tab runs for a moment after its program ended.
+    wait(&mut s, "its tab", |s| run_tabs(s).iter().any(|t| t.0 == tab && !t.2) && !s.terminal_awaiting(tab));
     s.dispatch(Command::Terminal(T::Activate(tab)));
     s.dispatch(Command::Terminal(T::Restart));
     assert_eq!(s.running("api"), Some(Running::Runs));
@@ -2087,7 +2089,8 @@ fn stop_and_rerun_on_a_compound_reach_every_program_it_lists() {
     let (api, web, job) = (script("api", "exec sleep 30"), script("web", "exec sleep 30"), script("job", "true"));
     let mut s = project_running(d.path(), &[("api", &api), ("web", &web), ("job", &job)]);
     add_compounds(&mut s, d.path(), &[("All", &["api", "web", "job"])]);
-    let starts = |n: usize| { let root = d.path().to_owned(); move |s: &Session| ["api", "web", "job"].iter().all(|name| lines(&root.join(format!("{name}.log"))).len() == n) && s.running("job").is_none() };
+    let starts = |n: usize| { let root = d.path().to_owned(); move |s: &Session| ["api", "web", "job"].iter().all(|name| lines(&root.join(format!("{name}.log"))).len() == n)
+        && s.state().terminal().view(crate::terminal::Panel::Run).tabs().any(|t| t.label() == "job" && !t.running() && t.exit().is_some()) };
     s.dispatch(Command::LaunchSelected { debug: false });
     wait(&mut s, "the first start", starts(1));
     assert_eq!((s.running("All"), s.run_widget().running), (Some(Running::Runs), Some(Running::Runs)));
@@ -2335,7 +2338,7 @@ fn a_run_uses_the_chosen_version_and_its_first_message_names_it() {
     assert!(s.state().messages.iter().any(|m| m.contains("Web (Node: 24.2.0 (nvm))")), "{:?}", s.state().messages);
     // The buttons beside tests have no configuration.
     s.dispatch(Command::RunTests(crate::session::RunScope::File));
-    settle(&mut s, |s| !s.state().test_results().running());
+    settle(&mut s, tests_ended);
     assert!(std::fs::read_to_string(home.join("ran")).unwrap().lines().last().unwrap().starts_with(&format!("{} ", program.display())));
     assert!(s.state().messages.iter().any(|m| m.starts_with("Running ") && m.ends_with(": cart.test.js (Node: 24.2.0 (nvm))")), "{:?}", s.state().messages);
 }

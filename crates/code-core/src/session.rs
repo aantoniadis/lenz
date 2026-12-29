@@ -4877,7 +4877,7 @@ impl Session {
     /// The full command menu's rows in both adapters: every command, grouped ([`CommandId::grouped`]), less those a
     /// host hides.
     pub fn command_menu(&self) -> Vec<Action> {
-        CommandId::grouped().into_iter().filter(|&id| !self.state.hidden(id)).map(|id| self.menu_action(id)).collect()
+        CommandId::grouped().iter().copied().filter(|&id| !self.state.hidden(id)).map(|id| self.menu_action(id)).collect()
     }
 
     fn menu_action(&self, id: CommandId) -> Action {

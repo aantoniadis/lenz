@@ -45,7 +45,7 @@ fn tested(dir: &Path, message: &str, waits: bool) -> (App, std::path::PathBuf) {
     (a, root)
 }
 
-fn ended(a: &mut App) { settle(a, |a| !a.session.state().test_results().running()) }
+fn ended(a: &mut App) { settle(a, super::test_runs::tests_ended) }
 fn tab(a: &mut App, tab: TestTab) { a.dispatch(Command::Tests(TestCommand::Tab(tab))) }
 fn show(a: &mut App) { a.dispatch(Command::Terminal(Terminal::Show(Panel::Run))) }
 fn press(a: &mut App, code: KeyCode) -> String { key(a, code, KeyModifiers::NONE); chosen(a) }

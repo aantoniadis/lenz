@@ -1,6 +1,7 @@
 //! Java's tests run from the editor: which build tool and which command each button starts, and what of it the marks show.
 
 use super::*;
+use super::test_runs::tests_ended;
 use super::run_debug::wait;
 
 /// A Maven or Gradle that notes its folder and arguments in `ran`, writes what the file `out` holds where Lenz reads that
@@ -59,7 +60,7 @@ pub(super) fn open(s: &mut Session, path: &Path) {
 fn ran(s: &mut Session, root: &Path, command: Command) -> Vec<String> {
     let _ = std::fs::remove_file(root.join("ran"));
     s.dispatch(command);
-    settle(s, |s| !s.state().test_results().running());
+    settle(s, tests_ended);
     let usual = ["--console=plain", "--continue", "-fae", "-B", "-Dsurefire.failIfNoSpecifiedTests=false", "-DfailIfNoTests=false", "-DtrimStackTrace=false"];
     let mut words: Vec<String> = std::fs::read_to_string(root.join("ran")).unwrap_or_default().lines().filter(|l| !usual.contains(l) && !l.starts_with("-Dorg.gradle.")).map(str::to_owned).collect();
     // The script that reports, and where.
@@ -188,7 +189,7 @@ fn java_results_mark_their_tests_and_lead_to_the_failure() {
     settle(&mut s, |s| s.state().test_results().entries(&root.join("api/core/src/test/java/shop/CartTest.java")).len() == 4);
     assert!(s.state().test_results().running());
     std::fs::remove_file(root.join("wait")).unwrap();
-    settle(&mut s, |s| !s.state().test_results().running());
+    settle(&mut s, tests_ended);
     assert_eq!(marks(&s), [(2, '✗'), (5, '✗'), (9, '✓'), (13, '○'), (15, '○')]);
     assert!(s.state().messages.iter().any(|m| m == "JUnit: CartTest: 2 passed, 1 failed, 1 skipped"), "{:?}", s.state().messages);
     s.dispatch(Command::StepTestFailure { forward: true });
@@ -208,11 +209,11 @@ fn a_java_test_that_ends_the_program_is_not_passed() {
     let task = format!("{{\"event\":\"task\",\"task\":\":test\",\"home\":\"{0}/jobs\",\"dirs\":[\"{0}/jobs/src/test/java\"]}}\n", root.display());
     std::fs::write(root.join("out"), task.clone() + &event("begin", "")).unwrap();
     s.dispatch(Command::RunTests(RunScope::File));
-    settle(&mut s, |s| !s.state().test_results().running());
+    settle(&mut s, tests_ended);
     let shown = |s: &Session| s.state().test_results().failures().map(|(_, e)| (e.name.clone(), e.message.clone())).collect::<Vec<_>>();
     assert_eq!(shown(&s), [("JobTest.runs".to_owned(), Some("It did not finish".to_owned()))]);
     std::fs::write(root.join("out"), task + &event("begin", "") + &event("end", ",\"status\":\"SUCCESS\",\"seconds\":0.1")).unwrap();
     s.dispatch(Command::RunTests(RunScope::File));
-    settle(&mut s, |s| !s.state().test_results().running());
+    settle(&mut s, tests_ended);
     assert_eq!((shown(&s).len(), marks(&s)), (0, vec![(0, '✓')]));
 }

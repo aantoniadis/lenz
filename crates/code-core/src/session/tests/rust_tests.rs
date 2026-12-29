@@ -1,6 +1,7 @@
 //! Rust's tests run from the editor: which command each button starts, and what of it the marks show.
 
 use super::*;
+use super::test_runs::tests_ended;
 use crate::terminal::Panel;
 
 const CART: &str = "pub fn total() {}
@@ -52,7 +53,7 @@ pub(super) fn rust_project(root: &Path, more: &[(&str, &str)]) -> Session {
 fn ran(s: &mut Session, root: &Path, command: Command) -> Vec<String> {
     let _ = std::fs::remove_file(root.join("ran"));
     s.dispatch(command);
-    settle(s, |s| !s.state().test_results().running());
+    settle(s, tests_ended);
     std::fs::read_to_string(root.join("ran")).unwrap_or_default().lines().map(str::to_owned).collect()
 }
 

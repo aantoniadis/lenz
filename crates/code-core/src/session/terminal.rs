@@ -1264,7 +1264,7 @@ mod tests {
         assert_eq!(tab(&s, id).label(), "Tests again");
         assert_ne!(tab(&s, id).generation(), generation);
         assert!(tab(&s, id).frame().is_none() && tab(&s, id).exit().is_none());
-        settle(&mut s, |s| tab(s, id).exit().is_some());
+        settle(&mut s, |s| tab(s, id).exit().is_some() && text(s).contains("second-run"));
         assert!(text(&s).contains("second-run") && !text(&s).contains("first-run"), "{}", text(&s));
         assert!(tab(&s, id).exit().unwrap().success());
     }

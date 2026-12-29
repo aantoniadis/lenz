@@ -3,6 +3,7 @@
 //! LLDB in the folder that `LENZ_LLDB` names.
 
 use super::*;
+use super::test_runs::tests_ended;
 use super::{java_debug::{console, evaluate, go, mark, slow, stopped, tab_text, value}, js_debug::all_gone, js_tests::open, python_debug::{Debugpy, over, stands_in}, run_debug::{lines, said, wait}, rust_debug::tool, test_runs::{provider, provider_env}};
 use crate::session::DebugCommand;
 use serde_json::json;
@@ -83,7 +84,7 @@ pub(super) fn debug(s: &mut Session, root: &Path) {
 fn ran(s: &mut Session, root: &Path, command: Command) -> String {
     let _ = std::fs::remove_file(root.join("ran"));
     s.dispatch(command);
-    settle(s, |s| !s.state().test_results().running());
+    settle(s, tests_ended);
     lines(&root.join("ran")).join(" ")
 }
 

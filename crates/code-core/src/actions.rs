@@ -779,12 +779,15 @@ impl CommandId {
     }
 
     /// Every command in the full command menu's order: grouped as the menus group them ([`CommandGroup::nested`]),
-    /// in catalog order within a group.
-    pub fn grouped() -> Vec<Self> {
-        let order = CommandGroup::nested();
-        let mut all = Self::ALL.to_vec();
-        all.sort_by_key(|id| order.iter().position(|g| *g == id.group()));
-        all
+    /// in catalog order within a group. Sorted once: a menu asks for it at every key and frame.
+    pub fn grouped() -> &'static [Self] {
+        static GROUPED: std::sync::OnceLock<Vec<CommandId>> = std::sync::OnceLock::new();
+        GROUPED.get_or_init(|| {
+            let order = CommandGroup::nested();
+            let mut all = Self::ALL.to_vec();
+            all.sort_by_cached_key(|id| order.iter().position(|g| *g == id.group()));
+            all
+        })
     }
 
     pub fn group(self) -> CommandGroup {
@@ -954,7 +957,7 @@ mod tests {
         assert!(CommandId::ALL.iter().all(|id| grouped.contains(id)));
         // one run of rows per group, a submenu's after its menu's
         let mut runs: Vec<CommandGroup> = Vec::new();
-        for id in &grouped { if runs.last() != Some(&id.group()) { runs.push(id.group()); } }
+        for id in grouped { if runs.last() != Some(&id.group()) { runs.push(id.group()); } }
         for (i, group) in runs.iter().enumerate() {
             assert!(!runs[..i].contains(group), "{} is listed twice", group.label());
             if let Some(parent) = group.parent() && runs.contains(&parent) { assert!(runs[..i].contains(&parent), "{} comes before {}", group.label(), parent.label()); }
