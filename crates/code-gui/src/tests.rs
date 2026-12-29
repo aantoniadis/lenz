@@ -2850,7 +2850,7 @@ fn usages_symbols_and_server_controls_through_keys_and_the_menu(cx: &mut TestApp
     let mut v = visual(cx, &f);
     run(&mut v, "Enable Language Server for This Folder");
     drop(v);
-    settle(cx, &f, |v| v.session().state().provider().is_some_and(|p| p.status == code_core::semantics::Status::Ready));
+    settle(cx, &f, |v| v.session().disabled(CommandId::RestartServer).is_none() && v.session().state().provider().is_some_and(|p| p.status == code_core::semantics::Status::Ready));
     let mut v = visual(cx, &f);
     run(&mut v, "Restart Language Server");
     drop(v);
