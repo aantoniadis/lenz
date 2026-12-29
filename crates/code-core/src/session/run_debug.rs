@@ -1052,8 +1052,12 @@ impl Session {
     /// The private folder of program `id`'s debugger.
     pub(super) fn folder_of(&self, id: u64) -> Option<PathBuf> { self.socket_of(id).map(|s| adapters(&s)) }
 
-    /// Put `plan` under `with` for debug session `id`: how its debugger is reached.
+    /// Put `plan` under `with` for debug session `id`: how its debugger is reached. A tool that this lacks is offered.
     pub(super) fn reach(&mut self, with: &'static run_config::Debugger, id: u64, plan: &mut crate::test_run::Plan, site: Site) -> Result<Reach, String> {
+        self.reached(with, id, plan, site).inspect_err(|why| self.offer_tool(with, why))
+    }
+
+    fn reached(&mut self, with: &'static run_config::Debugger, id: u64, plan: &mut crate::test_run::Plan, site: Site) -> Result<Reach, String> {
         let Site { root, own, key, at } = site;
         match with.way {
             Way::Server { wait, start } => {

@@ -98,8 +98,22 @@ impl Installs {
     }
 }
 
+/// The status bar's item for the file's language server, or for what is more urgent about tools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerControl { pub label: String, pub action: CommandId, pub attention: bool }
+
+/// The tool without which Debug did not start.
+#[derive(Debug)]
+pub(super) struct Offer { tool: ToolId, label: String, why: String }
+
 impl State {
     pub fn tools(&self) -> Option<&ToolsPage> { self.tools.as_ref() }
+
+    /// The tool that Debug just missed, and what the button beside its message says: as long as that is the last message.
+    pub fn tool_offer(&self) -> Option<(ToolId, &str)> {
+        let offer = self.offer.as_ref().filter(|offer| !self.plain() && self.messages.last().is_some_and(|said| said.contains(&offer.why)))?;
+        Some((offer.tool, &offer.label))
+    }
 }
 
 impl ToolsPage {
@@ -115,6 +129,28 @@ impl ToolsPage {
 impl Session {
     /// The tool that is being installed.
     pub fn installing(&self) -> Option<&'static str> { self.installs.jobs.front().map(|job| job.tool.name) }
+
+    /// An install, else what Debug just missed, else the language server: a missing one opens its setup, where a missing
+    /// workspace still opens status. Empty under a plain host, which runs no language server of Lenz Code's.
+    pub fn language_server_control(&self) -> ServerControl {
+        let control = |label, action, attention| ServerControl { label, action, attention };
+        if self.state.plain() { return control(String::new(), CommandId::LanguageServer, false) }
+        if let Some(name) = self.installing() { return control(format!("Installing {name}…"), CommandId::LanguageTools, false) }
+        if let Some((_, label)) = self.state.tool_offer() { return control(label.to_owned(), CommandId::InstallMissing, true) }
+        let Some(view) = self.state.provider() else { return control(self.state.language_server_label(), CommandId::LanguageServer, false) };
+        let missing = matches!(view.status, semantics::Status::Missing(_));
+        if missing && view.root.is_some() { return control(format!("Install {}…", view.name), CommandId::InstallServer, true) }
+        control(view.status_label(), CommandId::LanguageServer, missing || matches!(view.status, semantics::Status::Failed(_)))
+    }
+
+    /// `with` did not start, as `why` says: when a tool is missing, it is offered beside that message.
+    pub(super) fn offer_tool(&mut self, with: &'static crate::run_config::Debugger, why: &str) {
+        let ask = Ask { settings: self.state.semantics.settings().clone(), home: self.servers(), root: self.state.project.as_ref().map(|p| p.root().to_owned()), languages: None, folders: Vec::new() };
+        self.state.offer = tools::lacking(with, why, ask).map(|row| {
+            let label = if row.button() == Some(ToolButton::Install) { format!("Install {}…", row.tool.name) } else { format!("How to install {}…", row.tool.name) };
+            Offer { tool: row.tool.id, label, why: why.to_owned() }
+        });
+    }
 
     pub(super) fn tools(&mut self, command: ToolsCommand) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
@@ -269,6 +305,7 @@ impl Session {
         let last = match result {
             Ok(note) => {
                 let (provider, debugger) = installer::settings_of(tool.id);
+                self.state.offer = None;
                 // Java's debugger is loaded by its server, which starts again as a new one does.
                 if debugger && provider != "jdtls" { self.state.semantics.reload() } else { self.state.semantics.reload_runtime(provider); self.synced = 0 }
                 Last { note, ..Last::default() }

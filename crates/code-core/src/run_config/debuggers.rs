@@ -284,7 +284,7 @@ mod tests {
         let of = |with| program_of(with, &env, &Settings::default());
         for own in all().filter(|d| ["debugpy", "rdbg", "bun"].contains(&d.adapter.id)) { assert_eq!(of(own), None) }
         for with in all().chain([&super::super::gdb::RUST]).filter(|d| !["debugpy", "rdbg", "bun"].contains(&d.adapter.id)) { assert!(of(with).is_some(), "{with:?}") }
-        assert_eq!(of(&go::DLV).unwrap(), Err("Debugging Go needs Delve: run go install github.com/go-delve/delve/cmd/dlv@latest".into()));
+        assert_eq!(of(&go::DLV).unwrap(), Err("Debugging Go needs Delve".into()));
         assert_eq!(of(&super::super::gdb::RUST).unwrap(), Ok(d.path().join("gdb")));
     }
 

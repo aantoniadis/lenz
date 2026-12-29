@@ -206,7 +206,6 @@ impl App {
 
     /// The bar's right side, from left to right.
     fn status_items(&self, p: &Palette) -> Vec<Item> {
-        use code_core::semantics::Status;
         let state = self.session.state();
         let mut items = Vec::new();
         let mut put = |label: String, room: u16, tone, strong, action, drop| if !label.is_empty() { items.push(Item { label, room, tone, strong, action, drop }) };
@@ -223,8 +222,7 @@ impl App {
             let warns = state.host_warns_active();
             put(label, 0, if warns { p.error } else { p.dim }, warns, (!state.hidden(CommandId::SqlDialect)).then_some(CommandId::SqlDialect), FITS);
         }
-        let (server, action) = self.session.language_server_control();
-        let attention = state.provider().is_some_and(|v| matches!(v.status, Status::Missing(_) | Status::Failed(_)));
+        let code_core::session::ServerControl { label: server, action, attention } = self.session.language_server_control();
         put(server, 14, if attention { p.accent } else { p.dim }, attention, (!state.hidden(action)).then_some(action), FITS);
         let (mut place, mut room) = self.position();
         if let Some((index, count)) = self.independent_view {

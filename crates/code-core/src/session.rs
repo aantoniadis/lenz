@@ -44,7 +44,7 @@ mod server_command;
 mod server_install_work;
 #[path = "session/tools.rs"]
 mod tools_work;
-pub use tools_work::{ToolsCommand, ToolsPage};
+pub use tools_work::{ServerControl, ToolsCommand, ToolsPage};
 #[path = "session/code_action.rs"]
 mod code_action;
 pub use code_action::{CodeAction, CodeActions};
@@ -1251,6 +1251,9 @@ pub enum CommandId {
     StopLaunch,
     EditRunConfigurations,
     ChooseTools,
+    LanguageTools,
+    /// The tool that Debug just missed ([`State::tool_offer`]); hidden without one.
+    InstallMissing,
     OpenRunConfigurationFile,
     ImportRunConfigurations,
     ToggleBreakpoint,
@@ -1440,7 +1443,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 388] = [
+    pub const ALL: [CommandId; 390] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1582,6 +1585,8 @@ impl CommandId {
         Self::StopLaunch,
         Self::EditRunConfigurations,
         Self::ChooseTools,
+        Self::LanguageTools,
+        Self::InstallMissing,
         Self::OpenRunConfigurationFile,
         Self::ImportRunConfigurations,
         Self::ToggleBreakpoint,
@@ -2133,6 +2138,8 @@ impl CommandId {
             Self::StopLaunch => "Stop Run or Debug",
             Self::EditRunConfigurations => "Edit Run Configurations…",
             Self::ChooseTools => "Choose Tools for This Project…",
+            Self::LanguageTools => "Language Tools…",
+            Self::InstallMissing => "Install the Missing Tool…",
             Self::OpenRunConfigurationFile => "Open Run Configuration File",
             Self::ImportRunConfigurations => "Import RubyMine Run Configurations",
             Self::ToggleBreakpoint => "Toggle Breakpoint",
@@ -2774,6 +2781,7 @@ pub struct State {
     semantics: Semantics,
     server_install: Option<semantics::installer::Install>,
     tools: Option<ToolsPage>,
+    offer: Option<tools_work::Offer>,
     server_runtime: Option<semantics::runtime::Runtime>,
     /// What Claude Code in the terminal drew, the one used last at the end.
     #[cfg(feature = "ai")]
@@ -3439,6 +3447,7 @@ impl State {
     /// Whether the host hides command `id` from menus and keys.
     pub fn hidden(&self, id: CommandId) -> bool {
         (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !AI) || self.host.as_ref().is_some_and(|h| h.hides(id))
+            || (id == CommandId::LanguageTools && self.plain()) || (id == CommandId::InstallMissing && self.tool_offer().is_none())
             || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
     }
     /// Whether the project has Ruby in it; what works for Ruby alone shows only then.
@@ -4571,7 +4580,7 @@ impl Session {
                 settings,
                 vim: Default::default(),
                 text_size: [(0, 0); 2],
-                server_install: None, tools: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
+                server_install: None, tools: None, offer: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
                 #[cfg(feature = "ai")]
                 drawn: Vec::new(),
                 #[cfg(feature = "ai")]
@@ -5231,7 +5240,7 @@ impl Session {
                 None => Some("No folder is open"),
                 Some(p) => self.state.semantics.symbols_unavailable(Some(p.root())),
             },
-            CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails => None,
+            CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails | CommandId::LanguageTools | CommandId::InstallMissing => None,
             CommandId::InstallServer => self.state.current_source().and_then(|d| d.language()).and_then(semantics::provider::for_language).is_none().then_some("No language server for this file"),
             CommandId::InstallDebugger => self.debugger_provider().is_none().then_some("Open a JavaScript, TypeScript or Java file: other debuggers come with their language's tools"),
             CommandId::StartServerInstall => match self.state.server_install.as_ref() {
@@ -5390,6 +5399,7 @@ impl Session {
         for id in [
             CommandId::ServerDetails,
             CommandId::InstallServer,
+            CommandId::LanguageTools,
             CommandId::RestartServer,
             if view
                 .as_ref()

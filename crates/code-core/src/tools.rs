@@ -241,6 +241,16 @@ pub fn rows(ask: &Ask) -> Vec<Row> {
     all
 }
 
+/// The row of the tool without which `with` did not start, as `why` says: its own, or the server's that loads it.
+pub fn lacking(with: &'static run_config::Debugger, why: &str, ask: Ask) -> Option<Row> {
+    let loaded = matches!(with.way, run_config::Way::LanguageServer { .. });
+    if loaded && !crate::semantics::java_debug::lacks_tool(why) { return None }
+    let of = |language: &Language| run_config::for_file(Path::new(""), Some(*language)).is_ok_and(|its| std::ptr::eq(run_config::chosen(its, &ask.settings), with));
+    let language = GROUPS.iter().filter_map(|group| group.languages.first()).copied().find(of)?;
+    rows(&Ask { languages: Some(vec![language]), ..ask }).into_iter()
+        .find(|row| (loaded || row.tool.role == Role::Debugger) && matches!(row.state, ToolState::Missing | ToolState::Needs(_)))
+}
+
 /// What the lookup of a tool said, and what else its row is made from.
 struct Looked<'a> {
     /// The program that Lenz would start, or why there is none.

@@ -994,7 +994,7 @@ fn server_status_click_shows_setup_and_shared_recovery_actions(cx: &mut TestAppC
     assert!(f.view.read_with(&v, |r, _| !r.session().state().server_install().unwrap().running));
     v.simulate_keystrokes("escape f2 home");
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::LanguageServer { .. }))));
-    assert!(f.view.read_with(&v, |r, _| r.server_rows().len() == 11 && r.server_rows().iter().all(|(_, id)| id.is_some())));
+    assert!(f.view.read_with(&v, |r, _| r.server_rows().len() == 12 && r.server_rows().iter().all(|(_, id)| id.is_some())));
     let button = f.view.read_with(&v, |r, _| { let l = r.modal_layout().unwrap(); l.bounds.origin + point(px(20.0), px(l.body_top + l.row_h / 2.0)) });
     v.simulate_click(button, Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { title: "Server details", .. }))));

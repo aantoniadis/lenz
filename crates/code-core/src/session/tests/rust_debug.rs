@@ -228,6 +228,22 @@ fn an_adapter_that_fails_ends_its_tab() {
 }
 
 #[test]
+fn lldb_says_how() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = debug_project(&root);
+    std::fs::remove_file(root.join("tools/lldb-dap")).unwrap();
+    s.dispatch(Command::Launch { name: "web".into(), debug: true });
+    assert_eq!(s.language_server_control().label, "How to install LLDB…", "{}", said(&s));
+    let crate::actions::CatalogAction::Command(open) = s.action(CommandId::InstallMissing) else { panic!() };
+    s.dispatch(open);
+    settle(&mut s, |s| s.state().tools().is_some_and(|page| !page.looking));
+    let page = s.state().tools().unwrap();
+    assert_eq!((page.rows[page.at].tool.id, page.rows[page.at].group.name), ("lldb", "Rust"));
+    assert!(page.detail.contains("install the package lldb"), "{}", page.detail);
+}
+
+#[test]
 fn tests_are_held_too_one_program_at_a_time() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();

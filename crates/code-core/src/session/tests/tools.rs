@@ -301,3 +301,24 @@ fn a_runtime_is_chosen_for_the_row() {
     tools(&mut s, ToolsCommand::Close);
     assert_eq!(s.disabled(CommandId::ServerRuntime), Some("Open a Java or Node-based language source file to choose its server runtime"));
 }
+
+#[test]
+fn an_install_shows_in_the_status_bar() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    assert!(s.state().current().is_none());
+    let idle = s.language_server_control();
+    hold(d.path());
+    press(&mut s, DELVE);
+    let control = |s: &Session| { let c = s.language_server_control(); (c.label, c.action, c.attention) };
+    let installing = ("Installing Delve…".to_owned(), CommandId::LanguageTools, false);
+    assert_eq!(control(&s), installing);
+    tools(&mut s, ToolsCommand::Close);
+    open(&mut s, Command::OpenRetained(d.path().join("shop/main.go")), "main.go");
+    assert_eq!(control(&s), installing);
+    assert_eq!(s.language_server_rows()[s.language_server_initial_action()].1, Some(CommandId::LanguageTools));
+    release(d.path());
+    settle(&mut s, |s| s.installing().is_none());
+    assert_ne!(control(&s), installing);
+    assert_eq!(idle.action, CommandId::LanguageServer);
+}

@@ -141,7 +141,7 @@ pub(super) fn delve(env: &[(OsString, OsString)], settings: &Settings) -> Result
         .chain(std::env::split_paths(&paths).filter(|p| p.is_absolute()).map(|p| p.join("bin")))
         .chain(var("HOME").map(|home| Path::new(&home).join("go/bin")));
     find_executable(Path::new("dlv"), var("PATH").as_deref()).or_else(|| installed.map(|dir| dir.join("dlv")).find(|dlv| dlv.is_file()))
-        .ok_or_else(|| "Debugging Go needs Delve: run go install github.com/go-delve/delve/cmd/dlv@latest".into())
+        .ok_or_else(|| "Debugging Go needs Delve".into())
 }
 
 /// The `flags` that build the tests, and those that are `go test`'s own as the tests themselves take them.
@@ -702,7 +702,7 @@ mod tests {
         let flags = ["-ldflags", "-X main.v=it's 1"];
         let api = Configuration { args: vec!["-p".into(), "80".into()], ..Configuration::new("Api", &GO).with("package", Value::Text("./cmd/api".into())).with("build_args", list(&flags)) };
         env.vars.extend(["GOBIN", "GOPATH", "HOME"].map(|name| (name.to_owned(), none.clone())));
-        assert_eq!(under(&api, &env).unwrap_err(), "Debugging Go needs Delve: run go install github.com/go-delve/delve/cmd/dlv@latest");
+        assert_eq!(under(&api, &env).unwrap_err(), "Debugging Go needs Delve");
         put(root, "gopath/bin/dlv", "#!/bin/sh\n");
         env.vars.push(("GOPATH".into(), format!("{none}:{}", root.join("gopath").display())));
 

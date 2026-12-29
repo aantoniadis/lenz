@@ -3,19 +3,8 @@ use super::*;
 use semantics::installer;
 
 impl Session {
-    /// Missing executables/runtimes open setup directly; missing workspaces still open status.
-    /// Empty under a plain host, which runs no language server of Lenz Code's.
-    pub fn language_server_control(&self) -> (String, CommandId) {
-        if self.state.plain() { return (String::new(), CommandId::LanguageServer); }
-        let Some(view) = self.state.provider() else { return (self.state.language_server_label(), CommandId::LanguageServer) };
-        if view.root.is_some() && matches!(view.status, semantics::Status::Missing(_)) {
-            return (format!("Install {}…", view.name), CommandId::InstallServer);
-        }
-        (view.status_label(), CommandId::LanguageServer)
-    }
-
     pub fn language_server_initial_action(&self) -> usize {
-        let action = self.language_server_control().1;
+        let action = self.language_server_control().action;
         let action = if action == CommandId::LanguageServer { CommandId::ServerDetails } else { action };
         self.language_server_rows().iter().position(|(_, id)| *id == Some(action)).unwrap_or(0)
     }

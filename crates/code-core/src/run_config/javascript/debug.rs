@@ -131,7 +131,7 @@ fn script(which: (&str, &str), aid: &Aid) -> Result<OsString, String> {
 fn text(a: &OsString) -> String { a.to_string_lossy().into_owned() }
 
 pub(in crate::run_config) fn server(settings: &crate::semantics::provider::Settings) -> Result<PathBuf, String> {
-    crate::semantics::installer::js_debug(settings).ok_or_else(|| "Install js-debug first: Install Debugger… on a JavaScript or TypeScript file".into())
+    crate::semantics::installer::js_debug(settings).ok_or_else(|| "Debugging JavaScript needs js-debug".into())
 }
 
 /// js-debug, told of `plan`'s command. Of the variables it is told Node's options, beside which it lays its own; they are for
@@ -244,7 +244,7 @@ mod unit {
         let plan = plan(&Configuration::new("X", &SCRIPT).with("script", Value::Text("dev".into())), d.path(), &env, Path::new("/none")).unwrap();
         let Way::Adapter { begin, missing, .. } = &JS_DEBUG.way else { panic!("an adapter") };
         let none = Aid { folder: Path::new("/private"), cache: Path::new("/none"), settings: &Settings::default() };
-        assert_eq!(begin(&plan, &none).err().unwrap(), "Install js-debug first: Install Debugger… on a JavaScript or TypeScript file");
+        assert_eq!(begin(&plan, &none).err().unwrap(), "Debugging JavaScript needs js-debug");
         let cache = tempfile::tempdir().unwrap();
         assert_eq!(begun(&plan, cache.path()).err().unwrap(), "node is not on PATH. Install Node.js, or set PATH in the configuration");
         for said in ["js-debug needs Node 20 or newer, and this is Node 18.20.8", "Debugging needs Bun 1.3.14 or newer, and this is Bun 1.3.5"] { assert_eq!(missing(&plan, &format!("warning\n{said}\n")).as_deref(), Some(said)) }

@@ -314,13 +314,12 @@ impl ReaderView {
             // A host's warning about the active file (Lenz SQL's Production connections) colours it.
             right.push(item(Slot::Sql, None, sql, if state.host_warns_active() { Tone::Attention } else { Tone::Quiet }, action, FITS));
         }
-        let (server, action) = self.session.language_server_control();
+        let code_core::session::ServerControl { label: server, action, attention } = self.session.language_server_control();
         if !server.is_empty() {
             use code_core::semantics::Status;
             // What it indexes changes all the time: cut to the item's room, whole in the server's dialog.
             let indexing = state.provider().is_some_and(|v| matches!(v.status, Status::Indexing(_)));
             let server = if indexing { self.ui.fit(&server, small(), false, self.server_room()).into_owned() } else { server };
-            let attention = state.provider().is_some_and(|v| matches!(v.status, Status::Missing(_) | Status::Failed(_)));
             right.push(item(Slot::Server, None, server, if attention { Tone::Attention } else { Tone::Quiet }, (!state.hidden(action)).then_some(action), FITS));
         }
         let position = position_label(&self.session.status_position());

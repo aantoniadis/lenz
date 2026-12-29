@@ -491,6 +491,8 @@ impl Session {
             CommandId::StopLaunch => Command::StopLaunch(crate::session::On::Focus),
             CommandId::EditRunConfigurations => Command::RunDialog(crate::session::DialogCommand::Open(None)),
             CommandId::ChooseTools => Command::RunDialog(crate::session::DialogCommand::OpenTools),
+            CommandId::LanguageTools => Command::Tools(crate::session::ToolsCommand::Open(None)),
+            CommandId::InstallMissing => Command::Tools(crate::session::ToolsCommand::Open(state.tool_offer().map(|(tool, _)| tool))),
             CommandId::OpenRunConfigurationFile => Command::OpenRunConfigurationFile,
             CommandId::ImportRunConfigurations => Command::ImportRunConfigurations,
             CommandId::ToggleBreakpoint => Command::ToggleBreakpoint { line: None },
@@ -869,7 +871,7 @@ impl CommandId {
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
             | Self::RunSelectedTest | Self::DebugSelectedTest | Self::GoToSelectedTest | Self::GoToSelectedFailure | Self::CopyTestFailure | Self::ShowFailedTestsOnly
-            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::ChooseTools | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
+            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::ChooseTools | Self::LanguageTools | Self::InstallMissing | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
             | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::CopyDebugName | Self::WatchDebugValue | Self::EvaluateDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread | Self::ChooseDebugSession => G::Debug,
