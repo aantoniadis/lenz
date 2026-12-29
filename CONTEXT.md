@@ -225,6 +225,26 @@ The results panel's list of a **Debug Session**: frames, variables, watches and 
 controls in its heading.
 _Avoid_: debug tool window, debug panel
 
+**Saved Chart**:
+A query and how to draw it, kept as an ordinary `.sql` file whose comment lines hold the title and settings.
+_Avoid_: widget, visualization, question
+
+**Dashboard**:
+A page of **Saved Charts** read together, with what is pointed at or picked in one shown in all.
+_Avoid_: report, board (that is its code's name)
+
+**Pick**:
+A place of one chart in a **Dashboard** that the other charts are filtered by, on the rows already read.
+_Avoid_: filter (that is the grid's), selection (that is the chart with the keys)
+
+**Palette**:
+The seven colours a chart takes for its series, in order. A single series can have a colour of its own instead.
+_Avoid_: theme (that is the whole window's)
+
+**Agent Console**:
+The file `agent.sql` of a **Connection**, where the SQL of an agent's answers goes, beside their results.
+_Avoid_: chat, scratch file
+
 ## Relationships
 
 - A **Change Set** holds one or more **Comparisons**
@@ -233,6 +253,7 @@ _Avoid_: debug tool window, debug panel
 - Each **Change Block** has exactly one **Connector**
 - A **Console File** belongs to exactly one **Connection**; a **Connection** has one or more **Console Files**
 - The **Results Pane** shows the last run of the active **Console File**
+- A **Dashboard** has one or more **Saved Charts**, of one or more **Connections**; a **Saved Chart** can be in several
 - A **Run Configuration** has one **Framework**; a **Debugger** serves every framework of its language
 - A **Compound** lists one or more **Run Configurations** of programs, none of them tests or another **Compound**
 - A **Debug Session** runs one **Run Configuration** and sends its **Debugger** each **Breakpoint** in a file it reads; a stopped one has an **Execution Point**

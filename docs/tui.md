@@ -203,6 +203,23 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   holds the shown result through later runs of its file, before the new tabs; its line says how long ago it ran. After
   such a run, Fetch More, Count Rows, whole-result export and editing are refused as "Kept from an earlier run", and the
   run gutter speaks for the new results alone.
+- Colors: a chart has the theme's colors or the palette **Chart Colors…** gives it (Vivid, Color-Blind Safe, Warm, Cool, Muted),
+  and any series, bar column or slice one of its own, from **Color of a Series…** or a click on its name in the side bar. Both
+  lists show the colors before their names, as squares in the GUI and `■` in the terminal, and filter as you type; a typed
+  `#0a66c2` is a color too. The theme's seven are its accent and terminal colors without those that look alike, and each
+  palette has a set for light and for dark backgrounds.
+- **Save Chart…** (F7) writes the statement and its chart to `<consoles>/<connection>/charts/<name>.sql`, never over a file that
+  is there. The Database panel lists the files under **Charts**; **Move Chart to Trash** is in a row's menu (Linux). A chart's
+  line in an open file is rewritten when its chart changes, as one edit; a line Lenz cannot read stays, and the line over the
+  results says what in it is wrong.
+- Dashboards: see the [guide](sql.md#dashboards) for what they do. On the page the arrow keys select a chart, Enter opens it
+  over the page, where the arrows move the pointer and Space filters by the place pointed at; `r` rows, `o` query, `t` text,
+  `p` parameters, `c` colors, `x` clears the filters, F5 reads again, `e` Edit Layout, Escape goes back. In Edit Layout
+  Shift+arrows move, `+` `-` `>` `<` size, `b` places it beside, below or on a new row, `s` shows it as chart, table or
+  figures, `c` gives it its own colors and Delete removes it; dragging does the same in both. The terminal draws the page in
+  cells with the same rows and widths, and one chart under another below 80 columns. A bar chart's
+  hovered values stand in its title's line there, where the GUI has a box beside the pointer too. A chart reads up to
+  200,000 rows or 64 MiB, and a dashboard 512 MiB; one that stops there says how many rows it has and is not filtered.
 - Export: **Export Result…** (F7, `e` in the grid, or the results heading's **Export** button; CSV and its path chosen, so
   Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers, booleans and NULL typed; exact numbers as
   strings, so no digit is lost), JSON
@@ -424,8 +441,8 @@ To turn them on and start, see [AI features](ai.md); this is the reference for b
 adapters read the one saved value (`ai_features` in `settings.json`). Off, it is the only AI entry anywhere: no other AI
 command is in a menu, Find Action or the shortcut list, the status bar names no agent, and Lenz opens no port, writes no file
 and sets no variable for one. Turning it off closes the connection, the Walkthrough and the canvases; turning it on again
-brings none of them back. Another window that is already open keeps its own state until it restarts. Lenz SQL has neither the
-setting nor the commands, and neither has a build without the `ai` Cargo feature, nor one for Windows, where Lenz has no
+brings none of them back. Another window that is already open keeps its own state until it restarts. Lenz SQL keeps
+a setting of its own and offers the agent other tools ([below](#an-agent-in-lenz-sql)). There is no AI in a build without the `ai` Cargo feature, nor one for Windows, where Lenz has no
 terminal yet.
 
 **On is the permission.** With AI Features on, any agent that connects to Lenz, Claude Code or pi, is told, in every project
@@ -653,6 +670,31 @@ the end:
 Clicks, the wheel, tiny windows, a dialog over the canvas and both themes are covered by each adapter's own tests. No behaviour
 gap was found beyond the presentation differences named above. Two ignored tests run the installed Claude Code and the installed
 pi against Lenz, each in a settings folder of its own, with a scripted model.
+
+### An agent in Lenz SQL
+
+The [guide](sql.md#work-with-an-agent) says what it is for. Turning the setting on, starting an agent, its panel and its status
+bar are as above, except that the panel is at the left, since the Database panel has the right, and the plain Terminal panel
+stays hidden. The agent starts in the consoles folder of the connection in front. Walkthroughs and canvases are Lenz Code's. In their place the agent has five tools:
+
+| Tool | Does |
+| --- | --- |
+| `schema` | Lists the connections it reaches, saved charts and dashboards, tables and columns; describes up to 20 tables in full |
+| `query` | Runs one statement that reads, and gives the agent up to 500 rows of it |
+| `show_result` | Shows the user a statement's rows as a table or chart, in the connection's `agent.sql` |
+| `save_chart` | Runs a query once and saves it with its chart; replaces only a chart it saved itself and nobody changed |
+| `save_dashboard` | Gives a dashboard, or lays saved charts out as one unsaved edit of its file |
+
+- Its statements are checked first (one statement, that starts as a read, and calls none of the functions known to act), and then run where the database itself
+  allows no writes. An exception stays: a function that you made can do what your database user can.
+- An answer goes to the front only while the agent's panel has the keys. Otherwise the status bar says `✻ New answer: …` or
+  `✻ New dashboard: …`, and a click there or **Show Agent's Answer** opens it.
+- A dashboard you change while the agent's version waits stays yours, and the agent's is dropped with a notice.
+- With **Agent Sees Rows** off, `query` is refused, the other tools tell the agent only the column names and whether there were rows, and a
+  failure's message is kept from it where it could quote a value.
+- With a dashboard in front the agent reaches the connection of the selected chart.
+
+Both adapters have all of it, with the same tests for an answer and a dashboard that wait and that come to the front.
 
 ## Draft marks, Find and the explorer
 

@@ -128,6 +128,23 @@ tabs with its rows, sort, filter and chart, so an earlier answer can be looked a
 fetches no more rows and its cells are not edited. The same command lets it go; its × or closing the file ends it. Kept
 results take 256 MiB together at most, and nothing of them is written to disk.
 
+**Colors.** A chart takes the theme's colors, or one of five palettes: Vivid, Color-Blind Safe, Warm, Cool and Muted. Click the
+palette's name in the side bar, or choose **Chart Colors…**, for the list; under the palettes it has each series, bar column
+or slice, and there you give one a color of its own: a name such as red, or any color as `#0a66c2`. A click on a series' name
+in the side bar goes straight to it. Each palette has a set for light themes and one for dark.
+
+**Save Chart…** keeps the shown chart with its query as an SQL file, listed under the connection's **Charts** in the Database
+panel. Two comment lines above the query hold its title and settings, so the file runs in any SQL tool:
+
+```sql
+-- chart: Revenue by country
+-- area, x placed_at by month, y sum total, series country, stacked, colors warm, color Greece red
+select placed_at, country, total from orders;
+```
+
+Opening it from the panel reads the rows and draws the chart; where the file may write, you run it yourself. Changing the
+chart rewrites its line in the open file, which Undo takes back. When a column is gone, the table shows and says so.
+
 **Export Result…**, or the heading's **Export** button, writes CSV,
 TSV, JSON, JSON Lines, Markdown, HTML, SQL INSERT statements or Excel (XLSX), either the fetched rows or the whole
 result read again; **Copy As…** copies the selected values in the same text formats. **Fetch All** (`A`) and **Count
@@ -139,6 +156,86 @@ newest run and how often it ran; **Save as Snippet…** and
 **Snippets…** keep named SQL for every connection. **Format SQL** lays out the statement at the caret, and **Explain
 Plan** shows its query plan. A statement with bind parameters (`?`, `$1`, `:name`, `@name`) asks for their values
 before it runs.
+
+## Dashboards
+
+A dashboard shows saved charts on one page, read together. **New Dashboard…** (F7) makes one, **Add Chart…** adds a saved
+chart, and **Add to Dashboard…** on a chart in the Database panel does the same from there.
+
+- **Point at a date** in one chart and it is marked in every chart; where they group by different periods, the period that
+  holds it. A place set to show **figures** gives that period's numbers and their change from the one before.
+- **Click a bar, slice, series or period** and every other chart with a column of that name shows those rows alone. It uses
+  the rows already read and runs no SQL. What is filtered stands beside the title, each with a ×; Escape takes the last
+  away. A chart that has no such column says that it is not filtered.
+- **Parameters**: write `:country` in a chart's SQL and the dashboard asks for it, for all charts that name it. `:from` and
+  `:to` come from one **period**, such as Last 30 Days or two dates. A value goes in as a quoted literal, never as SQL.
+- **Each chart** opens over the whole page (Enter), shows its rows (`r`) or its query (`o`).
+- **Refresh Dashboard** (F5) reads again, and **Refresh Every…** does it each 1, 5, 15 or 60 minutes while the dashboard is
+  in front. The old chart stays until the new one is there, and one that fails says why.
+- **Dashboard Colors…** (`c`) chooses the palette for all charts and a color by name: Greece keeps its color in each of them.
+  In Edit Layout `c` changes one chart alone.
+
+**Edit Layout** (`e`) moves a chart by dragging it and sizes it by its edges, or with Shift+arrows, `+`, `-`, `>` and `<`. A
+chart stands beside the one before, below it, or on a new row, and shows as a chart, a table or figures.
+
+The page is a small TOML file in `$XDG_DATA_HOME/lenz-sql/dashboards/`, and **Show / Hide Dashboard Text** (`t`) shows it.
+Every change to the layout is an edit of that text, so Undo and Save work as in any file. A `.toml` file with a
+`[lenz-dashboard]` table opens as a page from any folder, so a team can keep one with its charts in a repository. There each
+chart needs `connection = "…"`, the connection's name on your machine.
+
+```toml
+[lenz-dashboard]
+title = "Shop sales"
+colors = "warm"
+color = { Greece = "red" }
+
+[[chart]]
+file = "../consoles/shop/charts/Revenue by country.sql"
+width = 8     # of 12
+height = 14   # lines of text
+
+[[chart]]
+file = "../consoles/shop/charts/Orders.sql"
+place = "below"   # or "row"; beside the one before without it
+show = "figures"  # or "table"
+
+[[parameter]]
+name = "period"
+kind = "period"   # or text, number, date, list
+value = "This Year"
+```
+
+A dashboard reads on sessions of its own that cannot write, also while Allow Writes is on. It asks before the first reading
+on a Production connection, and for a dashboard from outside Lenz SQL's own folder. Nothing it reads is written to disk.
+
+## Work with an agent
+
+Claude Code or pi can answer questions about your data in Lenz SQL. [AI features](ai.md) says what you need and how to start
+one; in Lenz SQL the setting is its own and is off until you turn it on.
+
+| You ask | You get |
+|---|---|
+| "how did revenue develop by country this year?" | A chart or table beside its SQL in `agent.sql`, with what the agent assumed in the line above |
+| "why the jump in March?", after **Ask Agent About This** | An answer from queries it runs itself |
+| "keep this chart" | A saved chart, under Charts |
+| "make a dashboard of shop sales" | A dashboard of saved charts, as a change you save or undo |
+
+- **What it reaches.** The connection you work on, and those you add with **Agent Connections…** or a click on `Agent: …` in
+  the status bar.
+- **What it sees.** Schemas, and the rows of its queries. Rows are kept from it on a connection tagged Production until you
+  allow them, and on any other when you turn off **Agent Sees Rows** (in the connection's form or its row menu). It can still
+  show you a chart that it cannot read itself. What it reads may go to a model in the cloud.
+- **What it can do.** Read. Its queries run in a read-only session of their own, one at a time, for 45 seconds at most; the
+  status bar shows the one that runs, **Stop Agent Query** stops it, and Query History lists them. It never replaces a chart
+  of yours, and it hears of your changes to a dashboard before it can change it again.
+- **Ask Agent About This** (Alt+Shift+A) sends along what you point at with your next prompt: the statement at the caret, a
+  failed one with its error, selected values, a chart with its marked part, or a table in the panel. The status bar names it,
+  and a click there takes it back.
+- **About This Answer** lists the assumptions, the SQL and the queries that came before it.
+- **DuckDB files.** Its queries read other files only in folders you allowed. When it asks for one, **Allow This Folder** adds
+  it; the connection's form lists them.
+
+While you work elsewhere in Lenz SQL an answer waits in the status bar and takes nothing over.
 
 ## Table views and editing
 
@@ -185,6 +282,7 @@ normalized DDL, and opens Lenz Diff on the two folders.
   the `duckdb` CLI may show a console window. See [Windows](windows.md).
 - Native macOS is unverified. DuckDB's Object Details and editing, and SSH tunnels to a live bastion, have not been
   tried; PostgreSQL's were tried on a local PostgreSQL 16.
+- Not tried yet: an agent on a live PostgreSQL server.
 - The terminal reports Ctrl+Enter only where the terminal sends modified keys, and some terminals do not send
   Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars and pies.
 

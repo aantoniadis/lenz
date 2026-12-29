@@ -1,16 +1,18 @@
 # AI features
 
-Lenz Code works with your own Claude Code or pi. Ask the agent in Lenz's terminal how some code works, and it shows the
+Lenz Code and Lenz SQL work with your own Claude Code or pi. Ask the agent in Lenz's terminal how some code works, and it shows the
 answer in your files, as numbered steps with a note beside each, or as a canvas in a tab of its own. Lenz itself asks no
 model, keeps no key or account and changes none of the agent's settings.
+
+In Lenz SQL the agent answers questions about your data instead, with a chart, a table or a dashboard: see
+[Work with an agent](sql.md#work-with-an-agent). How to start one, and what Lenz leaves on your machine, is the same.
 
 Everything here works the same in the window (`lenz-code`) and in the terminal app (`lenz-code-tui`). The
 [reference](tui.md#ai-features) has every detail, including the keys and how narrow windows show each part.
 
 ## What you need
 
-- Lenz Code on Linux or macOS. Lenz SQL has no AI features, and neither has the Windows build, where Lenz has no terminal
-  yet.
+- Lenz Code or Lenz SQL on Linux or macOS. The Windows build has no AI features, as Lenz has no terminal there yet.
 - [Claude Code](https://code.claude.com/docs/en/setup) or [pi](https://pi.dev), installed, on your `PATH` and signed in.
   Lenz opened from Finder or the Dock looks in the usual folders; for any other, such as nvm's, see
   [the PATH Lenz Code has](code/providers.md#the-path-lenz-code-has).
@@ -25,7 +27,8 @@ no port and writes no file for an agent.
    Shift).
 2. Lenz says what an agent will hear. Turning the setting on is your permission for that, in every project.
 
-The setting is saved, and both apps read the same value (`ai_features` in `settings.json`).
+The setting is saved, and the window and the terminal app read the same value (`ai_features` in `settings.json`). Lenz SQL has
+its own: turning it on in Lenz Code does not turn it on there.
 
 ## What an agent hears
 

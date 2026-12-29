@@ -33,7 +33,7 @@ The same title replaces a chart you saved, never one of the user's. You get its 
         schema: json!({ "type": "object", "additionalProperties": false, "required": ["title", "sql"], "properties": {
             "connection": schema["properties"]["connection"].take(),
             "title": { "type": "string", "description": "What it shows, as a heading: Monthly revenue by country." },
-            "sql": { "type": "string", "description": "One statement that only reads, laid out for a person to read. Let it group the rows: a chart is drawn from the first 10,000." },
+            "sql": { "type": "string", "description": "One statement that only reads, laid out for a person to read. Let it group the rows where it can: a chart reads 200,000 at most." },
             "assumptions": schema["properties"]["assumptions"].take(),
             "chart": chart,
             "parameters": parameters("Values for the :names in the SQL, for this one run. They are not saved."),
