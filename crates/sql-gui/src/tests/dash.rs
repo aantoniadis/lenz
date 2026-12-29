@@ -156,3 +156,30 @@ fn a_dashboard_is_laid_out_with_the_pointer(cx: &mut TestAppContext) {
     f.v.simulate_click(point(px(a.right), px(a.top + 30.0)), Modifiers::none());
     assert_eq!(text_of(&mut f), text);
 }
+
+#[gpui::test]
+fn colours_are_chosen_from_the_side_bar_a_name_and_the_page(cx: &mut TestAppContext) {
+    use sql_core::colors::{Colors, Hue};
+    let (mut f, _) = opened(cx);
+    f.v.simulate_input("c");
+    click(&mut f, "pick-4");
+    settle(&mut f, all_read);
+    assert_eq!(board(&mut f, |b| (b.sheet.colors, b.plot(0).unwrap().colors)), (Colors::Cool, Colors::Cool));
+    // A chart of a result: its palette's name lists them, › steps on, a series' name lists the colours for it alone.
+    console(&mut f, "select country, id % 2 as part, sum(total) as total from orders group by 1, 2;", 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).is_some_and(|r| r.statements.iter().all(|s| s.state == State::Done)));
+    for command in [Command::ShowChart, Command::ChartSeries(Some(1)), Command::MaximizeResults] { f.window.update(&mut f.v, |w, window, cx| w.command(command, window, cx)).unwrap(); }
+    let plot = |f: &mut Fixture| read(f, |w, cx| { let p = w.sql.results(w.session(cx)).unwrap().shown().unwrap().plot.clone().unwrap(); (p.colors, p.own.clone()) });
+    click(&mut f, "chart-colors-next");
+    assert_eq!(plot(&mut f), (Colors::Vivid, vec![]));
+    click(&mut f, "chart-colors-name");
+    click(&mut f, "pick-3");
+    click(&mut f, "chart-part-1");
+    f.v.simulate_input("#0a66c2");
+    f.v.simulate_keystrokes("enter");
+    let (colors, own) = plot(&mut f);
+    assert_eq!((colors, own.iter().enumerate().filter_map(|(i, h)| Some((i, (*h)?))).collect::<Vec<_>>()), (Colors::Warm, vec![(1, Hue::Own(0x0a66c2))]));
+    assert_eq!(dialog(&mut f), None);
+    for size in [(320.0, 240.0), (120.0, 90.0)] { f.window.update(&mut f.v, |w, window, cx| w.command(Command::ChooseColors, window, cx)).unwrap(); f.v.simulate_resize(gpui::size(px(size.0), px(size.1))); draw(&mut f.v); f.v.simulate_keystrokes("escape"); }
+}

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use code_core::session::{Command as Code, Session};
 use lenz_content::field_edit::Cursor;
 
-use crate::{Area, Command, Dialog, Editor, Prompt, PromptField, PromptKind, Results, Sql, TextField, active_file, connections::Kind as Engine, chart::{Chart, Kind, Measure, Setting, Sort, Stack, TOPS}, dates::Period, group::Aggregate, result::{Column, Rows}, statement::Statement};
+use crate::{Area, Command, Dialog, Editor, Prompt, PromptField, PromptKind, Results, Sql, TextField, active_file, connections::Kind as Engine, chart::{Chart, Kind, Measure, Setting, Sort, Stack, TOPS}, colors::{Colors, Hue}, dates::Period, group::Aggregate, result::{Column, Rows}, statement::Statement};
 
 /// The folder of a connection's saved charts, in its consoles folder.
 pub(crate) const CHARTS: &str = "charts";
@@ -62,6 +62,8 @@ pub(crate) struct Wish {
     pub(crate) sort: Option<Sort>,
     pub(crate) top: Option<usize>,
     pub(crate) stack: Option<Stack>,
+    pub(crate) colors: Option<Colors>,
+    pub(crate) inks: Vec<(String, Hue)>,
 }
 
 impl Wish {
@@ -83,7 +85,8 @@ impl Wish {
         if let Some(value) = self.value { chart.value = value; }
         if let Some(stack) = self.stack { chart.stack = stack; }
         if let Some(sort) = self.sort { chart.sort = sort; }
-        (chart.by, chart.top) = (self.by, self.top);
+        (chart.by, chart.top, chart.colors) = (self.by, self.top, self.colors.unwrap_or_default());
+        chart.inks.clone_from(&self.inks);
         // Without rows no column shows what it holds.
         if rows.is_empty() { return Ok(chart); }
         let named = |i: usize| rows.columns().get(i).map_or("?", |c| c.name.as_str());
@@ -91,7 +94,7 @@ impl Wish {
         let plot = chart.plot(rows, &s.order);
         if let Some(why) = plot.problem { return Err(format!("{why}.")); }
         let set = [self.series.as_ref().map(|_| ("series", Command::ChartSeries(chart.series))), self.value.map(|v| ("value", Command::ChartValue(v))), self.by.map(|b| ("by", Command::ChartBy(Some(b)))),
-            self.sort.map(|s| ("sort", Command::ChartSort(s))), self.top.map(|t| ("top", Command::ChartTop(Some(t)))), self.stack.map(|s| ("stack", Command::ChartStack(s)))];
+            self.sort.map(|s| ("sort", Command::ChartSort(s))), self.top.map(|t| ("top", Command::ChartTop(Some(t)))), self.stack.map(|s| ("stack", Command::ChartStack(s))), self.colors.map(|c| ("colors", Command::ChartColors(c)))];
         for (name, command) in set.into_iter().flatten() { chart.setting_ready(&command, rows, &plot).map_err(|why| format!("`{name}`: {why}."))?; }
         Ok(chart)
     }
@@ -122,6 +125,8 @@ impl Wish {
                 }
                 ["series", _] => wish.series = Some(column(1)?),
                 ["sort", by] => wish.sort = Some(SORTS.into_iter().find(|(w, _)| w == by).ok_or_else(no)?.1),
+                ["colors", name] => wish.colors = Some(Colors::ALL.into_iter().find(|c| c.word() == *name).ok_or_else(no)?),
+                ["color", _, _] => crate::colors::set(&mut wish.inks, &setting[1].text, Some(Hue::parse(&setting[2].text).ok_or_else(no)?)),
                 ["top", n] => wish.top = Some(n.parse().ok().filter(|n| TOPS.contains(n)).ok_or_else(no)?),
                 _ => return Err(no()),
             }
@@ -167,11 +172,14 @@ fn settings(line: &str) -> Result<Vec<Vec<Word>>, String> {
 
 /// `chart` as a file's line, with the settings that count for these rows.
 pub(crate) fn line(chart: &Chart, columns: &[Column], used: &[Setting]) -> String {
+    let quoted = |name: &str| {
+        let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit()) && !name.is_empty();
+        if plain { name.to_owned() } else { format!("\"{}\"", name.replace('"', "\"\"")) }
+    };
     let named = |i: usize| {
         let name = columns.get(i).map_or("", |c| c.name.as_str());
         if name.is_empty() || name.contains(char::is_control) || columns.iter().filter(|c| c.name == name).count() > 1 { return format!("#{}", i + 1); }
-        let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
-        if plain { name.to_owned() } else { format!("\"{}\"", name.replace('"', "\"\"")) }
+        quoted(name)
     };
     let uses = |setting| used.contains(&setting);
     let mut parts = vec![chart.kind.label().to_lowercase()];
@@ -188,6 +196,10 @@ pub(crate) fn line(chart: &Chart, columns: &[Column], used: &[Setting]) -> Strin
     if uses(Setting::Stack) && chart.stack != Stack::Beside { parts.push(chart.stack.label().to_lowercase()); }
     if uses(Setting::Sort) && let Some((sort, _)) = SORTS.iter().find(|(_, s)| *s == chart.sort && *s != Sort::Fetched) { parts.push(format!("sort {sort}")); }
     if uses(Setting::Top) && let Some(top) = chart.top { parts.push(format!("top {top}")); }
+    if uses(Setting::Colors) {
+        if chart.colors != Colors::Theme { parts.push(format!("colors {}", chart.colors.word())); }
+        parts.extend(chart.inks.iter().filter(|(name, _)| !name.contains(char::is_control)).map(|(name, hue)| format!("color {} {}", quoted(name), hue.word())));
+    }
     parts.join(", ")
 }
 
@@ -347,13 +359,13 @@ mod tests {
     #[test]
     fn a_chart_is_the_same_after_its_line_is_read_again() {
         let names = columns(&["placed_at", "total", "Net, \"after\" tax", "country", "same", "same", "line\nbreak", "#2", "Straße"]);
-        let all = [Setting::Series, Setting::Stack, Setting::Value, Setting::By, Setting::Sort, Setting::Top];
+        let all = [Setting::Series, Setting::Stack, Setting::Value, Setting::By, Setting::Sort, Setting::Top, Setting::Colors];
         let mut n = 0;
         for kind in Kind::ALL {
             for value in [Measure::Auto, Measure::Each].into_iter().chain(Aggregate::ALL.map(Measure::With)) {
                 for (x, ys, series) in [(0, vec![1], None), (3, vec![1, 2, 5], Some(4)), (6, vec![7], Some(8)), (0, vec![], None)] {
                     for (stack, sort, top, by) in [(Stack::Beside, Sort::Fetched, None, None), (Stack::Stacked, Sort::Value, Some(10), Some(Period::Month)), (Stack::Percent, Sort::Name, Some(5), Some(Period::Hour))] {
-                        let chart = Chart { kind, x, ys: ys.clone(), series, value, by, sort, top, stack, ..Chart::default() };
+                        let chart = Chart { kind, x, ys: ys.clone(), series, value, by, sort, top, stack, colors: crate::colors::Colors::ALL[n % 6], inks: vec![("New \"York\", US".into(), Hue::Teal), ("sum".into(), Hue::Own(0xa1b2c3))], ..Chart::default() };
                         let text = line(&chart, &names, &all);
                         assert!(!text.contains('\n'));
                         let wish = Wish::parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
@@ -361,6 +373,7 @@ mod tests {
                         assert_eq!((wish.kind, wish.x.as_ref().map(of), wish.ys.iter().map(of).collect::<Vec<_>>(), wish.series.as_ref().map(of)), (Some(kind), Some(x), ys.clone(), series), "{text}");
                         assert_eq!((wish.value.unwrap_or_default(), wish.by, wish.sort.unwrap_or_default(), wish.top, wish.stack.unwrap_or_default()),
                             (if ys.is_empty() { Measure::Auto } else { value }, by, sort, top, stack), "{text}");
+                        assert_eq!((wish.colors.unwrap_or_default(), &wish.inks), (chart.colors, &chart.inks), "{text}");
                         n += 1;
                     }
                 }
@@ -374,7 +387,7 @@ mod tests {
     #[test]
     fn a_line_that_is_no_chart_says_what_is_wrong() {
         for (text, why) in [("bars, x a", "“bars” is no setting"), ("bar, x a by fortnight", "“x a by fortnight”"), ("bar, y median a", "“y median a”"), ("bar,, x a", "missing between"), ("bar, x \"a", "closing quote"),
-            ("bar, top 7", "“top 7”"), ("bar, x", "“x”"), ("", "missing"), ("bar, series a b", "“series a b”")] {
+            ("bar, top 7", "“top 7”"), ("bar, x", "“x”"), ("", "missing"), ("bar, series a b", "“series a b”"), ("bar, colors odd", "“colors odd”"), ("bar, color a bluish", "“color a bluish”"), ("bar, color a", "“color a”")] {
             let said = Wish::parse(text).unwrap_err();
             assert!(said.contains(why), "{text}: {said}");
         }

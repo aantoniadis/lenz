@@ -4,7 +4,7 @@ use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::Arc, time::{Inst
 use code_core::text::SnapshotKey;
 
 use super::{Dash, cross::{self, Days, Figure, Figures, Pick}, file::{self, Sheet, Show, Slot, Tile}};
-use crate::{GridMove, chart::{Chart, Hover, Kind, Plot, Shape, Spot, Stack}, mark::Marked, result::{Column, Rows}, saved::Wish, statement::{State, Statement}};
+use crate::{GridMove, colors::Colors, chart::{Chart, Hover, Kind, Plot, Shape, Spot, Stack}, mark::Marked, result::{Column, Rows}, saved::Wish, statement::{State, Statement}};
 
 /// What a chart of the dashboard is read from.
 #[derive(Clone, Debug, PartialEq)]
@@ -245,6 +245,9 @@ impl Board {
                 let mut plot = c.plot(&s.rows, &s.order);
                 let of = c.split().and_then(|at| s.rows.columns().get(at)).or_else(|| s.rows.columns().get(c.x).filter(|_| matches!(plot.shape, Shape::Slices(_)))).map_or(String::new(), |c| c.name.to_lowercase());
                 plot.bare = true;
+                let tile = self.sheet.tiles.get(i);
+                let colors = tile.and_then(|t| t.colors).or(Some(c.colors).filter(|c| *c != Colors::Theme)).unwrap_or(self.sheet.colors);
+                plot.paint(colors, &[&self.sheet.inks, &c.inks, tile.map_or(&Vec::new(), |t| &t.inks)]);
                 if let Some(whole) = &cell.whole { plot.tint = tint(&mut self.tints, &of, whole, &plot); }
                 Arc::new(plot)
             });
@@ -355,7 +358,7 @@ impl Board {
     /// The commands at the heading's end, the last the most wanted.
     pub fn commands(&self) -> &'static [Dash] {
         match (self.full.is_some(), self.editing) {
-            (true, _) => &[Dash::Rows, Dash::Query, Dash::Back],
+            (true, _) => &[Dash::TileColors, Dash::Rows, Dash::Query, Dash::Back],
             (_, true) => &[Dash::AddText, Dash::AddChart, Dash::EditLayout],
             _ if self.cells.is_empty() => &[Dash::AddText, Dash::AddChart],
             _ => &[Dash::Refresh, Dash::EditLayout],
@@ -366,7 +369,7 @@ impl Board {
     pub fn tile_commands(&self, i: usize) -> Vec<Dash> {
         let query = self.cells.get(i).is_some_and(|c| c.source.is_some());
         let all = if self.editing { super::TILE_LAYOUT } else { super::TILE };
-        all.iter().filter(|d| query || !matches!(d, Dash::Full | Dash::Rows | Dash::Query | Dash::Show)).cloned().collect()
+        all.iter().filter(|d| query || !matches!(d, Dash::Full | Dash::Rows | Dash::Query | Dash::Show | Dash::TileColors)).cloned().collect()
     }
 
     /// The word on `d`'s control as the dashboard is now.

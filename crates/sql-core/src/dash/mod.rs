@@ -11,7 +11,7 @@ pub mod file;
 mod read;
 pub mod values;
 
-use crate::{Area, Command, Dialog, Editor, GridMove, Pick as List, PickKind, Prompt, PromptField, PromptKind, Ready, Sql, TextField, active_file, chart::Spot, mark::Marked, panel::Item, saved};
+use crate::{Area, Command, Dialog, Editor, GridMove, Pick as List, PickKind, Prompt, PromptField, PromptKind, Ready, Sql, TextField, active_file, chart::Spot, colors::Painted, mark::Marked, panel::Item, saved};
 use board::{Board, Side, View};
 use file::{Change, Parameter, Show, Takes};
 
@@ -77,6 +77,10 @@ pub enum Dash {
     Shorter,
     Place,
     Show,
+    /// The colours of every chart on it.
+    Colors,
+    /// Those of the selected chart, here alone.
+    TileColors,
     Remove,
     /// The size a chart is dragged to, not kept yet.
     Sizing(Option<(usize, u8, u16)>),
@@ -92,7 +96,7 @@ pub enum Dash {
 pub const MENU: &[Command] = &[
     Command::Dash(Dash::Refresh), Command::Dash(Dash::Every), Command::Dash(Dash::Values), Command::Dash(Dash::Allow), Command::Dash(Dash::PickHere), Command::Dash(Dash::ClearPicks),
     Command::Dash(Dash::Full), Command::Dash(Dash::Rows), Command::Dash(Dash::Query), Command::Dash(Dash::Text),
-    Command::Dash(Dash::EditLayout), Command::Dash(Dash::AddChart), Command::Dash(Dash::AddText),
+    Command::Dash(Dash::EditLayout), Command::Dash(Dash::AddChart), Command::Dash(Dash::AddText), Command::Dash(Dash::Colors), Command::Dash(Dash::TileColors),
     Command::Dash(Dash::Move(Side::Left)), Command::Dash(Dash::Move(Side::Right)), Command::Dash(Dash::Move(Side::Up)), Command::Dash(Dash::Move(Side::Down)),
     Command::Dash(Dash::Wider), Command::Dash(Dash::Narrower), Command::Dash(Dash::Taller), Command::Dash(Dash::Shorter), Command::Dash(Dash::Place), Command::Dash(Dash::Show), Command::Dash(Dash::Remove),
 ];
@@ -100,7 +104,7 @@ pub const MENU: &[Command] = &[
 /// The commands of a chart, shown in its title's line while it is pointed at or has the keys.
 pub const TILE: &[Dash] = &[Dash::Full, Dash::Rows, Dash::Query];
 /// Those of a chart while the layout is edited.
-pub const TILE_LAYOUT: &[Dash] = &[Dash::Move(Side::Left), Dash::Move(Side::Right), Dash::Move(Side::Up), Dash::Move(Side::Down), Dash::Narrower, Dash::Wider, Dash::Shorter, Dash::Taller, Dash::Place, Dash::Show, Dash::Remove];
+pub const TILE_LAYOUT: &[Dash] = &[Dash::Move(Side::Left), Dash::Move(Side::Right), Dash::Move(Side::Up), Dash::Move(Side::Down), Dash::Narrower, Dash::Wider, Dash::Shorter, Dash::Taller, Dash::Place, Dash::Show, Dash::TileColors, Dash::Remove];
 
 impl Dash {
     pub fn label(&self) -> &'static str {
@@ -136,6 +140,8 @@ impl Dash {
             Dash::Shorter => "Shorter Chart",
             Dash::Place => "Beside, Below or on a New Row",
             Dash::Show => "Chart, Table or Figures",
+            Dash::Colors => "Dashboard Colors…",
+            Dash::TileColors => "Chart's Colors Here…",
             Dash::Remove => "Remove from Dashboard",
             Dash::Sizing(_) | Dash::Sized => "Resize Chart",
             Dash::Drop(_) => "Move Chart",
@@ -161,6 +167,7 @@ impl Dash {
             Dash::Taller => "+Height",
             Dash::Place => "Place",
             Dash::Show => "Show As",
+            Dash::TileColors => "Colors",
             Dash::Remove => "Remove",
             Dash::Refresh => "Refresh",
             Dash::Allow => "Read",
@@ -185,6 +192,8 @@ impl Dash {
             Dash::Taller | Dash::Shorter => "> and < in Edit Layout",
             Dash::Place => "b in Edit Layout",
             Dash::Show => "s in Edit Layout",
+            Dash::Colors => "c on a dashboard",
+            Dash::TileColors => "c in Edit Layout",
             Dash::Remove => "Delete in Edit Layout",
             _ => return None,
         })
@@ -206,6 +215,7 @@ impl Dash {
             '<' if editing => Dash::Shorter,
             'b' if editing => Dash::Place,
             's' if editing => Dash::Show,
+            'c' => if editing { Dash::TileColors } else { Dash::Colors },
             _ => return None,
         })
     }
@@ -361,9 +371,15 @@ impl Sql {
             Dash::Refresh => { some?; if b.cells.iter().any(|c| c.reading) { Err("It is being read") } else { Ok(()) } }
             Dash::Allow => b.asks.as_ref().map(|_| ()).ok_or("Nothing waits for your answer"),
             Dash::Text | Dash::Undo | Dash::Redo | Dash::Save | Dash::Scroll(_) | Dash::Top(_) | Dash::Point(_) | Dash::Sizing(None) => Ok(()),
-            Dash::AddChart | Dash::AddText | Dash::Every => if b.problem.is_some() { Err("Correct the file's text first") } else { self.dash_locked(editor) },
+            Dash::AddChart | Dash::AddText | Dash::Every | Dash::Colors => if b.problem.is_some() { Err("Correct the file's text first") } else { self.dash_locked(editor) },
             Dash::Values => if b.wanted.is_empty() { Err("No chart here takes a value: write :name in its SQL") } else { self.dash_locked(editor) },
             Dash::EditLayout => { some?; self.dash_locked(editor) }
+            Dash::TileColors => {
+                some?;
+                if b.problem.is_some() { return Err("Correct the file's text first"); }
+                self.dash_locked(editor)?;
+                if b.plot(b.selected).is_some_and(|p| !p.parts().is_empty()) { Ok(()) } else { Err("Only a chart has colors") }
+            }
             Dash::Go(_) | Dash::Full => some,
             Dash::Select(i) => b.cells.get(*i).map(|_| ()).ok_or("There is no such chart"),
             Dash::Pick { tile, .. } | Dash::PickSeries { tile, .. } => b.cells.get(*tile).map(|_| ()).ok_or("There is no such chart"),
@@ -410,6 +426,8 @@ impl Sql {
                 self.dialog = Some(Dialog::Pick(List { kind: PickKind::DashCharts, selected: 0, filter: String::new() }));
                 return;
             }
+            Dash::Colors => return self.choose_colors(Painted::Page, editor.session()),
+            Dash::TileColors => return self.choose_colors(Painted::Tile, editor.session()),
             Dash::Query => {
                 let Some((path, connection)) = self.board(editor.session()).and_then(|b| b.cells.get(b.selected)?.source.as_ref()).map(|s| (s.path.clone(), s.connection.clone())) else { return };
                 // A chart from a repository runs on the connection its dashboard names.
@@ -428,7 +446,7 @@ impl Sql {
         let i = b.selected;
         let mut changes = Vec::new();
         match d {
-            Dash::New | Dash::Delete | Dash::AddTo | Dash::AddChart | Dash::Query | Dash::Undo | Dash::Redo | Dash::Save => {}
+            Dash::New | Dash::Delete | Dash::AddTo | Dash::AddChart | Dash::Colors | Dash::TileColors | Dash::Query | Dash::Undo | Dash::Redo | Dash::Save => {}
             Dash::Refresh => {
                 // Its charts' files may be others now, and "Last 7 Days" too.
                 let (text, folder) = (b.text.clone(), path.parent().unwrap_or(Path::new("")).to_owned());
@@ -493,7 +511,7 @@ impl Sql {
     }
 
     /// Makes `changes` in the text of the dashboard in front, as one edit the user can undo.
-    fn dash_change(&mut self, changes: &[Change], editor: &mut dyn Editor) {
+    pub(crate) fn dash_change(&mut self, changes: &[Change], editor: &mut dyn Editor) {
         let session = editor.session();
         if let Err(why) = self.dash_locked(session) { self.notice = Some(why.into()); return; }
         let Some(b) = self.board(session) else { return };

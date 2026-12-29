@@ -14,6 +14,7 @@ use std::{
 
 pub mod answer;
 pub mod chart;
+pub mod colors;
 pub mod compare;
 pub mod connections;
 pub mod consoles;
@@ -297,6 +298,13 @@ pub enum Command {
     ChartTop(Option<usize>),
     /// How the chart's series share a place.
     ChartStack(chart::Stack),
+    ChartColors(colors::Colors),
+    /// The colour of the shown chart's series, bars or slice named so; `None`: the palette's.
+    ChartInk { part: String, hue: Option<colors::Hue> },
+    /// The palettes and the parts of the shown chart, in a list.
+    ChooseColors,
+    /// The colours for part `0` of the shown chart, in a list.
+    ChooseInk(usize),
     /// Plot this column on the shown chart, or stop plotting it.
     ChartY(usize),
     /// Write the shown result to a file.
@@ -578,7 +586,7 @@ pub enum Move {
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
-    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ShowTheseRows, Command::ShowTable,
+    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ChooseColors, Command::ShowTheseRows, Command::ShowTable,
     Command::KeepResult, Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows, Command::RevertEdits,
     Command::PreviewChanges, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
@@ -662,6 +670,8 @@ impl Command {
             Command::ChartSort(_) => "Chart Sort",
             Command::ChartTop(_) => "Chart Top Categories",
             Command::ChartStack(_) => "Chart Stack",
+            Command::ChartColors(_) | Command::ChooseColors => "Chart Colors…",
+            Command::ChartInk { .. } | Command::ChooseInk(_) => "Color of a Series…",
             Command::ChartY(_) => "Chart Y Column",
             Command::ExportResult => "Export Result…",
             Command::MenuCycle(_) => "Change Value",
@@ -997,6 +1007,10 @@ pub enum PickKind {
     DashCharts,
     /// How often the dashboard in front is read again.
     DashEvery,
+    /// Palettes, and the parts whose own colour can be chosen.
+    Colors(colors::Painted),
+    /// Colours for one part; `back`: the list it came from opens again.
+    Ink { of: colors::Painted, part: usize, back: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1012,7 +1026,10 @@ pub struct PickRow {
     pub label: String,
     pub detail: String,
     pub ready: Ready,
+    pub inks: colors::Inks,
 }
+
+impl Default for PickRow { fn default() -> Self { Self { label: String::new(), detail: String::new(), ready: Ok(()), inks: colors::Inks::None } } }
 
 /// A run waiting on a [`Prompt`]: its file as it was, and its statements (bytes and text).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1284,6 +1301,8 @@ struct Told {
 }
 
 pub struct Sql {
+    /// The series, bars and slices an open list of colours names.
+    parts: Vec<String>,
     config: Settings,
     consoles: PathBuf,
     connections: Vec<Connection>,
@@ -1436,6 +1455,7 @@ impl Sql {
         let (outbox, inbox) = async_channel::unbounded();
         let notice = problems.first().map(|p| format!("connections: {p}"));
         let sql = Self {
+            parts: Vec::new(),
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), disconnected: HashSet::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), layout: layout::Layout::default(), panel_dirty: true,
@@ -1958,9 +1978,14 @@ impl Sql {
                 if *command == Command::ShowChart && s.plot.is_some() { return Err("The chart is shown"); }
                 if s.chart.is_some() { Ok(()) } else { chart::chartable(&s.rows) }
             }
+            Command::ChooseColors | Command::ChooseInk(_) => {
+                let (plot, chart) = shown.and_then(|s| Some((s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
+                if let Command::ChooseInk(i) = command && *i >= plot.parts().len() { return Err("There is no such series"); }
+                if chart.colored() { Ok(()) } else { Err("A number alone has no colors") }
+            }
             Command::ShowTable => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("The table is shown"),
             Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
-            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) => {
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. } => {
                 let (s, plot, chart) = shown.and_then(|s| Some((s, s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
                 chart.setting_ready(command, &s.rows, plot)
             }
@@ -2406,7 +2431,7 @@ impl Sql {
                 if command == Command::ChooseChartKind { self.choose_chart_kind(false, editor.session()); }
             }
             Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
-            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) => {
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. } => {
                 self.with_shown(editor.session(), |s| {
                     let Some(chart) = &mut s.chart else { return };
                     chart.set(&command);
@@ -2414,6 +2439,8 @@ impl Sql {
                 });
                 self.rewrite_chart(editor);
             }
+            Command::ChooseColors => self.choose_colors(colors::Painted::Shown, editor.session()),
+            Command::ChooseInk(part) => self.choose_ink(part, editor.session()),
             Command::ShowTable => self.with_shown(editor.session(), |s| s.plot = None),
             Command::ExportResult => {
                 let file = active_file(editor.session()).unwrap_or_default();
@@ -3405,7 +3432,7 @@ impl Sql {
             Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
             Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
             Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
-            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets | PickKind::ChartKind { .. } | PickKind::DashCharts | PickKind::Dashboards) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
+            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets | PickKind::ChartKind { .. } | PickKind::DashCharts | PickKind::Dashboards | PickKind::Colors(_) | PickKind::Ink { .. }) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
             Some(Dialog::Commands { filter, .. }) => Ok((TextField::MenuFilter, filter.as_str(), true)),
             Some(Dialog::Prompt(p)) => match p.fields.get(p.focus) {
                 Some(f) if f.choices.is_empty() => Ok((TextField::Prompt(p.focus), f.value.as_str(), true)),

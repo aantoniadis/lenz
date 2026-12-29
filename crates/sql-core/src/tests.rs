@@ -887,11 +887,11 @@ fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table
     f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
     let (_, rows, selected) = f.sql.choices(&f.editor).unwrap();
     let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(labels, ["Kind: ‹ Histogram ›", "X: ‹ — ›", "Series: ‹ none ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Done"]);
+    assert_eq!(labels, ["Kind: ‹ Histogram ›", "X: ‹ — ›", "Series: ‹ none ›", "Colors: ‹ Theme ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Done"]);
     assert_eq!(selected, 0);
-    assert_eq!(rows[5].1, Err(chart::NOT_NUMERIC));
+    assert_eq!(rows[6].1, Err(chart::NOT_NUMERIC));
     let before = f.sql.dialog().cloned();
-    assert_eq!(f.sql.run(Command::MenuPick(5), &mut f.editor), Err(chart::NOT_NUMERIC));
+    assert_eq!(f.sql.run(Command::MenuPick(6), &mut f.editor), Err(chart::NOT_NUMERIC));
     assert_eq!(f.sql.dialog().cloned(), before);
     f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::MenuCycle(true), &mut f.editor), Err("A histogram bins its Y columns"));

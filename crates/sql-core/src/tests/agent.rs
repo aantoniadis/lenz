@@ -357,6 +357,20 @@ impl Fixture {
 const MANY: &str = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 1200) select x, x % 3 as part, x * 1.5 as total from c";
 
 #[test]
+fn an_answer_has_the_colours_asked_for() {
+    let mut f = fixture(&[("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    let mut given = json!({ "id": "totals", "title": "Totals", "sql": "select customer_id, sum(total) as total from orders group by 1", "chart": { "kind": "bar", "x": "customer_id", "colors": "color_blind_safe", "color": { "total": "Red" } } });
+    let (said, refused) = f.ask(&agent, "show_result", given.clone());
+    assert!(!refused, "{said}");
+    f.shows();
+    assert!(f.text().contains(", colors color-blind-safe, color total red\n"), "{}", f.text());
+    given["chart"]["color"] = json!({ "total": "reddish" });
+    let (said, refused) = f.ask(&agent, "show_result", given);
+    assert!(refused && said.contains("`chart.color` of total: name a color"), "{said}");
+}
+
+#[test]
 fn an_answer_opens_as_a_chart_beside_its_sql_with_what_was_run_before_it() {
     let mut f = fixture(&[("Shop", SHOP)]);
     let agent = f.agent("Shop");

@@ -416,6 +416,10 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("a series of cities", Step::Click("chart-series-back", Command::ChartSeries(Some(2)))),
         ("stacked", Step::Click("chart-stack-next", Command::ChartStack(sql_core::chart::Stack::Stacked))),
         ("stacked to 100%", Step::Click("chart-stack-next", Command::ChartStack(sql_core::chart::Stack::Percent))),
+        ("the colours of a series by its name", Step::Click("chart-part-0", Command::ChooseInk(0))),
+        ("red", Step::Keys("r e d enter", vec![key(KeyCode::Char('r')), key(KeyCode::Char('e')), key(KeyCode::Char('d')), key(KeyCode::Enter)])),
+        ("the list of colours", Step::Keys("f7 c h a r t space c o l enter", std::iter::once(KeyCode::F(7)).chain("chart col".chars().map(KeyCode::Char)).chain([KeyCode::Enter]).map(key).collect())),
+        ("a cool palette", Step::Keys("c o o enter", vec![key(KeyCode::Char('c')), key(KeyCode::Char('o')), key(KeyCode::Char('o')), key(KeyCode::Enter)])),
         ("areas", Step::Kind("chart-kind-area", Kind::Area)),
         ("a heatmap", Step::Kind("chart-kind-heatmap", Kind::Heatmap)),
         ("a pie", Step::Kind("chart-kind-pie", Kind::Pie)),
@@ -1000,11 +1004,13 @@ fn a_dashboard_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     crate::tests::screen(&mut tui, 160, 48);
     use KeyCode as K;
     let (none, shift, ctrl) = (KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::CONTROL);
-    let steps: [(&str, Keys); 26] = [
+    let steps: [(&str, Keys); 32] = [
         ("right", vec![(K::Right, none)]), ("down", vec![(K::Down, none)]), ("home", vec![(K::Home, none)]), ("enter", vec![(K::Enter, none)]), ("right", vec![(K::Right, none)]), ("right", vec![(K::Right, none)]),
         ("space", vec![(K::Char(' '), none)]), ("r", vec![(K::Char('r'), none)]), ("escape", vec![(K::Esc, none)]), ("escape", vec![(K::Esc, none)]),
         ("e", vec![(K::Char('e'), none)]), ("-", vec![(K::Char('-'), none)]), ("shift-down", vec![(K::Down, shift)]), ("+", vec![(K::Char('+'), none)]), (">", vec![(K::Char('>'), none)]), ("b", vec![(K::Char('b'), none)]), ("s", vec![(K::Char('s'), none)]), ("delete", vec![(K::Delete, none)]),
         ("ctrl-z", vec![(K::Char('z'), ctrl)]), ("ctrl-y", vec![(K::Char('y'), ctrl)]), ("ctrl-z", vec![(K::Char('z'), ctrl)]), ("escape", vec![(K::Esc, none)]),
+        ("c", vec![(K::Char('c'), none)]), ("down down down enter", vec![(K::Down, none), (K::Down, none), (K::Down, none), (K::Enter, none)]),
+        ("e", vec![(K::Char('e'), none)]), ("c", vec![(K::Char('c'), none)]), ("s p a enter r e d enter", "spa\nred\n".chars().map(|c| (if c == '\n' { K::Enter } else { K::Char(c) }, none)).collect()), ("escape escape", vec![(K::Esc, none), (K::Esc, none)]),
         ("t", vec![(K::Char('t'), none)]), ("f6", vec![(K::F(6), none)]), ("t", vec![(K::Char('t'), none)]), ("ctrl-s", vec![(K::Char('s'), ctrl)]),
     ];
     for (n, (gui_key, tui_key)) in steps.into_iter().enumerate() {

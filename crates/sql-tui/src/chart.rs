@@ -136,8 +136,8 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
         put(buf, next_at, " ›", style(fg, bg));
         at.push((back_at, back));
         // The kind's name lists them all; › steps on, as for the others.
-        if setting == chart::Setting::Kind {
-            at.push((name_at, Command::ChooseChartKind));
+        if let Some(list) = setting.list() {
+            at.push((name_at, list));
             at.push((next_at, next));
         } else {
             at.push((Rect { width: name_at.width + 2, ..name_at }, next));
@@ -184,6 +184,7 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
         for (line, (n, name)) in (chip_row + 1..area.height).zip(legend) {
             let cell = Rect { x: area.x + 1, width: area.width - 1, ..row(area, line) };
             put(buf, cell, "■", style(plot.color(p, n), bg));
+            at.push((cell, Command::ChooseInk(n)));
             put(buf, Rect { x: cell.x + 2, width: cell.width.saturating_sub(2), ..cell }, &clip(&name, usize::from(cell.width.saturating_sub(2))), style(p.fg, bg));
         }
     }
@@ -594,7 +595,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<
         let x = area.right() - scale_w;
         put(buf, Rect { x, width: lo.width() as u16, ..row(area, 0) }, &lo, dim);
         for n in 0..8 {
-            let shade = g.color(p, g.range.0 + (g.range.1 - g.range.0) * f64::from(n) / 7.0);
+            let shade = plot.shade(p, g.range.0 + (g.range.1 - g.range.0) * f64::from(n) / 7.0);
             buf[(x + lo.width() as u16 + 1 + n, area.y)].set_symbol(" ").set_bg(Color::from_u32(shade));
         }
         put(buf, Rect { x: x + lo.width() as u16 + 10, width: hi.width() as u16, ..row(area, 0) }, &hi, dim);
@@ -605,7 +606,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<
         put(buf, Rect { x: area.x + 1 + label_w - text.width() as u16, y, width: text.width() as u16, height: 1 }, &text, dim);
         for (n, cell) in cells.iter().take(columns).enumerate() {
             let Some(cell) = cell else { continue };
-            let shade = g.color(p, cell.value);
+            let shade = plot.shade(p, cell.value);
             // A column free between cells wide enough.
             let over = hover == Some(Spot::Cell(n, *first + line));
             let place = Rect { x: at.x + n as u16 * width, y, width: if width > 2 { width - 1 } else { width }, height: band };

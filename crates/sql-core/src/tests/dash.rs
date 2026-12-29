@@ -322,3 +322,53 @@ fn a_dashboard_is_made_filled_and_refreshed_by_itself() {
     assert!(board(&f).problem.as_ref().unwrap().starts_with("Line 3") && board(&f).plot(0).is_some());
     let _ = Shape::Axes;
 }
+
+#[test]
+fn a_dashboard_and_each_chart_have_colours_and_a_country_keeps_its_own_everywhere() {
+    use crate::colors::{Colors, Hue, Inks};
+    let mut f = shop(PAGE);
+    let inks = |f: &Fixture, i: usize, name: &str| { let p = board(f).plot(i).unwrap(); p.inks(p.parts().iter().position(|n| n == name).unwrap()) };
+    assert_eq!(inks(&f, 0, "Spain"), Inks::Of(Colors::Theme, 1));
+    // One palette for the page, from its list.
+    does(&mut f, Dash::Colors);
+    let (title, rows, at) = f.sql.pick(&f.editor).unwrap();
+    assert_eq!((title.as_str(), at, rows[3].label.as_str(), rows[3].inks), ("Dashboard Colors", 0, "Warm", Inks::All(Colors::Warm)));
+    assert!(rows.iter().any(|r| r.label == "Greece") && rows.iter().any(|r| r.label == "orders"), "{rows:?}");
+    f.sql.run(Command::MenuPick(3), &mut f.editor).unwrap();
+    read(&mut f);
+    assert_eq!((f.sql.dialog(), inks(&f, 0, "Spain"), inks(&f, 2, "amount")), (None, Inks::Of(Colors::Warm, 1), Inks::Of(Colors::Warm, 0)));
+    // Greece is red on the whole page, and the list is there for the next.
+    does(&mut f, Dash::Colors);
+    let greece = f.sql.pick(&f.editor).unwrap().1.iter().position(|r| r.label == "Greece").unwrap();
+    f.sql.run(Command::MenuPick(greece), &mut f.editor).unwrap();
+    let (title, rows, _) = f.sql.pick(&f.editor).unwrap();
+    assert_eq!((title.as_str(), rows[8].label.as_str(), rows[10].ready.is_err()), ("Color of Greece", "Red", true));
+    f.sql.run(Command::MenuPick(8), &mut f.editor).unwrap();
+    let (_, rows, at) = f.sql.pick(&f.editor).unwrap();
+    assert_eq!((rows[at].label.as_str(), rows[at].detail.as_str(), rows[at].inks), ("Greece", "Red", Inks::One(Hue::Red)));
+    f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
+    // The first chart has its own palette here, where Greece stays red until it says otherwise.
+    does(&mut f, Dash::Select(0));
+    does(&mut f, Dash::TileColors);
+    let (title, rows, at) = f.sql.pick(&f.editor).unwrap();
+    assert_eq!((title.as_str(), rows[at].label.as_str(), rows[at].detail.as_str(), rows[5].label.as_str()), ("Chart Colors", "Dashboard's Colors", "Warm", "Cool"));
+    f.sql.run(Command::MenuPick(5), &mut f.editor).unwrap();
+    assert_eq!((inks(&f, 0, "Spain"), inks(&f, 0, "Greece"), inks(&f, 2, "amount")), (Inks::Of(Colors::Cool, 1), Inks::One(Hue::Red), Inks::Of(Colors::Warm, 0)));
+    // A colour of one's own is typed.
+    does(&mut f, Dash::TileColors);
+    f.sql.run(Command::MenuPick(greece + 1), &mut f.editor).unwrap();
+    for c in "#0a66c2".chars() { f.sql.run(Command::Edit(FieldEdit::Insert(c.to_string())), &mut f.editor).unwrap(); }
+    assert_eq!(f.sql.pick(&f.editor).unwrap().1.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["#0a66c2"]);
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
+    assert_eq!(inks(&f, 0, "Greece"), Inks::One(Hue::Own(0x0a66c2)));
+    let said = text(&f);
+    assert!(said.contains("colors = \"warm\"\ncolor = { Greece = \"red\" }") && said.contains("height = 10\ncolors = \"cool\"\ncolor = { Greece = \"#0a66c2\" }"), "{said}");
+    for _ in 0..4 { does(&mut f, Dash::Undo); read(&mut f); }
+    assert_eq!((text(&f).as_str(), inks(&f, 0, "Greece")), (PAGE, Inks::Of(Colors::Theme, 0)));
+    // A table has none.
+    does(&mut f, Dash::EditLayout);
+    does(&mut f, Dash::Show);
+    read(&mut f);
+    assert_eq!(f.sql.ready(&Command::Dash(Dash::TileColors), &f.editor), Err("Only a chart has colors"));
+}

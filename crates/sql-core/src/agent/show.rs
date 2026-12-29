@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::*;
-use crate::{Results, answer::{Answer as Shown, CHECKS, Check}, chart::{Kind as Draws, Measure, Stack, TOPS}, dates::Period, group::Aggregate,
+use crate::{Results, answer::{Answer as Shown, CHECKS, Check}, chart::{Kind as Draws, Measure, Stack, TOPS}, colors::{Colors, Hue}, dates::Period, group::Aggregate,
     saved::{self, Named, SORTS, Wish}, statement::{MAX_KEPT, Statement}};
 
 /// The Agent Console's file name.
@@ -45,6 +45,8 @@ Give a chart when the answer is a trend, a comparison or a distribution, and let
                 "sort": { "enum": words(SORTS.map(|s| s.0.to_owned()).to_vec()), "description": "The order of bars." },
                 "top": { "enum": TOPS, "description": "Only the greatest so many, the rest as Other." },
                 "stack": { "enum": words(STACKS.map(|s| s.0.to_owned()).to_vec()) },
+                "colors": { "enum": words(Colors::ALL.map(|c| word(c.label())).to_vec()), "description": "The palette. Leave it out unless the user asked." },
+                "color": { "type": "object", "additionalProperties": { "type": "string" }, "description": "A color for one series, bar column or slice by its name, as { \"Greece\": \"red\", \"Other\": \"gray\" }: blue, orange, teal, yellow, pink, green, purple, red, gray or #rrggbb. Only to point one out, or when asked." },
             } },
         } }),
         snippet: "Show the user a query's result as a table or a chart in Lenz SQL",
@@ -88,6 +90,11 @@ fn wish(given: &Json) -> Result<Wish, String> {
             "by" => wish.by = Some(one(name, given, Period::ALL.map(|p| (word(p.label()), p)))?),
             "sort" => wish.sort = Some(one(name, given, SORTS.map(|(w, s)| (w.to_owned(), s)))?),
             "stack" => wish.stack = Some(one(name, given, STACKS.map(|(w, s)| (w.to_owned(), s)))?),
+            "colors" => wish.colors = Some(one(name, given, Colors::ALL.map(|c| (word(c.label()), c)))?),
+            "color" => for (part, hue) in given.as_object().ok_or("`chart.color` is an object: a series' name and its color.")? {
+                let hue = hue.as_str().and_then(Hue::parse).ok_or_else(|| format!("`chart.color` of {}: name a color, such as red, or write it as #1a73e8.", one_line(part)))?;
+                crate::colors::set(&mut wish.inks, part, Some(hue));
+            },
             "top" => wish.top = Some(given.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| TOPS.contains(n)).ok_or_else(|| format!("`chart.top` is one of {TOPS:?}."))?),
             other => return Err(format!("`chart` has no {other}.")),
         }

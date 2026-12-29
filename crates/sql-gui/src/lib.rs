@@ -13,7 +13,7 @@ use gpui::{
     WindowHandle, WindowOptions, div, point, prelude::*, px,
 };
 use lenz_content::{appearance::FontPreferences, theme::{Palette, mix}, tree::Row};
-use sql_core::PickKind;
+use sql_core::{PickKind, colors::Inks};
 use lenz_gpui::{color, tree, ui::{self, Look}};
 use lenz_content::field_edit::{Command as FieldEdit, Cursor};
 use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Field, Form, GridMove, Move, Probe, Results, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
@@ -1405,6 +1405,10 @@ impl SqlWindow {
     /// A list dialog's rows with a dimmed detail on the right: each clickable, the selected one kept in view.
     fn pick_list(&self, rows: Vec<sql_core::PickRow>, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let dim = color(palette.dim);
+        // The names stand under each other, whatever number of colours is before them.
+        let most = rows.iter().map(|r| r.inks.list(palette).len()).max().unwrap_or(0);
+        let swatches = |inks: Inks| div().flex().flex_none().items_center().gap(px(1.0)).min_w(px(self.k(12.0) * most as f32))
+            .children(inks.list(palette).into_iter().map(|c| div().size(px(self.k(11.0))).flex_none().rounded_sm().bg(color(c))));
         let items = rows.into_iter().enumerate().map(|(i, row)| div()
             .id(("pick", i))
             .debug_selector(move || format!("pick-{i}"))
@@ -1417,6 +1421,7 @@ impl SqlWindow {
             .when(i == selected, |r| r.bg(color(lenz_gpui::popup::selected(palette))))
             .when(row.ready.is_err(), |r| r.text_color(dim))
             .hover(|r| r.bg(color(palette.selected_bg)))
+            .when(most > 0, |r| r.child(swatches(row.inks)))
             .child(div().flex_none().whitespace_nowrap().child(row.label))
             .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_color(dim).text_size(self.small())
                 .child(match row.ready { Err(why) => why.to_owned(), Ok(()) => row.detail }))

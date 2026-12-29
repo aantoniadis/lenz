@@ -14,8 +14,12 @@
 //! file = "../consoles/shop/charts/Orders.sql"
 //! place = "below"
 //! ```
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Table, value};
+
+use crate::colors::{Colors, Hue, Named};
 
 /// The table that makes a TOML file a dashboard.
 pub const HEAD: &str = "lenz-dashboard";
@@ -80,6 +84,9 @@ pub struct Tile {
     pub height: u16,
     pub place: Place,
     pub show: Show,
+    /// Its own colours here; `None`: the chart's, else the dashboard's.
+    pub colors: Option<Colors>,
+    pub inks: Named,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -109,6 +116,10 @@ pub struct Sheet {
     pub title: String,
     /// Minutes between readings while it is in front.
     pub refresh: Option<u16>,
+    /// The colours of the charts with none of their own.
+    pub colors: Colors,
+    /// The same in every chart, but one that says otherwise.
+    pub inks: Named,
     pub parameters: Vec<Parameter>,
     pub tiles: Vec<Tile>,
 }
@@ -124,13 +135,13 @@ struct RawFile {
 }
 
 #[derive(Deserialize)]
-struct RawHead { title: Option<String>, refresh: Option<i64> }
+struct RawHead { title: Option<String>, refresh: Option<i64>, #[serde(default)] colors: Colors, #[serde(default)] color: BTreeMap<String, Hue> }
 
 #[derive(Deserialize)]
 struct RawParameter { name: String, #[serde(default)] kind: Takes, #[serde(default)] values: Vec<toml::Value>, value: Option<toml::Value> }
 
 #[derive(Deserialize)]
-struct RawTile { file: Option<String>, text: Option<String>, title: Option<String>, connection: Option<String>, width: Option<i64>, height: Option<i64>, #[serde(default)] place: Place, #[serde(default)] show: Show }
+struct RawTile { file: Option<String>, text: Option<String>, title: Option<String>, connection: Option<String>, width: Option<i64>, height: Option<i64>, #[serde(default)] place: Place, #[serde(default)] show: Show, colors: Option<Colors>, #[serde(default)] color: BTreeMap<String, Hue> }
 
 /// Whether `text` says it is a dashboard, before it is read as one.
 pub fn is_dashboard(text: &str) -> bool { text.lines().any(|l| l.trim_start().strip_prefix('[').and_then(|l| l.trim_start().strip_prefix(HEAD)).is_some_and(|l| l.trim_start().starts_with(']'))) }
@@ -147,11 +158,13 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
     Ok(Sheet {
         title: raw.head.title.unwrap_or_default(),
         refresh: raw.head.refresh.and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0),
+        colors: raw.head.colors,
+        inks: raw.head.color.into_iter().collect(),
         parameters: raw.parameter.into_iter().map(|p| Parameter { name: p.name, takes: p.kind, values: p.values.into_iter().map(plain).collect(), value: p.value.map(plain).unwrap_or_default() }).collect(),
         tiles: raw.chart.into_iter().map(|t| {
             let height = if t.file.is_none() { TEXT_HEIGHT } else { HEIGHT };
             Tile { width: within(t.width, WIDTH.into(), MIN_WIDTH.into(), COLUMNS.into()) as u8, height: within(t.height, height.into(), HEIGHTS.0.into(), HEIGHTS.1.into()) as u16,
-                file: t.file, text: t.text, title: t.title, connection: t.connection, place: t.place, show: t.show }
+                file: t.file, text: t.text, title: t.title, connection: t.connection, place: t.place, show: t.show, colors: t.colors, inks: t.color.into_iter().collect() }
         }).collect(),
     })
 }
@@ -204,6 +217,10 @@ pub enum Change {
     Add { file: String, connection: Option<String> },
     Text(usize, String),
     Refresh(Option<u16>),
+    /// The palette of the chart at a place, or of the whole dashboard.
+    Colors(Option<usize>, Option<Colors>),
+    /// The colour of a part named so, there or in the whole dashboard.
+    Ink(Option<usize>, String, Option<Hue>),
     Values(Vec<Parameter>),
 }
 
@@ -277,6 +294,18 @@ pub fn changed(text: &str, change: &Change) -> Option<String> {
             let head = doc.get_mut(HEAD)?.as_table_mut()?;
             match minutes { Some(n) => put(head, "refresh", value(i64::from(*n))), None => { head.remove("refresh"); } }
         }
+        Change::Colors(tile, colors) => {
+            let table = held(&mut doc, *tile)?;
+            // The theme's are a dashboard's without a word.
+            match colors.filter(|c| tile.is_some() || *c != Colors::Theme) { Some(c) => put(table, "colors", value(c.word())), None => { table.remove("colors"); } }
+        }
+        Change::Ink(tile, part, hue) => {
+            let table = held(&mut doc, *tile)?;
+            if table.get("color").is_none() { if hue.is_none() { return Some(text.to_owned()); } table.insert("color", value(toml_edit::InlineTable::new())); }
+            let inks = table.get_mut("color")?.as_table_like_mut()?;
+            match hue { Some(hue) => { inks.insert(part, value(hue.word())); } None => { inks.remove(part); } }
+            if inks.is_empty() { table.remove("color"); }
+        }
         Change::Values(parameters) => {
             for p in parameters {
                 let list = doc.entry("parameter").or_insert_with(|| Item::ArrayOfTables(toml_edit::ArrayOfTables::new())).as_array_of_tables_mut()?;
@@ -295,6 +324,11 @@ pub fn changed(text: &str, change: &Change) -> Option<String> {
         }
     }
     Some(doc.to_string())
+}
+
+/// The table of the chart at `tile`, or the dashboard's own.
+fn held(doc: &mut DocumentMut, tile: Option<usize>) -> Option<&mut Table> {
+    match tile { Some(i) => doc.get_mut("chart")?.as_array_of_tables_mut()?.get_mut(i), None => doc.get_mut(HEAD)?.as_table_mut() }
 }
 
 fn word<'a>(table: &'a Table, key: &str) -> Option<&'a str> { table.get(key)?.as_str() }
@@ -349,7 +383,7 @@ mod tests {
 
     #[test]
     fn charts_never_overlap_and_stay_on_the_page() {
-        let tile = |width, height, place| Tile { file: None, text: None, title: None, connection: None, width, height, place, show: Show::Chart };
+        let tile = |width, height, place| Tile { file: None, text: None, title: None, connection: None, width, height, place, show: Show::Chart, colors: None, inks: Vec::new() };
         let sheet = parse(SHOP).unwrap();
         let at = |narrow| slots(&sheet.tiles, narrow, 1).into_iter().map(|s| (s.x, s.width, s.y, s.height)).collect::<Vec<_>>();
         assert_eq!(at(false), [(0, 7, 0, 15), (0, 7, 16, 13), (7, 5, 0, 13), (0, 6, 30, 4)]);
@@ -365,6 +399,27 @@ mod tests {
                     assert!(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height < b.y || b.y + b.height < a.y, "{n}: {a:?} {b:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn colours_are_kept_for_the_page_and_for_a_place() {
+        let mut t = SHOP.to_owned();
+        let mut to = |change| { t = changed(&t, &change).unwrap(); t.clone() };
+        to(Change::Colors(None, Some(Colors::Warm)));
+        to(Change::Ink(None, "Greece".into(), Some(Hue::Red)));
+        to(Change::Colors(Some(1), Some(Colors::Theme)));
+        to(Change::Ink(Some(1), "New \"York\"".into(), Some(Hue::Own(0x0a66c2))));
+        let set = to(Change::Ink(Some(1), "Greece".into(), Some(Hue::Gray)));
+        assert!(set.contains("more = 1\ncolors = \"warm\"\ncolor = { Greece = \"red\" }\n"), "{set}");
+        let sheet = parse(&set).unwrap();
+        assert_eq!((sheet.colors, sheet.inks, sheet.tiles[0].colors), (Colors::Warm, vec![("Greece".to_owned(), Hue::Red)], None));
+        assert_eq!((sheet.tiles[1].colors, &sheet.tiles[1].inks), (Some(Colors::Theme), &vec![("Greece".to_owned(), Hue::Gray), ("New \"York\"".to_owned(), Hue::Own(0x0a66c2))]));
+        for c in [Change::Colors(None, Some(Colors::Theme)), Change::Ink(None, "Greece".into(), None), Change::Ink(None, "Nowhere".into(), None), Change::Colors(Some(1), None), Change::Ink(Some(1), "Greece".into(), None), Change::Ink(Some(1), "New \"York\"".into(), None)] { to(c); }
+        assert_eq!(t, SHOP);
+        for (wrong, says) in [("colors = \"warmish\"", "warmish"), ("color = { a = \"bluish\" }", "“bluish” is no color")] {
+            let said = parse(&SHOP.replace("more = 1", wrong)).unwrap_err();
+            assert!(said.starts_with("Line ") && said.contains(says), "{said}");
         }
     }
 

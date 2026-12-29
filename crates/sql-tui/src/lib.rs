@@ -1841,13 +1841,20 @@ impl App {
                 let Some((title, rows, at)) = self.sql.pick(session) else { return };
                 // One line a row, cut to the box: a click finds its row by its line.
                 let dim = |st: Style| st.fg(Color::from_u32(p.dim));
+                // The names stand under each other, whatever number of colours is before them.
+                let most = rows.iter().map(|r| r.inks.list(p).len()).max().unwrap_or(0);
                 let lines: Vec<Line> = rows.iter().enumerate().map(|(i, r)| {
                     let st = if i == at { selected } else { base };
+                    let inks = r.inks.list(p);
+                    let mut spans: Vec<_> = inks.iter().map(|c| ratatui::text::Span::styled("■", st.fg(Color::from_u32(*c)))).collect();
+                    if most > 0 { spans.push(ratatui::text::Span::styled(" ".repeat(most + 1 - inks.len()), st)); }
+                    let width = width.saturating_sub(if most > 0 { most + 1 } else { 0 });
                     let (st, about) = match r.ready { Ok(()) => (st, r.detail.as_str()), Err(why) => (dim(st), why) };
                     let label = clip(&r.label, width).into_owned();
                     let room = width.saturating_sub(label.width() + 2);
                     let about = if about.is_empty() || room < 4 { String::new() } else { format!("  {}", clip(about, room)) };
-                    Line::from(vec![ratatui::text::Span::styled(label, st), ratatui::text::Span::styled(about, dim(st))])
+                    spans.extend([ratatui::text::Span::styled(label, st), ratatui::text::Span::styled(about, dim(st))]);
+                    Line::from(spans)
                 }).collect();
                 let keys: &[(&str, &str)] = match pk.kind {
                     PickKind::Snippets => &[("Enter", "inserts"), ("Del", "removes"), ("↑↓", "choose"), ("Esc", "closes")],

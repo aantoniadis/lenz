@@ -200,7 +200,7 @@ impl SqlWindow {
                 .text_color(if on { color(pal.fg) } else { faint })
                 .child(caption(label).w(px(font_size * 3.6)).flex_none())
                 .child(step("back", "‹".into(), back, cx))
-                .child(step("name", shown, next.clone(), cx))
+                .child(step("name", shown, setting.list().unwrap_or_else(|| next.clone()), cx))
                 .child(step("next", "›".into(), next, cx))
         };
         let mut pickers: Vec<Div> = pickers.into_iter().map(|(setting, p, on)| picker(setting, p, on, cx)).collect();
@@ -242,7 +242,9 @@ impl SqlWindow {
         // A series column's values each get a colour: listed under the Y columns. A pie lists its slices beside it.
         let names = if plot.shape == Shape::Axes { plot.legend(&c) } else { Vec::new() };
         let legend = (!names.is_empty()).then(|| div().flex_none().flex().flex_col().children(names.into_iter().map(|(i, name)| {
-            div().flex().flex_row().items_center().gap_2().px_1().whitespace_nowrap().overflow_hidden()
+            div().id(("chart-part", i)).debug_selector(move || format!("chart-part-{i}")).rounded_sm().cursor_pointer().hover(move |d| d.bg(color(hover)))
+                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChooseInk(i), window, cx)))
+                .flex().flex_row().items_center().gap_2().px_1().whitespace_nowrap().overflow_hidden()
                 .child(div().size(px(10.0)).flex_none().rounded_sm().bg(color(plot.color(&pal, i))))
                 .child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(name))
         })));
@@ -383,6 +385,7 @@ fn picker_id(setting: chart::Setting) -> &'static str {
         chart::Setting::By => "chart-by",
         chart::Setting::Sort => "chart-sort",
         chart::Setting::Top => "chart-top",
+        chart::Setting::Colors => "chart-colors",
     }
 }
 
@@ -884,7 +887,7 @@ fn paint_grid(b: &mut Brush, plot: &Plot, g: &Grid, shown: Option<chart::Hover>,
     b.text_to(scale_x - char_w * 0.6, area.top, &lo, pal.dim);
     b.text(scale_x + scale + char_w * 0.6, area.top, &hi, pal.dim);
     for n in 0..24 {
-        let shade = g.color(pal, g.range.0 + (g.range.1 - g.range.0) * f64::from(n) / 23.0);
+        let shade = plot.shade(pal, g.range.0 + (g.range.1 - g.range.0) * f64::from(n) / 23.0);
         b.fill(scale_x + n as f32 * scale / 24.0, area.top + line_h * 0.25, scale / 24.0 + 0.5, line_h * 0.5, shade);
     }
     let gap = if width > 10.0 { 2.0 } else { 0.0 };
@@ -895,7 +898,7 @@ fn paint_grid(b: &mut Brush, plot: &Plot, g: &Grid, shown: Option<chart::Hover>,
         b.text_to(left - char_w * 0.6, y + (band - line_h) / 2.0, &name, if over.is_some_and(|o| o.1 == *first + line) { pal.fg } else { pal.dim });
         for (n, cell) in cells.iter().take(columns).enumerate() {
             let Some(cell) = cell else { continue };
-            let shade = g.color(pal, cell.value);
+            let shade = plot.shade(pal, cell.value);
             let shade = if b.left_out(Spot::Cell(n, *first + line)) { mix(pal.bg, shade, FADED) } else { shade };
             let x = left + n as f32 * width;
             if over == Some((n, *first + line)) { b.fill(x - 1.0, y - 1.0, width - gap + 2.0, band, pal.fg); }

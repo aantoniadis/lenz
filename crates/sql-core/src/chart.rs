@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 use lenz_content::theme::{Palette, mix};
 
-use crate::{Command, dates::{Period, civil, date, local}, group::{Aggregate, aggregate, group}, result::{Column, Rows, Value}};
+use crate::{Command, colors::{Colors, Hue, Inks, Named}, dates::{Period, civil, date, local}, group::{Aggregate, aggregate, group}, result::{Column, Rows, Value}};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -154,6 +154,9 @@ pub struct Chart {
     pub aside: Option<(usize, usize)>,
     /// Periods the X axis reaches over at least, by number: the charts of a dashboard share theirs.
     pub span: Option<(i64, i64)>,
+    pub colors: Colors,
+    /// The series, bars and slices with a colour of their own.
+    pub inks: Named,
 }
 
 /// A setting stepped through its choices; the Y columns are ticked instead.
@@ -167,6 +170,18 @@ pub enum Setting {
     By,
     Sort,
     Top,
+    Colors,
+}
+
+impl Setting {
+    /// The command that lists its choices, where a list says more than their names.
+    pub fn list(self) -> Option<Command> {
+        match self {
+            Setting::Kind => Some(Command::ChooseChartKind),
+            Setting::Colors => Some(Command::ChooseColors),
+            Setting::X | Setting::Series | Setting::Stack | Setting::Value | Setting::By | Setting::Sort | Setting::Top => None,
+        }
+    }
 }
 
 /// A setting as both adapters show it: its choice, and the commands of the ones before and after.
@@ -251,6 +266,8 @@ pub struct Grid {
     /// By line, then X place.
     pub cells: Vec<Vec<Option<Cell>>>,
     pub range: (f64, f64),
+    /// The column its values are of.
+    pub of: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -311,6 +328,9 @@ pub struct Plot {
     pub period: Option<Period>,
     /// Which of the theme's series colours each series or slice has, where it is not its place's.
     pub tint: Vec<usize>,
+    pub colors: Colors,
+    /// The parts with a colour of their own.
+    pub own: Vec<Option<Hue>>,
     /// Its titles stand beside it already: only the names of two Y axes are drawn.
     pub bare: bool,
     /// The number of the first period on X.
@@ -561,6 +581,7 @@ impl Chart {
             Command::ChartBy(_) if !plot.dates => Err(NO_DATES),
             Command::ChartSort(_) | Command::ChartTop(_) if !self.kind.uses().contains(&Setting::Sort) => Err(NOT_USED),
             Command::ChartSort(_) | Command::ChartTop(_) if plot.period.is_some() => Err(NO_CATEGORIES),
+            Command::ChartColors(_) | Command::ChartInk { .. } if !self.colored() => Err(NOT_USED),
             _ => Ok(()),
         }
     }
@@ -570,13 +591,15 @@ impl Chart {
         match command {
             Command::ChartKind(kind) => self.set_kind(*kind),
             Command::ChartX(x) => self.set_x(*x),
-            Command::ChartSeries(series) => self.series = *series,
+            Command::ChartSeries(series) => { self.series = *series; self.inks.clear(); }
             Command::ChartY(y) => self.toggle_y(*y),
             Command::ChartValue(value) => self.value = *value,
             Command::ChartBy(by) => self.by = *by,
             Command::ChartSort(sort) => self.sort = *sort,
             Command::ChartTop(top) => self.top = *top,
             Command::ChartStack(stack) => self.stack = *stack,
+            Command::ChartColors(colors) => self.colors = *colors,
+            Command::ChartInk { part, hue } => crate::colors::set(&mut self.inks, part, *hue),
             _ => {}
         }
     }
@@ -588,7 +611,7 @@ impl Chart {
             Setting::Sort | Setting::Top => plot.period.is_none(),
             _ => true,
         };
-        [Setting::Kind, Setting::X].iter().chain(self.kind.uses().iter().filter(fits)).copied().collect()
+        [Setting::Kind, Setting::X].iter().chain(self.kind.uses().iter().filter(fits)).copied().chain(self.colored().then_some(Setting::Colors)).collect()
     }
 
     /// Setting `setting` with its choice and the ones beside it, the last followed by the first.
@@ -636,6 +659,10 @@ impl Chart {
                 let now = if self.stacked() == Some(false) { Stack::Stacked } else { self.stack };
                 let (back, next) = beside(self.stacks(), now);
                 Picker { label: "Stack", shown: now.label().to_owned(), back: Command::ChartStack(back), next: Command::ChartStack(next) }
+            }
+            Setting::Colors => {
+                let (back, next) = beside(&Colors::ALL, self.colors);
+                Picker { label: "Colors", shown: self.colors.label().to_owned(), back: Command::ChartColors(back), next: Command::ChartColors(next) }
             }
             Setting::Sort => {
                 let (back, next) = beside(&Sort::ALL, self.sort);
@@ -834,7 +861,7 @@ impl Chart {
                 Ok(s) => Shape::Slices(s),
                 Err(why) => { problem = Some(why); Shape::Axes }
             },
-            Kind::Heatmap => Shape::Grid(grid(&series, names.len())),
+            Kind::Heatmap => Shape::Grid(grid(&series, names.len(), self.plotted().first().and_then(|y| rows.columns().get(*y)).map_or("rows".into(), |c| c.name.clone()))),
             Kind::Number => match headline(&series, &names, period.map(|p| (now + shift.unwrap_or(0.0)) < p.start(first_period + names.len() as i64))) {
                 Some(n) => Shape::Number(n),
                 None => { problem = Some("No value to show"); Shape::Axes }
@@ -843,10 +870,12 @@ impl Chart {
         };
         let axis = if one { Axis::Number } else if categorical || period.is_some() { Axis::Labels(names) } else { read };
         let partial = if rows.truncated { Some(Partial::Bound(rows.len())) } else if rows.more || rows.cut { Some(Partial::Fetched(rows.len())) } else { None };
-        Plot {
+        let mut plot = Plot {
             kind: self.kind, shape, series, axis, x, y: if percent { (0.0, 100.0) } else { nice(pad(y), 5) }, second, percent, plotted, more,
-            more_series: parts.more, value: grouping.then_some(how), period, tint: Vec::new(), bare: false, first: first_period, dates, times, titles: (titles.0, titles.1), partial, shift: shift.unwrap_or(0.0), problem,
-        }
+            more_series: parts.more, value: grouping.then_some(how), period, tint: Vec::new(), colors: Colors::Theme, own: Vec::new(), bare: false, first: first_period, dates, times, titles: (titles.0, titles.1), partial, shift: shift.unwrap_or(0.0), problem,
+        };
+        plot.paint(self.colors, &[&self.inks]);
+        plot
     }
 
     /// The titles of the Y axis, with how its values were made, of the X axis, and of the second Y axis.
@@ -1033,14 +1062,14 @@ fn slices(placed: &Placed, series: &[Series], names: &[String], folded: usize, h
 }
 
 /// The series as lines of `width` cells.
-fn grid(series: &[Series], width: usize) -> Grid {
+fn grid(series: &[Series], width: usize, of: String) -> Grid {
     let mut cells = vec![vec![None; width]; series.len()];
     for (line, s) in cells.iter_mut().zip(series) {
         for (i, (x, y)) in s.points.iter().enumerate() {
             if let Some(cell) = line.get_mut(*x as usize) { *cell = Some(Cell { value: *y, text: full(s.values.get(i).unwrap_or(&Value::Null), *y) }); }
         }
     }
-    Grid { lines: series.iter().map(|s| s.name.clone()).collect(), cells, range: range(series.iter().flat_map(|s| s.points.iter().map(|p| p.1))) }
+    Grid { lines: series.iter().map(|s| s.name.clone()).collect(), cells, range: range(series.iter().flat_map(|s| s.points.iter().map(|p| p.1))), of }
 }
 
 /// The last period's value and its change from the one before, or the only value. A period still `running` is not
@@ -1240,11 +1269,21 @@ impl Plot {
     /// Series or slice `i`'s colour: dim for the one that stands for several.
     pub fn color(&self, palette: &Palette, i: usize) -> u32 {
         let other = match &self.shape { Shape::Slices(s) => s.slices.get(i).is_some_and(|s| s.other), _ => self.series.get(i).is_some_and(|s| s.other) };
-        if other { palette.dim } else { color(palette, self.tint.get(i).copied().unwrap_or(i)) }
+        match self.inks(i) { Inks::Of(..) if other => palette.dim, inks => inks.list(palette).first().copied().unwrap_or(palette.accent) }
+    }
+
+    /// The names of what has a colour of its own to give: series, slices, or a heatmap's values.
+    pub fn parts(&self) -> Vec<String> {
+        match &self.shape {
+            Shape::Slices(s) => s.slices.iter().map(|s| s.name.clone()).collect(),
+            Shape::Axes => self.series.iter().map(|s| s.name.clone()).collect(),
+            Shape::Grid(g) => vec![g.of.clone()],
+            Shape::Number(_) => Vec::new(),
+        }
     }
 
     /// Y column `n`'s colour, where its values have one.
-    pub fn y_color(&self, palette: &Palette, n: usize) -> u32 { if self.shape == Shape::Axes { color(palette, n) } else { palette.fg } }
+    pub fn y_color(&self, palette: &Palette, n: usize) -> u32 { if self.shape == Shape::Axes { self.color(palette, n) } else { palette.fg } }
 }
 
 /// The first line of a chart of `lines` that scrolls, moved by a key; the drawing keeps it where lines are left.
@@ -1275,18 +1314,18 @@ impl Slices {
     }
 }
 
-impl Grid {
-    /// The colour of `value`: from the background to the accent by its place in the range; with values on both sides of
-    /// zero, towards red under it and blue over it, as far as the farther one.
-    pub fn color(&self, palette: &Palette, value: f64) -> u32 {
-        let (lo, hi) = self.range;
+impl Plot {
+    /// The colour of a heatmap's `value`: from the background to the palette's first by its place in the range; with
+    /// values on both sides of zero, towards red under it and blue over it, as far as the farther one.
+    pub fn shade(&self, palette: &Palette, value: f64) -> u32 {
+        let (lo, hi) = if let Shape::Grid(g) = &self.shape { g.range } else { (0.0, 0.0) };
         if lo < 0.0 && hi > 0.0 {
             let far = hi.max(-lo);
             return mix(mix(palette.bg, palette.dim, 0.15), if value < 0.0 { palette.terminal[1] } else { palette.terminal[4] }, (value.abs() / far) as f32);
         }
         // One value alone is the whole range.
         let part = if hi > lo { (value - lo) / (hi - lo) } else { 1.0 };
-        mix(palette.bg, palette.accent, 0.12 + 0.88 * part as f32)
+        mix(palette.bg, self.color(palette, 0), 0.12 + 0.88 * part as f32)
     }
 }
 
@@ -1309,14 +1348,6 @@ fn every(names: &[String], whole: bool, band: f64) -> usize {
 
 /// How many colours there are for series.
 pub const COLORS: usize = 7;
-
-/// Series `i`'s colour from the theme: its accent, then the terminal palette's yellow, blue, green, magenta, red and
-/// cyan, so ordered that neighbours, the last and first included, differ in both bundled themes to readers with a
-/// colour deficiency too.
-pub fn color(palette: &Palette, i: usize) -> u32 {
-    let t = &palette.terminal;
-    [palette.accent, t[3], t[4], t[2], t[5], t[1], t[6]][i % COLORS]
-}
 
 #[cfg(test)]
 mod tests {
@@ -1590,7 +1621,7 @@ mod tests {
     fn settings_step_through_choices_that_apply_and_come_back() {
         let r = orders();
         let mut c = Chart { x: 2, ys: vec![1], ..Chart::default() };
-        assert_eq!(c.settings(&whole(&c, &r)), [Setting::Kind, Setting::X, Setting::Series, Setting::Stack, Setting::Value, Setting::By, Setting::Sort, Setting::Top]);
+        assert_eq!(c.settings(&whole(&c, &r)), [Setting::Kind, Setting::X, Setting::Series, Setting::Stack, Setting::Value, Setting::By, Setting::Sort, Setting::Top, Setting::Colors]);
         // Every step forward and back again is one the chart takes, and the way round ends where it began.
         for setting in c.settings(&whole(&c, &r)) {
             let (start, mut n) = (c.clone(), 0);
@@ -1604,13 +1635,13 @@ mod tests {
                 undone.set(&back);
                 if setting != Setting::X { assert_eq!(undone, from, "{back:?}"); }
                 n += 1;
-                if n > 12 || (c.kind, c.x, c.series, c.value, c.by, c.sort, c.top, c.stack) == (start.kind, start.x, start.series, start.value, start.by, start.sort, start.top, start.stack) { break; }
+                if n > 12 || (c.kind, c.x, c.series, c.value, c.by, c.sort, c.top, c.stack, c.colors) == (start.kind, start.x, start.series, start.value, start.by, start.sort, start.top, start.stack, start.colors) { break; }
             }
             assert!(n > 1 && n <= 12, "{setting:?}");
             c = start;
         }
         c.by = Some(Period::Month);
-        assert_eq!(c.settings(&whole(&c, &r)), [Setting::Kind, Setting::X, Setting::Series, Setting::Stack, Setting::Value, Setting::By]);
+        assert_eq!(c.settings(&whole(&c, &r)), [Setting::Kind, Setting::X, Setting::Series, Setting::Stack, Setting::Value, Setting::By, Setting::Colors]);
         let plot = whole(&c, &r);
         assert_eq!(c.setting_ready(&Command::ChartTop(Some(5)), &r, &plot), Err(NO_CATEGORIES));
         assert_eq!(c.setting_ready(&Command::ChartValue(Measure::Each), &r, &plot), Err(EACH_ROW));
@@ -1803,10 +1834,10 @@ mod tests {
         assert_eq!(plot.hover(Spot::Cell(1, 1)).map(|h| (h.label, h.values)), Some(("2 · 10".into(), vec![(0, "7".into())])));
         assert_eq!((plot.hover(Spot::Cell(1, 0)), plot.hover(Spot::Cell(9, 9))), (None, None));
         for p in [&lenz_content::theme::DARCULA, &lenz_content::theme::LIGHT] {
-            assert_eq!(g.color(p, 7.0), p.accent);
-            assert_ne!(g.color(p, 1.0), p.bg, "the least is still seen");
-            let around = Grid { range: (-2.0, 4.0), ..Grid::default() };
-            assert_ne!(around.color(p, -2.0), around.color(p, 2.0), "either side of zero has its hue");
+            assert_eq!(plot.shade(p, 7.0), p.accent);
+            assert_ne!(plot.shade(p, 1.0), p.bg, "the least is still seen");
+            let around = Plot { shape: Shape::Grid(Grid { range: (-2.0, 4.0), ..Grid::default() }), ..plot.clone() };
+            assert_ne!(around.shade(p, -2.0), around.shade(p, 2.0), "either side of zero has its hue");
         }
         assert_eq!(drawn(&Chart { series: None, ..chart }, &r).problem, Some(NO_LINES));
     }
@@ -1855,8 +1886,8 @@ mod tests {
 
     #[test]
     fn neighbouring_colours_differ_in_every_theme() {
-        for p in [&lenz_content::theme::DARCULA, &lenz_content::theme::LIGHT] {
-            let all: std::collections::BTreeSet<u32> = (0..PARTS).map(|i| color(p, i)).collect();
+        for p in lenz_content::theme::builtin_entries().iter().map(|e| &*e.palette) {
+            let all: std::collections::BTreeSet<u32> = Colors::Theme.list(p).into_iter().collect();
             assert_eq!(all.len(), PARTS);
             assert!(!all.contains(&p.dim), "Other has its own");
         }

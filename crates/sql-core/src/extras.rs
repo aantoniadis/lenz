@@ -29,7 +29,7 @@ impl Sql {
     /// The sessions list's rows: user and database, state, time in the query, and the query; this session marked.
     pub(crate) fn session_rows(&self) -> Vec<PickRow> {
         let Some((_, rows)) = &self.sessions else {
-            return vec![PickRow { label: "Reading the sessions…".into(), detail: String::new(), ready: Err("Wait for the list") }];
+            return vec![PickRow { label: "Reading the sessions…".into(), ready: Err("Wait for the list"), ..PickRow::default() }];
         };
         let text = |row: &Vec<Option<String>>, i: usize| row.get(i).cloned().flatten().unwrap_or_default();
         rows.iter().map(|r| {
@@ -40,6 +40,7 @@ impl Sql {
                 label: format!("{} {}@{} · {state}{time}{}", text(r, 0), text(r, 1), text(r, 2), if this { " · this session" } else { "" }),
                 detail: text(r, 6),
                 ready: if this { Err("This is Lenz SQL's own session") } else { Ok(()) },
+                ..PickRow::default()
             }
         }).collect()
     }
@@ -92,7 +93,7 @@ impl Sql {
             let has = self.links.iter().find(|l| l.connection.id == o.id).and_then(|l| l.catalog.as_ref())
                 .map(|cat| cat.relations.iter().any(|r| r.name.rsplit('.').next().is_some_and(|n| n.trim_matches('"').eq_ignore_ascii_case(table.name()))));
             PickRow { label: format!("{} ({})", o.name, o.kind.label()), detail: format!("compare {} on both", table.name()),
-                ready: if has == Some(false) { Err("Its schema has no table of this name") } else { Ok(()) } }
+                ready: if has == Some(false) { Err("Its schema has no table of this name") } else { Ok(()) }, ..PickRow::default() }
         }).collect()
     }
 

@@ -97,13 +97,13 @@ impl Sql {
     /// The open list dialog: its title, rows and selected row.
     pub fn pick(&self, editor: &Session) -> Option<(String, Vec<PickRow>, usize)> {
         let Some(Dialog::Pick(p)) = &self.dialog else { return None };
-        let row = |label: String, detail: String| PickRow { label, detail, ready: Ok(()) };
+        let row = |label: String, detail: String| PickRow { label, detail, ..PickRow::default() };
         let (title, rows) = match p.kind {
             PickKind::Objects => {
                 let mut rows: Vec<PickRow> = self.found(&p.filter).into_iter().map(|f| row(f.label, f.detail)).collect();
                 if rows.is_empty() {
                     let why = if self.links.iter().all(|l| l.catalog.is_none()) { "Expand a connection's Schema to read it first" } else { "Nothing has this name" };
-                    rows.push(PickRow { label: "No tables or columns found".into(), detail: String::new(), ready: Err(why) });
+                    rows.push(PickRow { label: "No tables or columns found".into(), ready: Err(why), ..PickRow::default() });
                 }
                 ("Find Table or Column".to_owned(), rows)
             }
@@ -113,22 +113,23 @@ impl Sql {
                     let sql = list[i].sql.split_whitespace().collect::<Vec<_>>().join(" ");
                     row(list[i].name.clone(), sql.chars().take(80).collect())
                 }).collect();
-                if rows.is_empty() { rows.push(PickRow { label: "No snippets yet".into(), detail: String::new(), ready: Err("Save one with Save as Snippet…") }); }
+                if rows.is_empty() { rows.push(PickRow { label: "No snippets yet".into(), ready: Err("Save one with Save as Snippet…"), ..PickRow::default() }); }
                 ("Snippets".to_owned(), rows)
             }
             PickKind::CopyAs => {
                 let ready = self.ready(&Command::Copy, editor);
-                ("Copy As".to_owned(), COPY_FORMATS.iter().map(|f| PickRow { label: f.label().to_owned(), detail: String::new(), ready }).collect())
+                ("Copy As".to_owned(), COPY_FORMATS.iter().map(|f| PickRow { label: f.label().to_owned(), ready, ..PickRow::default() }).collect())
             }
             PickKind::ChartKind { .. } => {
                 let mut rows: Vec<PickRow> = chart_kinds(&p.filter).map(|k| row(k.label().to_owned(), k.about().to_owned())).collect();
-                if rows.is_empty() { rows.push(PickRow { label: "No kinds found".into(), detail: String::new(), ready: Err("Change the text above") }); }
+                if rows.is_empty() { rows.push(PickRow { label: "No kinds found".into(), ready: Err("Change the text above"), ..PickRow::default() }); }
                 ("Chart Kind".to_owned(), rows)
             }
             PickKind::Sessions | PickKind::CompareData => self.pick_extra(p.kind)?,
+            PickKind::Colors(_) | PickKind::Ink { .. } => self.pick_colors(p, editor)?,
             PickKind::Dashboards | PickKind::DashCharts | PickKind::DashEvery => {
                 let (title, rows) = self.dash_rows(p.kind, &p.filter)?;
-                (title.to_owned(), rows.into_iter().map(|(label, detail, ready)| PickRow { label, detail, ready }).collect())
+                (title.to_owned(), rows.into_iter().map(|(label, detail, ready)| PickRow { label, detail, ready, ..PickRow::default() }).collect())
             }
         };
         let selected = p.selected.min(rows.len().saturating_sub(1));
@@ -171,6 +172,7 @@ impl Sql {
                 self.dialog = editing.then_some(Dialog::Chart { selected: 0 });
                 self.apply(Command::ChartKind(kind), editor);
             }
+            PickKind::Colors(_) | PickKind::Ink { .. } => self.choose_color(&p, editor),
             // Enter cancels the selected session's query; the list stays.
             PickKind::Sessions => self.session_action(false),
             PickKind::CompareData => {

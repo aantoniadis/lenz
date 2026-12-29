@@ -198,3 +198,23 @@ fn a_dashboard_is_laid_out_with_the_pointer() {
     let rows = screen(&mut app, 140, 44);
     assert!(at(&rows, "Figures").0 < at(&rows, "Revenue by country").0, "{rows:#?}");
 }
+
+#[test]
+fn colours_are_chosen_from_a_list_that_shows_them() {
+    let (_dir, page) = shop();
+    let mut app = App::new(config(_dir.path()));
+    app.editor.0.dispatch(Code::Open(page));
+    settle_until(&mut app, read);
+    screen(&mut app, 140, 45);
+    keys(&mut app, &[KeyCode::Char('c')]);
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    let rows = screen(&mut app, 140, 45);
+    assert!(rows.iter().any(|r| r.contains("■■■■■■■ Warm  Reds, golds and browns")) && rows.iter().any(|r| r.contains("■       Greece")), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
+    settle_until(&mut app, read);
+    let warm = sql_core::colors::Colors::Warm.list(app.editor.session().state().palette())[1];
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 45)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let drawn = terminal.backend().buffer().content.iter().filter(|c| c.fg == ratatui::style::Color::from_u32(warm) || c.bg == ratatui::style::Color::from_u32(warm)).count();
+    assert!(drawn > 20, "{drawn} cells in the second colour");
+}
