@@ -113,7 +113,7 @@ impl Pair {
     fn command(&mut self, id: CommandId) {
         self.visual.simulate_keystrokes("f10");
         let at = self.gui.read_with(&self.visual, |v, _| v.session().command_menu().iter().position(|a| a.id == id)).unwrap_or_else(|| panic!("no {id:?} in the GUI menu"));
-        for _ in 0..at { self.visual.simulate_keystrokes("down"); }
+        self.visual.press_times("down", at);
         self.visual.simulate_keystrokes("enter");
         self.tui.handle(Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)));
         let at = crate::app::tests::action_at(&self.tui, id).unwrap_or_else(|| panic!("no {id:?} in the TUI menu"));

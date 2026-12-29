@@ -54,7 +54,7 @@ fn keymap_presets_change_live_dispatch_and_the_labels_next_to_commands() {
             Ok(bytes) if bytes.windows(b"keymap".len()).any(|w| w == b"keymap") => break bytes,
             other => {
                 assert!(Instant::now() < until, "the keymap choice was not saved: {:?}", other.map(|b| String::from_utf8_lossy(&b).into_owned()));
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
     };

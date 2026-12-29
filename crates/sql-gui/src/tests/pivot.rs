@@ -113,9 +113,9 @@ fn a_pivot_is_painted_at_any_size_with_every_setting(cx: &mut TestAppContext) {
             f.v.simulate_resize(size(px(w), px(h)));
             draw(&mut f.v);
             let Some(canvas) = f.v.debug_bounds("chart") else { continue };
+            // The window draws itself when what the pointer is on changes.
             for n in 0..30 {
                 f.v.simulate_mouse_move(canvas.origin + point(canvas.size.width * (n % 6) as f32 / 6.0, canvas.size.height * n as f32 / 30.0), None, Modifiers::none());
-                draw(&mut f.v);
             }
             f.v.simulate_event(gpui::ScrollEvent { position: canvas.center(), delta: gpui::ScrollDelta::Lines(point(-300.0, -300.0)), ..Default::default() });
             draw(&mut f.v);

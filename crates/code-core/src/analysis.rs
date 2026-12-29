@@ -501,7 +501,7 @@ mod priority_tests {
                     assert!(analysis.acknowledge_result(ticket.result().unwrap())); break;
                 }
                 assert!(std::time::Instant::now() < until, "background work occupied the conversion-to-consumer gap; writing={writing}");
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             for gate in gates.into_iter().skip(1).chain(background) { gate.send(()).unwrap(); }
         }

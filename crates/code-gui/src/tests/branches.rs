@@ -108,7 +108,7 @@ fn gui_branch_folders_open_by_key_and_a_star_from_the_menu_keeps_the_picker(cx: 
     f.view.update(&mut v, |r, _| r.modal = Some(Modal::Branches { query: String::new(), at: team_b }));
     v.simulate_keystrokes("right");
     let star = f.view.read_with(&v, |r, _| match &r.modal { Some(Modal::BranchMenu { target, .. }) => r.session().branch_actions(target).iter().position(|(l, _)| *l == "Add to Favorites"), _ => None }).expect("the menu offers a star");
-    for _ in 0..star { v.simulate_keystrokes("down"); }
+    v.press_times("down", star);
     v.simulate_keystrokes("enter");
     let (at, rows) = f.view.read_with(&v, |r, _| (match r.modal { Some(Modal::Branches { at, .. }) => at, _ => panic!("back to the list") }, r.session().state().branch_rows("")));
     assert!(rows[at].favorite && matches!(&rows[at].target, BranchTarget::Branch(b) if b == "team/b"), "{:?}", rows[at]);

@@ -124,15 +124,20 @@ impl Rows<'_> {
         Rows { gaps, rows: (widest.max(1) + 1).max(lines.min(5)), cols, mine, left: WORK }
     }
 
-    /// What the parts between one column and the next cost.
-    fn cost(&mut self, gap: usize, row: &[usize]) -> usize {
+    /// What the parts between one column and the next cost, or some cost of `most` or more when it is that high: the rest is
+    /// not counted then. The work is charged in full either way, so where the search ends does not depend on it.
+    fn cost(&mut self, gap: usize, row: &[usize], most: usize) -> usize {
         let Some(parts) = self.gaps.get(gap) else { return 0 };
         self.left = self.left.saturating_sub(parts.len() * parts.len().div_ceil(2));
         let mut cost = 0;
         for (i, s) in parts.iter().enumerate() {
+            if cost >= most { break; }
             let (a, b) = (row[s.a], row[s.b]);
             cost += a.abs_diff(b) * if s.line == 0 { 3 } else { 2 } + usize::from(a != b);
-            cost += 100 * parts[i + 1..].iter().filter(|t| (a < row[t.a] && b > row[t.b]) || (a > row[t.a] && b < row[t.b])).count();
+            for t in &parts[i + 1..] {
+                let (c, d) = (row[t.a], row[t.b]);
+                if (a < c && b > d) || (a > c && b < d) { cost += 100; }
+            }
         }
         cost
     }
@@ -158,7 +163,7 @@ impl Rows<'_> {
                 }
             }
             for _ in 0..ROUNDS { if !self.round(&cols, &mut row) { break; } }
-            let cost = (0..self.gaps.len()).map(|gap| self.cost(gap, &row)).sum();
+            let cost = (0..self.gaps.len()).map(|gap| self.cost(gap, &row, usize::MAX)).sum();
             if best.as_ref().is_none_or(|(least, _)| cost < *least) { best = Some((cost, row)); }
         }
         let mut row = best.map_or_else(Vec::new, |b| b.1);
@@ -173,8 +178,11 @@ impl Rows<'_> {
         let mut moved = false;
         for (c, col) in cols.iter().enumerate() {
             // Only the ways at both sides of a column change with it.
-            let here = |s: &mut Self, row: &[usize]| s.cost(c, row) + if c > 0 { s.cost(c - 1, row) } else { 0 };
-            let mut cost = here(self, row);
+            let here = |s: &mut Self, row: &[usize], most: usize| {
+                let after = s.cost(c, row, most);
+                after + if c > 0 { s.cost(c - 1, row, most.saturating_sub(after)) } else { 0 }
+            };
+            let mut cost = here(self, row, usize::MAX);
             for k in col {
                 for r in 0..self.rows {
                     if self.left == 0 { return false; }
@@ -183,7 +191,7 @@ impl Rows<'_> {
                     let other = col.iter().find(|j| row[**j] == r);
                     row[*k] = r;
                     if let Some(other) = other { row[*other] = old; }
-                    let now = here(self, row);
+                    let now = here(self, row, cost);
                     if now < cost { (cost, moved) = (now, true); } else { row[*k] = old; if let Some(other) = other { row[*other] = r; } }
                 }
             }

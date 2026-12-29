@@ -28,7 +28,7 @@ fn snapshot_style_queries_keep_syntax_semantic_precedence_and_modifier_flags() {
     while !s.state().active().and_then(|tab| s.state().view(tab.id())).is_some_and(|view| view.highlights().is_some() && view.tokens().is_some()) {
         assert!(Instant::now() < until, "syntax or semantic tokens timed out");
         while let Ok(completion) = s.completions().try_recv() { s.dispatch(completion); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let tab = s.state().active().unwrap().id();
     let view = s.state().view(tab).unwrap();

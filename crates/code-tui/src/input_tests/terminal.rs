@@ -220,7 +220,7 @@ fn terminal_find_key_paste_render_and_dismiss_keep_shell_and_source_safe() {
                     prompt_kind(a), a.session.state().current_source().map(|s| s.copy_range(0..s.len_bytes())));
             }
             if let Ok(completion) = a.session.completions().try_recv() { a.apply(completion); }
-            else { std::thread::yield_now(); }
+            else { std::thread::sleep(std::time::Duration::from_millis(1)); }
         }
     }
     let dir = tempfile::tempdir().unwrap();

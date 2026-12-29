@@ -1107,11 +1107,11 @@ fn markdown_state_comparison_owner_is_lazy_and_reprojects_refinements() {
     assert!(owner.markdown_projection().is_none());
     owner.markdown_command(MarkdownCommand::SetMode(PresentationMode::Rendered), Some(doc.clone()));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while owner.markdown_loading() { owner.markdown_poll(); assert!(std::time::Instant::now() < until); std::thread::yield_now(); }
+    while owner.markdown_loading() { owner.markdown_poll(); assert!(std::time::Instant::now() < until); std::thread::sleep(std::time::Duration::from_millis(1)); }
     let first = owner.markdown_projection().unwrap().clone();
     owner.markdown_refresh(Some(&doc));
     assert!(Arc::ptr_eq(&first, owner.markdown_projection().unwrap()));
-    while owner.markdown_loading() { owner.markdown_poll(); assert!(std::time::Instant::now() < until); std::thread::yield_now(); }
+    while owner.markdown_loading() { owner.markdown_poll(); assert!(std::time::Instant::now() < until); std::thread::sleep(std::time::Duration::from_millis(1)); }
     let next = owner.markdown_projection().unwrap();
     assert!(next.revision > first.revision);
     assert!(Arc::ptr_eq(&first.pair, &next.pair));
@@ -1344,7 +1344,7 @@ fn markdown_state_checked_selection_and_show_source_preserve_source_view() {
     while owner.markdown_loading() {
         owner.markdown_poll();
         assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let at = owner.markdown_projection().unwrap().pair.sides[1]
         .text
@@ -1416,7 +1416,7 @@ fn markdown_navigation_keeps_source_hunk_ids_hidden_find_order_and_line_anchors(
     while owner.markdown_loading() {
         owner.markdown_poll();
         assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     owner.command(Command::NextChange, &[], false, false);
     let selected = owner.view().current_change().unwrap();
@@ -1524,7 +1524,7 @@ fn markdown_inspection_maps_direct_utf8_and_rejects_normalized_synthetic_stale_p
     assert_eq!(session.markdown_inspection_position(Side::Right),Ok(None));
     session.markdown_command_document(MarkdownCommand::SetMode(PresentationMode::Rendered),Some(&doc));
     let until=std::time::Instant::now()+std::time::Duration::from_secs(5);
-    while session.markdown_loading(){session.markdown_poll();assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    while session.markdown_loading(){session.markdown_poll();assert!(std::time::Instant::now()<until);std::thread::sleep(std::time::Duration::from_millis(1));}
     let p=session.markdown_projection().unwrap().clone();let text=&p.pair.sides[1].text;
     for at in [text.find('漢').unwrap(), text.find('字').unwrap()] {
         session.markdown_command_document(MarkdownCommand::Select(RenderSelection{side:Side::Right,anchor:at,head:at}),Some(&doc));

@@ -55,8 +55,9 @@ impl Fixture {
         serde_json::from_str(&body[..=end]).unwrap()
     }
 
-    /// Waits until an agent's query runs.
+    /// Waits until an agent's query runs, which is not the one before it that still ends.
     fn endless(&mut self, agent: &Agent) -> std::thread::JoinHandle<(String, bool)> {
+        self.settle(|s, _| s.agent_status().is_none());
         let call = self.calls(agent, "query", json!({ "sql": ENDLESS }));
         self.settle(|s, _| s.agent_status().is_some());
         call

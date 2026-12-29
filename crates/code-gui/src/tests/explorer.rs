@@ -24,7 +24,7 @@ fn context_command(v: &mut VisualTestContext, f: &Fixture, id: CommandId) {
     let index = f.view.read_with(v, |r, _| {
         r.modal_rows().iter().filter(|row| row.0 != "—").position(|row| row.0 == id.label()).unwrap()
     });
-    for _ in 0..index { v.simulate_keystrokes("down"); }
+    v.press_times("down", index);
     v.simulate_keystrokes("enter");
 }
 

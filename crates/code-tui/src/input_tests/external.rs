@@ -91,7 +91,7 @@ fn external_launch_survives_terminal_draw_before_normal_completion_delivery() {
         let _=app.session.dispatch(Command::ChooseExternal {ticket,choice:code_core::external::Choice::SaveAndOpen});
         let until=Instant::now()+Duration::from_secs(10);
         while matches!(app.session.state().view(app.session.state().active().unwrap().id()).unwrap().save_status(),code_core::save::Status::Saving|code_core::save::Status::Rechecking) {
-            assert!(Instant::now()<until);draw(&mut app,100,18);std::thread::yield_now();
+            assert!(Instant::now()<until);draw(&mut app,100,18);std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(app.launched.is_empty());
         if cancel {key(&mut app,KeyCode::Esc,KeyModifiers::NONE);}

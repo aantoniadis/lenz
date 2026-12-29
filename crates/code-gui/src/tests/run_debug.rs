@@ -755,7 +755,7 @@ fn gui_while_stopped_the_pointer_on_a_variable_shows_its_value_and_inline_values
         type_text(&mut v, "Show Values Inline");
         settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| !n.pending && n.rows.iter().any(|row| row.action() == Some(CommandId::InlineValues))));
         let row = f.view.read_with(&v, |r, _| r.session().state().navigation().unwrap().rows.iter().position(|row| row.action() == Some(CommandId::InlineValues))).unwrap();
-        for _ in 0..row { v.simulate_keystrokes("down"); }
+        v.press_times("down", row);
         v.simulate_keystrokes("enter");
         draw(&mut v);
         assert_eq!(f.view.read_with(&v, |r, _| r.session().state().inline_values()), on);
@@ -869,7 +869,7 @@ fn gui_the_add_menu_scrolls_in_a_low_window_and_clicks_take_the_row_they_are_on(
     let kind = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().kind());
     let choices = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices());
     v.simulate_keystrokes("ctrl-n");
-    for _ in 0..choices.len() + 3 { v.simulate_keystrokes("down") }
+    v.press_times("down", choices.len() + 3);
     draw(&mut v);
     let l = layout(&mut v);
     let (dialog, menu) = (l.bounds, l.menu.unwrap());
@@ -1133,7 +1133,7 @@ fn gui_the_run_widget_follows_its_program_and_its_list_stops_another(cx: &mut Te
     assert!(stop(&mut v, "api").is_none());
     // Stop's key: the highlighted row's program.
     let selected = f.view.read_with(&v, |r, _| r.session().state().navigation().unwrap().rows.iter().position(|row| row.label == "web").unwrap());
-    for _ in 0..selected { v.simulate_keystrokes("down"); }
+    v.press_times("down", selected);
     if let Some(up) = f.view.read_with(&v, |r, _| match r.modal { Some(Modal::Navigation { at, .. }) => at.checked_sub(selected), _ => None }) { for _ in 0..up { v.simulate_keystrokes("up"); } }
     v.simulate_keystrokes("ctrl-shift-f2");
     settle(cx, &f, |r| !runs(r, "web"));
@@ -1504,7 +1504,7 @@ fn gui_a_compounds_programs_are_ticked_in_the_dialog(cx: &mut TestAppContext) {
     // In a low window the highlighted row stays in view; the wheel scrolls the list alone.
     v.simulate_resize(size(px(640.0), px(420.0)));
     let shown = |v: &mut VisualTestContext| { let m = layout(v).members.unwrap(); (m.at, m.rows.iter().map(|(_, i, _)| *i).collect::<Vec<_>>()) };
-    for _ in 0..40 { v.simulate_keystrokes("down") }
+    v.press_times("down", 40);
     let (at, rows) = shown(&mut v);
     assert_eq!((at, rows.last()), (29, Some(&29)));
     assert!(!rows.contains(&0));

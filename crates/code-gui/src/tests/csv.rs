@@ -3,7 +3,7 @@ use super::*;
 fn choose_csv_command(v: &mut VisualTestContext, f: &Fixture, id: CommandId) {
     v.simulate_keystrokes("f10");
     let at = f.view.read_with(v, |r, _| r.modal_rows().iter().position(|row| row.0 == id.label() || row.0.starts_with(&format!("{} (", id.label()))).unwrap());
-    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.press_times("down", at);
     v.simulate_keystrokes("enter");
 }
 

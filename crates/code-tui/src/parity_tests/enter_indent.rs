@@ -25,7 +25,7 @@ fn enter_preserves_each_carets_indentation_and_undo_in_both_adapters(cx: &mut Te
             gui.update(&mut visual, |view, cx| view.poll(cx));
             while let Ok(done) = tui.session.completions().try_recv() { tui.apply(done); }
             assert!(Instant::now() < deadline);
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         gui.update(&mut visual, |view, _| view.enable_draft_input_for_test());
         tui.enable_draft_input_for_test();

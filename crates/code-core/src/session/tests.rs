@@ -1303,7 +1303,7 @@ fn saved_comparison_advances_only_the_confirmed_captured_save_and_rejects_old_di
         if let Ok(reply) = s.completions().try_recv() {
             if matches!(&reply, Completion::Analyzed { result, .. } if matches!(result.as_ref(), Completion::SavedCompared { .. })) { break reply; }
             s.dispatch(reply);
-        } else { std::thread::yield_now(); }
+        } else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     };
     let expected = s.state().view(right).unwrap().snapshot().key();
     s.dispatch(Command::Edit { tab: right, expected, edits: vec![TextEdit { range: 0..3, text: "captured v2\n".into() }], kind: EditKind::Replace });
@@ -1631,7 +1631,7 @@ fn saving_newline_dense_text_finishes_without_repacking_its_legitimate_index_for
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while !matches!(active_view(&s).save_status(), crate::save::Status::Ready) {
         assert!(std::time::Instant::now() < deadline, "legitimate live newline indexes must not trigger endless compaction");
-        if let Ok(c) = s.completions().try_recv() { s.dispatch(c); } else { std::thread::yield_now(); }
+        if let Ok(c) = s.completions().try_recv() { s.dispatch(c); } else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
     assert!(!active_view(&s).dirty()); assert_eq!(std::fs::read(path).unwrap().len(), 100000);
 }
@@ -1702,7 +1702,7 @@ fn analysis_document(s: &mut Session) -> Arc<Document> {
         assert!(std::time::Instant::now() < until, "analysis representation did not become ready");
         s.dispatch(Completion::AnalysisWake);
         if let Ok(completion) = s.completions().try_recv() { s.dispatch(completion); }
-        else { std::thread::yield_now(); }
+        else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
 }
 
@@ -1757,14 +1757,15 @@ trait RecvTimeout {
 }
 
 impl RecvTimeout for async_channel::Receiver<Completion> {
-    /// Spins (yielding) rather than sleeping, so timings measure the work, not a poll interval.
+    /// Spins (yielding) for a millisecond, so timings measure the work, not a poll interval. Then it sleeps between
+    /// looks: a test that waits must not take a core from the workers it waits for.
     fn recv_blocking_timeout(&self) -> Result<Completion, ()> {
-        let until = std::time::Instant::now() + Duration::from_secs(2);
-        while std::time::Instant::now() < until {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
             if let Ok(c) = self.try_recv() {
                 return Ok(c);
             }
-            std::thread::yield_now();
+            if started.elapsed() < Duration::from_millis(1) { std::thread::yield_now(); } else { std::thread::sleep(Duration::from_micros(200)); }
         }
         Err(())
     }
@@ -3397,7 +3398,7 @@ fn visible_find_is_admitted_when_background_analysis_submissions_are_saturated()
         if let Ok(c) = rx.try_recv() {
             found |= matches!(&c, Completion::Analyzed { result, .. } if matches!(result.as_ref(), Completion::Matched { .. }));
             s.dispatch(c); if found { break; }
-        } else { std::thread::yield_now(); }
+        } else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
     for release in background { let _ = release.send(()); }
     for release in releases.iter().skip(1) { let _ = release.send(()); }
@@ -3506,7 +3507,7 @@ fn visible_find_promotes_its_queued_background_materialization() {
         if let Ok(count) = sentinel_rx.try_recv() { break count; }
         assert!(std::time::Instant::now() < until, "promoted dependency and consumer did not release the executor reservation");
         while let Ok(completion) = s.completions().try_recv() { s.dispatch(completion); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     };
     for release in releases.iter().skip(1) { release.send(()).unwrap(); }
     if finding { settle(&mut s, |s| s.state().active().unwrap().find().is_some_and(|f| !f.pending)); }
@@ -4483,7 +4484,7 @@ fn dropping_a_split_session_cancels_its_other_panes_running_parser() {
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     let dropping = std::thread::spawn(move || drop(s));
     let until = std::time::Instant::now() + Duration::from_secs(5);
-    while !receiver.is_closed() && std::time::Instant::now() < until { std::thread::yield_now(); }
+    while !receiver.is_closed() && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(1)); }
     let closed = receiver.is_closed();
     release.send(()).unwrap();
     let cancelled = result.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -5092,7 +5093,7 @@ fn active_file_search_finishes_after_its_source_view_is_released() {
     let until = std::time::Instant::now() + Duration::from_secs(2);
     while !searched(&s) && std::time::Instant::now() < until {
         if let Ok(completion) = s.completions().try_recv() { s.dispatch(completion); }
-        else { std::thread::yield_now(); }
+        else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
     assert!(searched(&s), "a retained file search must finish after switching away from its source view");
     let results = s.state().results().unwrap();
@@ -10835,7 +10836,7 @@ fn stopping_a_running_search_keeps_what_it_found_and_ignores_later_batches() {
     // Batches already on their way do not resume it.
     let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
     while std::time::Instant::now() < until {
-        if let Ok(c) = s.completions().try_recv() { s.dispatch(c); } else { std::thread::yield_now(); }
+        if let Ok(c) = s.completions().try_recv() { s.dispatch(c); } else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
     let r = s.state().results().unwrap();
     assert_eq!((r.hits().len(), r.done()), (found, true));

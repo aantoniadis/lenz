@@ -39,7 +39,7 @@ fn blank_lines_complete_only_on_ctrl_space_in_both_adapters(cx: &mut TestAppCont
             poll(visual, tui, terminal);
             if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
             assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |view, _| view.session().state().notices()), tui.session.state().notices());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut visual, &mut tui, &mut terminal, &|state| {
@@ -64,7 +64,7 @@ fn blank_lines_complete_only_on_ctrl_space_in_both_adapters(cx: &mut TestAppCont
             assert_eq!(tui.layout.completion.width, 0);
             assert!(gui.read_with(visual, |view, _| view.completion_bounds().is_none()));
             if Instant::now() >= until { break; }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     let manual = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {

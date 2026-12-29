@@ -1317,14 +1317,14 @@ fn ruby_receives_coarse_changes_for_closed_added_renamed_and_deleted_files() {
         while f.s.state().project().unwrap().refreshing() || !f.s.state().index_coverage().complete() {
             assert!(Instant::now() < until);
             if let Ok(c) = rx.try_recv() && !matches!(c, Completion::Changed(_)) { f.s.dispatch(c); }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         f.s.dispatch(Command::FileSymbols);
         assert!(f.s.state().asking().is_some());
         while f.s.state().asking().is_some() {
             assert!(Instant::now() < until);
             if let Ok(c) = rx.try_recv() && !matches!(c, Completion::Changed(_)) { f.s.dispatch(c); }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let log = messages(&f.log);
         let events: Vec<_> = log[start..].iter().filter(|m| m["method"] == "workspace/didChangeWatchedFiles")
@@ -1344,7 +1344,7 @@ fn settle_without_watch(f: &mut Fixture, done: impl Fn(&Session) -> bool) {
     while !done(&f.s) {
         assert!(Instant::now() < until, "recovery timed out: {:?}; {:?}; {:?}", f.s.state().index_coverage(), f.s.state().provider(), f.s.state().notices());
         if let Ok(c) = f.s.completions().try_recv() && !matches!(c, Completion::Changed(_)) { f.s.dispatch(c); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -1417,7 +1417,7 @@ fn ruby_overflow_handles_both_completion_orders_registration_and_newer_changes()
                     }
                     Ok(Completion::Changed(_)) => {},
                     Ok(c) => { f.s.dispatch(c); },
-                    Err(_) => std::thread::yield_now(),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
                 }
             }
             if scan_first { for c in scan.drain(..) { f.s.dispatch(c); } }
@@ -4150,7 +4150,7 @@ fn parameter_info_says_when_there_is_none_and_a_dismissed_late_answer_stays_dism
     f.s.dispatch(Command::ParameterInfo);
     f.s.dispatch(Command::CloseSignature);
     let until = Instant::now() + Duration::from_millis(900);
-    while Instant::now() < until { f.settle_until(|| true); std::thread::yield_now(); }
+    while Instant::now() < until { f.settle_until(|| true); std::thread::sleep(std::time::Duration::from_millis(1)); }
     assert!(f.s.state().signature_help().is_none(), "a late answer does not reopen what Escape closed");
     // Asked again it shows.
     f.s.dispatch(Command::ParameterInfo);
@@ -4335,7 +4335,7 @@ fn diagnostics_published_for_another_version_are_never_shown() {
     f.s.dispatch(Command::Select(Selection { anchor: 0, head: 0 }));
     f.type_text("x");
     let until = Instant::now() + Duration::from_millis(600);
-    while Instant::now() < until { f.settle_until(|| true); std::thread::yield_now(); }
+    while Instant::now() < until { f.settle_until(|| true); std::thread::sleep(std::time::Duration::from_millis(1)); }
     assert!(shown_problems(&f.s).is_empty());
     f.s.dispatch(Command::StepProblem(true));
     assert!(f.notice("No problems reported for the text shown"));
@@ -4408,7 +4408,7 @@ fn quick_fixes_for_an_older_version_are_never_applied() {
     f.s.dispatch(Command::QuickFix);
     f.type_text("y");
     let until = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < until { f.settle_until(|| true); std::thread::yield_now(); }
+    while Instant::now() < until { f.settle_until(|| true); std::thread::sleep(std::time::Duration::from_millis(1)); }
     assert!(f.s.state().code_actions().is_none());
     assert_eq!(current_text(f.s.state()), typed.replacen("bad_name", "ybad_name", 1));
 }
@@ -4530,7 +4530,7 @@ fn formatting_answered_for_changed_text_or_cancelled_changes_and_writes_nothing(
     f.s.dispatch(Command::CancelSemantic);
     assert!(f.notice("Format Document: cancelled; nothing was written"));
     let until = Instant::now() + Duration::from_millis(700);
-    while Instant::now() < until { f.settle_until(|| true); std::thread::yield_now(); }
+    while Instant::now() < until { f.settle_until(|| true); std::thread::sleep(std::time::Duration::from_millis(1)); }
     assert_eq!(current_text(f.s.state()), format!("x{text}"), "a late answer is dropped");
     assert_eq!(std::fs::read_to_string(f.root.join("src/main.rs")).unwrap(), text);
     assert!(f.s.state().tab_dirty(tab));

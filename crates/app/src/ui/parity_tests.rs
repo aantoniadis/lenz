@@ -2453,7 +2453,7 @@ fn gui_markdown_pending_and_ready_prevent_source_writes(cx: &mut TestAppContext)
     let until=Instant::now()+std::time::Duration::from_secs(5);
     while f.viewer.read_with(cx,|v,_|v.comparison.markdown_loading()) {
         f.viewer.update(cx,|v,_|{v.comparison.markdown_poll();});
-        assert!(Instant::now()<until);std::thread::yield_now();
+        assert!(Instant::now()<until);std::thread::sleep(std::time::Duration::from_millis(1));
     }
     for (name,ctrl,shift,alt) in [("z",true,false,false),("y",true,false,false),("right",false,true,true)] {
         key(cx,&f,name,ctrl,shift,alt);

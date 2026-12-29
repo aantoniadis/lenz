@@ -19,7 +19,7 @@ fn pasted_find_completes_in_a_large_standalone_text_file() {
     while !settled(&a) {
         assert!(Instant::now() < until);
         if let Ok(done) = a.session.completions().try_recv() { repaint = a.apply(done); }
-        else { std::thread::yield_now(); }
+        else { std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
     assert!(repaint, "completed searches must repaint even when there is no match to reveal");
     assert_eq!(a.session.state().active().unwrap().find().unwrap().counter(), "No results");

@@ -6,7 +6,7 @@ fn wait(s: &mut Session, done: impl Fn(&Session) -> bool) {
     while !done(s) {
         assert!(Instant::now() < until, "current-source workflow timed out");
         while let Ok(completion) = s.completions().try_recv() { s.dispatch(completion); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 

@@ -190,7 +190,7 @@ fn gui_the_menu_and_keys_run_tests_and_show_their_results(cx: &mut TestAppContex
     }
     assert_eq!(rows.iter().find(|row| row.0 == CommandId::RerunTests.label()).and_then(|row| row.1), Some("No test run yet"));
     let at = rows.iter().position(|row| row.0 == CommandId::RunTestsInFile.label()).unwrap();
-    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.press_times("down", at);
     v.simulate_keystrokes("enter");
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && running(r)));
     settle(cx, &f, tests_ended);

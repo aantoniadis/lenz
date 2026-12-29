@@ -1,5 +1,6 @@
 //! Real input through GPUI's test platform: keys, clicks, drags, wheel and resizes reach the session only as
 //! commands, and the file on disk never changes.
+use lenz_gpui::testing::PressTimes as _;
 use code_core::terminal::{Panel, Side};
 use super::*;
 mod create;
@@ -218,7 +219,7 @@ fn visual(cx: &mut TestAppContext, f: &Fixture) -> VisualTestContext {
 fn choose_menu_command(v: &mut VisualTestContext, f: &Fixture, id: CommandId) {
     v.simulate_keystrokes("f10");
     let at = f.view.read_with(v, |view, _| view.modal_rows().iter().position(|row| row.0 == id.label()).unwrap());
-    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.press_times("down", at);
     v.simulate_keystrokes("enter");
 }
 
@@ -647,7 +648,7 @@ fn checked_save_allows_fresh_discard_after_current_recheck_without_changing_disk
         let f=fixture_setup(cx,Some(("close.txt",b"saved")),&[],true);let path=f.dir.path().join("close.txt");settle(cx,&f,|v|v.session.state().current_source().is_some());let mut v=visual(cx,&f);draw(&mut v);f.view.update(&mut v,|v,_|v.enable_draft_input_for_test());v.write_to_clipboard(ClipboardItem::new_string("draft λ".into()));v.simulate_keystrokes("ctrl-a ctrl-v");let tab=f.view.read_with(&v,|v,_|v.session.state().active().unwrap().id());let guard=at_path(&path,Fault::AfterReplace);v.simulate_keystrokes("ctrl-s");settle(cx,&f,|v|matches!(v.session.state().view(tab).unwrap().save_status(),Status::Uncertain(_)));
         v.simulate_keystrokes("ctrl-f4");assert!(f.view.read_with(&v,|v,_|v.session.close_prompt().is_some_and(|p|p.discard_disabled.is_none())));v.simulate_keystrokes("escape");drop(guard);
         if changed {std::fs::write(&path,b"external content").unwrap();}let disk=std::fs::read(&path).unwrap();
-        v.simulate_keystrokes("f10");let row=f.view.read_with(&v,|v,_|v.modal_rows().iter().position(|r|r.0==CommandId::RecheckSave.label()).unwrap());for _ in 0..row {v.simulate_keystrokes("down");}v.simulate_keystrokes("enter");
+        v.simulate_keystrokes("f10");let row=f.view.read_with(&v,|v,_|v.modal_rows().iter().position(|r|r.0==CommandId::RecheckSave.label()).unwrap());v.press_times("down", row);v.simulate_keystrokes("enter");
         settle(cx,&f,|v|matches!(v.session.state().view(tab).unwrap().save_status(),Status::Checked(_)));assert_eq!(f.view.read_with(&v,|v,_|v.session.state().view(tab).unwrap().save_status().clone()),Status::Checked(if changed {DiskMatch::Changed}else{DiskMatch::Attempted}));assert!(f.view.read_with(&v,|v,_|v.session.state().tab_dirty(tab)));
         v.simulate_keystrokes("ctrl-f4");assert!(f.view.read_with(&v,|v,_|v.session.close_prompt().is_some_and(|p|p.save_disabled.is_some() && p.discard_disabled.is_none())));draw(&mut v);v.simulate_keystrokes("d");assert!(f.view.read_with(&v,|v,_|v.session.state().active().is_none() && v.modal.is_none()));assert_eq!(std::fs::read(path).unwrap(),disk);
         choose_menu_command(&mut v, &f, CommandId::CloseWindow);cx.run_until_parked();
@@ -663,7 +664,7 @@ fn production_empty_close_and_dirty_tab_decisions_remain_modal_safe_at_tiny_size
     let f=fixture_setup(cx,Some(("dirty.txt",b"saved")),&[],true);settle(cx,&f,|v|v.session.state().current_source().is_some());let mut v=visual(cx,&f);draw(&mut v);
     f.view.update(&mut v,|v,_|v.enable_draft_input_for_test());v.write_to_clipboard(ClipboardItem::new_string("draft λ".into()));v.simulate_keystrokes("ctrl-a ctrl-v ctrl-\\ f10");
     let unsplit=f.view.read_with(&v,|view,_|view.modal_rows().iter().position(|row|row.0==CommandId::Unsplit.label()).unwrap());
-    for _ in 0..unsplit {v.simulate_keystrokes("down");}v.simulate_keystrokes("enter");
+    v.press_times("down", unsplit);v.simulate_keystrokes("enter");
     assert!(f.view.read_with(&v,|view,_|view.session.state().split().is_none() && view.session.state().tabs().len()==1 && view.session.state().tab_dirty(view.session.state().active().unwrap().id())));
     let before=f.view.read_with(&v,|view,_|(view.session.state().current_source().unwrap().key(),view.session.state().selection()));
     choose_menu_command(&mut v,&f,CommandId::CloseWindow);cx.run_until_parked();
@@ -1030,7 +1031,7 @@ fn server_status_click_shows_setup_and_shared_recovery_actions(cx: &mut TestAppC
     let activate = |v: &mut VisualTestContext, id: CommandId| {
         v.simulate_keystrokes("home");
         let at = f.view.read_with(v, |r, _| r.server_rows().iter().position(|(_, action)| *action == Some(id)).unwrap());
-        for _ in 0..at { v.simulate_keystrokes("down"); }
+        v.press_times("down", at);
         v.simulate_keystrokes("enter");
         assert!(f.view.read_with(v, |r, _| r.modal.is_none()), "{id:?}: {:?}", f.view.read_with(v, |r, _| (r.modal.as_ref().map(std::mem::discriminant), r.session().disabled(id))));
     };
@@ -1751,7 +1752,7 @@ fn narrow_windows_cut_the_status_bar_and_wrap_menu_reasons_and_shift_keys_select
     let index = menu_index(&f, &v, CommandId::Reload);
     let reload: String = menu.iter().filter(|(i, _, _)| *i == index).map(|(_, l, _)| l.as_str()).collect();
     assert_eq!(reload, "Reload", "action rows stay concise");
-    for _ in 0..index { v.simulate_keystrokes("down"); }
+    v.press_times("down", index);
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |r, _| r.modal_layout().unwrap().footer.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")), "No file is open", "the selected action's whole reason is shown separately");
     v.simulate_keystrokes("escape");
@@ -1900,7 +1901,7 @@ fn folders_open_through_the_command_menu_recent_list_and_narrow_windows(cx: &mut
         assert!(menu.iter().any(|(text,disabled)| text == label && disabled.is_none()));
     }
     let recent_at = menu.iter().position(|(text,_)| text == CommandId::OpenRecent.label()).unwrap();
-    for _ in 0..recent_at { v.simulate_keystrokes("down"); }
+    v.press_times("down", recent_at);
     v.simulate_keystrokes("enter");
     let recent = f.view.read_with(&v, |v, _| v.modal_rows());
     let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().into_owned();
@@ -2169,7 +2170,7 @@ fn a_new_window_has_its_own_session(cx: &mut TestAppContext) {
     let before = cx.update(|cx| cx.windows().len());
     let mut v = visual(cx, &f);
     v.simulate_keystrokes("f10");
-    for _ in 0..menu_index(&f, &v, CommandId::NewWindow) { v.simulate_keystrokes("down"); }
+    v.press_times("down", menu_index(&f, &v, CommandId::NewWindow));
     v.simulate_keystrokes("enter");
     drop(v);
     cx.run_until_parked();
@@ -3954,7 +3955,7 @@ fn right_click_opens_the_context_menu_at_the_pointer_and_runs_entries(cx: &mut T
     right(&mut v, at(6.5, 1.0));
     // Copy As can be below this short window. Reveal it with real menu navigation before clicking, also exercising a
     // scrolled menu's hit test; the click opens its submenu.
-    for _ in 0..downs { v.simulate_keystrokes("down"); }
+    v.press_times("down", downs);
     draw(&mut v);
     let (menu, entry_y) = f.view.read_with(&v, |r, _| (r.context_bounds().unwrap(), r.context_row_y("Copy As ›").unwrap()));
     v.simulate_click(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), Modifiers::default());
@@ -5958,7 +5959,7 @@ fn server_runtime_dialog_validates_saves_and_preserves_the_document(cx: &mut Tes
     v.simulate_keystrokes("ctrl-a f2 home");
     let selected = f.view.read_with(&v, |r, _| r.session().state().selection());
     let at = f.view.read_with(&v, |r, _| r.server_rows().iter().position(|(_, action)| *action == Some(CommandId::ServerRuntime)).unwrap());
-    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.press_times("down", at);
     v.simulate_keystrokes("enter");
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::ServerRuntime { .. }))));
     v.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("/nonexistent/java".into())));
@@ -6003,7 +6004,7 @@ fn app_menu_groups_existing_actions_and_keeps_clicks_modal(cx: &mut TestAppConte
     draw(&mut v);
     let appearance = f.view.read_with(&v, |r, _| r.modal_rows().iter().position(|(label, _)| label == "Editor Appearance ›").unwrap());
     v.simulate_keystrokes("home");
-    for _ in 0..appearance { v.simulate_keystrokes("down"); }
+    v.press_times("down", appearance);
     v.simulate_keystrokes("right");
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.modal_rows().iter().any(|(label, _)| label == "Soft Wrap (off)")));
@@ -6012,7 +6013,7 @@ fn app_menu_groups_existing_actions_and_keeps_clicks_modal(cx: &mut TestAppConte
     v.simulate_keystrokes("right");
     let wrap = f.view.read_with(&v, |r, _| r.modal_rows().iter().position(|(label, _)| label == "Soft Wrap (off)").unwrap());
     v.simulate_keystrokes("home");
-    for _ in 0..wrap { v.simulate_keystrokes("down"); }
+    v.press_times("down", wrap);
 
     v.simulate_keystrokes("enter"); // Soft Wrap
     assert!(f.view.read_with(&v, |r, _| r.session().state().soft_wrap()));
@@ -6405,7 +6406,7 @@ fn navigation_wheel_keeps_enter_target_and_accumulates_trackpad_scroll(cx: &mut 
     let mut v = visual(cx, &f);
     draw(&mut v);
     let selected = f.view.read_with(&v, |r, _| r.session.state().navigation().unwrap().rows.iter().position(|row| row.label == "Soft Wrap").unwrap());
-    for _ in 0..selected { v.simulate_keystrokes("down"); }
+    v.press_times("down", selected);
     draw(&mut v);
     let first = f.view.read_with(&v, |r, _| r.navigation_drawn.unwrap().1);
     let position = f.view.read_with(&v, |r, _| r.navigation_bounds().center());
@@ -6444,7 +6445,7 @@ fn plain_arrows_move_unicode_caret_and_reveal_without_editing(cx: &mut TestAppCo
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.session.state().column() > 0), "horizontal motion reveals the caret");
     assert!(f.view.read_with(&v, |r, _| r.visible_rows().iter().any(|row| row.caret.is_some())));
-    for _ in 0..25 { v.simulate_keystrokes("down"); }
+    v.press_times("down", 25);
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.session.state().top_line() > 0), "vertical motion reveals the caret");
     assert!(f.view.read_with(&v, |r, _| r.session.state().selection().is_some_and(|s| s.anchor == s.head)));
@@ -7474,7 +7475,7 @@ fn native_composition_projects_unicode_without_mutating_the_buffer_then_unmark_a
             let state=r.session.state();let tab=state.active().unwrap();let shown=state.presentation_view(tab.id()).unwrap();
             (shown.tab().top_line(),shown.tab().top_row(),shown.tab().column(),state.text_size(tab.pane()),r.session.native_reveal(tab.pane()).map(|goal|(goal.source,goal.context)),r.visible_rows().iter().map(|row|(row.y,row.text.find('界'))).collect::<Vec<_>>())
         }));
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     };
     assert_eq!(input.character_index_for_point(caret.origin), Some(12_000));
     assert_eq!(code_core::text::TextSnapshot::conversion_calls_on_thread_for_test(), conversions);
@@ -7857,7 +7858,7 @@ fn later_keeps_the_offer_and_discard_removes_it_through_real_input(cx: &mut Test
     // The File menu keeps the recovery reachable: its command reopens the dialog.
     w.simulate_keystrokes("f10");
     let at = second.read_with(&w, |v, _| v.modal_rows().iter().position(|row| row.0 == CommandId::RecoverDrafts.label()).unwrap());
-    for _ in 0..at { w.simulate_keystrokes("down"); }
+    w.press_times("down", at);
     w.simulate_keystrokes("enter");
     draw(&mut w);
     assert!(recovered_dialog(&second, &w), "the File command offers it again");
@@ -7945,7 +7946,7 @@ fn an_interrupted_project_reopens_around_its_recovered_draft_through_real_input(
     assert!(second.read_with(&w, |v, _| v.session.disabled(CommandId::Paste).is_some_and(|why| why.starts_with("A recovered draft of this file is undecided"))));
     w.simulate_keystrokes("f10");
     let at = second.read_with(&w, |v, _| v.modal_rows().iter().position(|row| row.0 == CommandId::RecoverDrafts.label()).unwrap());
-    for _ in 0..at { w.simulate_keystrokes("down"); }
+    w.press_times("down", at);
     w.simulate_keystrokes("enter"); draw(&mut w);
     assert!(recovered_dialog(&second, &w), "the File command offers it again");
     w.simulate_keystrokes("r"); draw(&mut w);
@@ -8021,7 +8022,7 @@ fn the_keymap_dialog_binds_refuses_a_taken_chord_and_restores_the_preset(cx: &mu
     v.simulate_keystrokes("home");
     draw(&mut v);
     let at = f.view.read_with(&v, |r, _| r.session().keymap().rows().iter().position(|row| row.command == CommandId::Save).unwrap());
-    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.press_times("down", at);
     v.simulate_keystrokes("enter");
     draw(&mut v);
     assert!(modal_lines(&f, &v)[0].contains("Press the new shortcut"), "{:?}", modal_lines(&f, &v)[0]);
@@ -8721,10 +8722,11 @@ fn side_by_side_clicks_reach_the_right_projects_controls_and_unsaved_projects_as
     let toggle = { draw(&mut v); v.debug_bounds("project-layout").unwrap() };
     v.simulate_click(toggle.center(), Modifiers::default());
     draw(&mut v);
-    let (second, frame) = host.update(&mut v, |h, _, _| (h.views()[1].clone(), h.columns[1].1)).unwrap();
-    // The right project's menu button, found in its own layout and clicked where the window shows it.
-    let button = second.read_with(&v, |view, _| view.app_menu_button());
-    v.simulate_click(frame.origin + button.center(), Modifiers::default());
+    let second = host.update(&mut v, |h, _, _| h.views()[1].clone()).unwrap();
+    // The right project's menu button, found in its own layout and clicked where the window shows it: past the stripe of
+    // tool buttons, once that is there.
+    let button = second.read_with(&v, |view, _| view.global(view.app_menu_button()));
+    v.simulate_click(button.center(), Modifiers::default());
     draw(&mut v);
     assert!(second.read_with(&v, |view, _| view.modal.is_some()), "the right project's menu opened");
     assert!(f.view.read_with(&v, |view, _| view.modal.is_none()), "the left project's did not");

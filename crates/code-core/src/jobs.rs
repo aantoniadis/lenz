@@ -169,7 +169,7 @@ mod tests {
                 release
             })
             .collect();
-        while running.load(Ordering::SeqCst) < MAX_JOBS { std::thread::yield_now(); }
+        while running.load(Ordering::SeqCst) < MAX_JOBS { std::thread::sleep(std::time::Duration::from_millis(1)); }
         // Background work queued before visible work.
         for (p, name) in [(Priority::Background, "syntax"), (Priority::Visible, "load")] {
             let (order, running, peak) = (order.clone(), running.clone(), peak.clone());
@@ -184,7 +184,7 @@ mod tests {
         // One free worker takes the queue in priority order.
         releases[0].send(()).unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while order.lock().unwrap().len() < 2 && std::time::Instant::now() < until { std::thread::yield_now(); }
+        while order.lock().unwrap().len() < 2 && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(1)); }
         assert_eq!(*order.lock().unwrap(), ["load", "syntax"]);
         for r in &releases[1..] { r.send(()).unwrap(); }
         drop(jobs);

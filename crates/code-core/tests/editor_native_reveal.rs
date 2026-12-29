@@ -53,7 +53,7 @@ fn native_reveal_feedback_is_versioned_context_bound_and_does_not_replay_after_u
     while s.native_reveal(0).is_none() {
         assert!(Instant::now() < until, "resized cold logical seek must resume");
         while let Ok(done) = s.completions().try_recv() { s.dispatch(done); }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let tab = s.state().active().unwrap().id();
     let view = s.state().view(tab).unwrap();

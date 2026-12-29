@@ -126,7 +126,7 @@ fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
         if let Ok(c) = app.session.completions().try_recv() {
             app.apply(c);
         } else {
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }

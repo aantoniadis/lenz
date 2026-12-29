@@ -67,6 +67,54 @@ runs of each build in alternation, 15 plots a case, the median of the three medi
   on them.
 - **Not measured:** painting, the whole window's start and memory, a GPU, native macOS.
 
+## The local gate: faster tests — 2026-12-29
+
+The gate's tests on `main` before and after, in a Linux container with 4 cores and 16 GB: debug builds, two test programs at
+a time. No test was removed.
+
+| Step | Before | After |
+| --- | ---: | ---: |
+| All tests, already built | 214 s (one run) | 141–144 s (three runs) |
+| Processor time of that run | about 780 s | about 465 s |
+| Build from nothing | 335 s | 382 s |
+
+The processor was the limit, so the figures below are processor seconds of the slowest programs.
+
+| Test program | Before | After |
+| --- | ---: | ---: |
+| Lenz Code's window | 174 | 82 |
+| Lenz Code's terminal | 143 | 84 |
+| Lenz Code's core | 132 | 92 |
+| Lenz SQL's window | 82 | 32 |
+| Lenz Diff's window | 69 | 48 |
+| Lenz Diff's terminal | 59 | 41 |
+
+- **`opt-level = 1` for 29 dependencies in the dev profile.** They lay out, shape text, parse and draw: what the tests wait for. A
+  build from nothing takes 47 s more, once; every debug build of the apps is faster to use too.
+- **Discarded: the same for every dependency.** The run took 157 s in place of 214, but a build from nothing 673 s.
+- **Discarded: the same for `lenz-content` and `lenz-engine`.** The canvas tests, which wrap much text, gained 9 processor seconds;
+  the two crates then compile for 64 s of the build after each change to them.
+- **Fixed: Lenz Code's window worked out an open command menu about five times for each frame.** Each time was some 300 rows with their
+  disabled reasons. The layout now asks once. This is code of the app; not measured in a release build.
+- **A walk down a menu draws one frame.** `simulate_keystrokes("down")` in a loop drew the window after each of up to 300 presses.
+  `press_times("down", n)` sends the same key events and draws at the end (59 places).
+- **Tests sleep while they wait.** 109 loops called `yield_now` until a worker was done, and took the processor from that worker.
+- **Fixed: the map canvas counted crossings it did not need.** The search for an order of the parts goes on to the end of a column only
+  while the count is below the best so far. The maps are the same.
+- **Fixed: a folder's tests ran in the order the disk listed them.** Three Go tests failed on this container's disk and passed in
+  its memory. A folder's own files now come first, then its folders, by name.
+- **Four tests that failed at random were mended.** One clicked where the window's left stripe had moved a button from (15 of 96
+  runs under load, then 0 of 200). One ran a query before its file had loaded. One took the status of the query before for its own
+  (then 0 of 160). One gave 5 s to a line of 800,000 characters that needs up to 6 s beside other tests.
+- **Temporary files are removed.** A save that ends after its test makes the test's folder again: 16,713 were left in `/tmp`
+  after two days. `run-tests.py` gives the programs one folder and removes it.
+- **Discarded again: three test programs at a time.** 129 s in place of 138, and two of the tests above failed.
+- **No effect: temporary folders in memory** (74.8 against 75.1 s for four programs).
+- **Left:** a DuckDB test that stops queries takes 23 s, most of it waiting beside others; the palette shortcut tests take about 10 s each.
+- **Failures left:** the three runs after had the same 10 failures, all in Lenz Code's core and all from this container (it runs as root and
+  sets variables of its own). `main` had 13 here, with the three Go tests, and random ones.
+- **Not measured:** native macOS and Windows, and a machine with more cores.
+
 ## The local gate: one test build, two programs at a time — 2026-12-29
 
 `scripts/ci-local.sh` before and after, one run each, in a Linux container with 4 cores and 16 GB. Debug builds, except the
