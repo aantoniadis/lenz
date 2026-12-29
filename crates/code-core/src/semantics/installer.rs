@@ -85,7 +85,7 @@ impl Install {
 }
 
 /// Whose settings name `tool`, and whether as `debugger`: a debugger stands beside the server of its language.
-fn settings_of(tool: &'static str) -> (&'static str, bool) {
+pub(crate) fn settings_of(tool: &'static str) -> (&'static str, bool) {
     match tool { "delve" => ("gopls", true), "java-debug" => ("jdtls", true), "js-debug" => ("typescript-language-server", true), server => (server, false) }
 }
 
@@ -310,8 +310,14 @@ pub fn persist(plan: &Plan, file: &Path, expected: &Settings, cancel: &AtomicBoo
     super::provider::update_settings(file, plan.provider, "installed language server", |provider| {
         let current: super::provider::ProviderSettings = serde_json::from_value(serde_json::Value::Object(provider.clone()))
             .map_err(|e| format!("Invalid provider settings: {e}"))?;
-        if current != expected.providers.get(plan.provider).cloned().unwrap_or_default() {
-            return Err("Provider settings changed during installation; installed files were kept, settings were not replaced".into());
+        // Only what is written below: the rest may change meanwhile, and stays as it is.
+        let written = |p: &super::provider::ProviderSettings| {
+            if plan.debugger { return (p.debugger.clone(), None, Vec::new()) }
+            let env = if matches!(plan.recipe, Recipe::Download(_)) { Vec::new() } else { ["PATH", "GEM_HOME", "GEM_PATH"].map(|key| p.env.get(key).cloned()).into() };
+            (p.executable.clone(), p.node.clone(), env)
+        };
+        if written(&current) != written(&expected.providers.get(plan.provider).cloned().unwrap_or_default()) {
+            return Err(format!("The settings of {} changed during the installation; its files were kept, the settings were not replaced", plan.provider));
         }
         if cancel.load(Ordering::Relaxed) { return Err("Installation cancelled; provider settings were not changed".into()); }
         provider.insert(if plan.debugger { "debugger" } else { "executable" }.into(), serde_json::json!(plan.executable));

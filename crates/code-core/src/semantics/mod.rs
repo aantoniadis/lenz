@@ -1670,7 +1670,7 @@ impl Semantics {
     }
 
     /// Re-read the settings file (the user may have edited it) before acting on or saving settings.
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         self.settings = Settings::read(&self.settings_file);
         self.stamp = stamp(&self.settings_file);
         // Shell scripts are checked again with the settings as they are now.

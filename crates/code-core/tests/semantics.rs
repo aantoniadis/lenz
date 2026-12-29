@@ -5843,3 +5843,29 @@ fn folder_trust_changed_in_another_window_applies_here() {
     f.settle(ready);
     assert_eq!(f.s.folder_trust(), Some(Trust::Trusted));
 }
+
+/// The page installs gopls with the user's Go, here a stand-in that builds the fake server, and the open file has it.
+#[test]
+fn an_installed_server_starts_at_once() {
+    use code_core::{session::ToolsCommand, tools::ToolState};
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = fixture_as("gopls", &[], &[("go.mod", "module m\n"), ("main.go", "package main\n")], serde_json::json!({}), std::sync::Arc::new(Instant::now));
+    let dir = f.root.parent().unwrap().to_owned();
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let go = format!("#!/bin/sh\nif [ \"$1\" = version ]; then echo go version go1.26.0 linux/amd64; exit; fi\n/bin/mkdir -p \"$GOBIN\"\n/bin/cat > \"$GOBIN/gopls\" <<'END'\n#!/bin/sh\nif [ \"$1\" = version ]; then echo golang.org/x/tools/gopls v0.24.0; exit; fi\nexec '{}' \"$@\"\nEND\n/bin/chmod 755 \"$GOBIN/gopls\"\n", dir.join("fake-server").display());
+    std::fs::write(bin.join("go"), go).unwrap();
+    std::fs::set_permissions(bin.join("go"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = dir.join("config/providers.json");
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["providers"]["gopls"] = serde_json::json!({ "env": { "PATH": bin } });
+    std::fs::write(&file, settings.to_string()).unwrap();
+    f.s = session_in(&dir, std::sync::Arc::new(Instant::now), false);
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.s.dispatch(Command::OpenRetained(f.root.join("main.go")));
+    f.settle(|s| s.state().provider().is_some_and(|v| matches!(v.status, Status::Missing(_))));
+    f.s.dispatch(Command::Tools(ToolsCommand::Open(Some("gopls"))));
+    f.settle(|s| s.state().tools().is_some_and(|page| !page.looking));
+    f.s.dispatch(Command::Tools(ToolsCommand::Press));
+    f.settle(|s| s.state().provider().is_some_and(|v| v.status == Status::Ready) && s.state().tools().is_some_and(|page| page.rows.iter().any(|r| r.tool.id == "gopls" && r.state == ToolState::Installed)));
+}

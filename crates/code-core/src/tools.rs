@@ -8,7 +8,7 @@ use lenz_content::highlight::{self, Language};
 
 use crate::{
     run_config::{self, environment::{Takes, of_server, title}},
-    semantics::{installer::{self, recipes::{Form, Recipe, recipe}}, provider::{self, PROVIDERS, Program, Settings, find_executable}, runtime::shown_path},
+    semantics::{installer::{self, recipes::{Form, Recipe, recipe}}, provider::{self, Chosen, PROVIDERS, Program, Settings, find_executable}, runtime::shown_path},
 };
 
 /// A language server's id, or a debugger's name.
@@ -149,6 +149,8 @@ impl Row {
             ToolState::Missing => Some(ToolButton::Install),
             ToolState::Update => Some(ToolButton::Update),
             ToolState::Needs(_) => installer::node_package(self.tool.id).map(|_| ToolButton::Runtime),
+            // It is there, and the Java it runs on is not, or is too old.
+            ToolState::Installed | ToolState::Found(_) if self.tool.id == "jdtls" && self.note.as_ref().is_some_and(|note| note.contains("Java")) => Some(ToolButton::Runtime),
             ToolState::Own(_) | ToolState::Chosen(_) | ToolState::Installed | ToolState::Found(_) => None,
         }
     }
@@ -207,6 +209,23 @@ pub fn languages<'a>(files: impl IntoIterator<Item = &'a str>) -> Vec<Language> 
     }
     seen.retain(|language| !left.contains(language));
     seen
+}
+
+/// The folders in `root` that have chosen a version of their own which brings a server (Ruby, Rust), by their paths in it.
+pub fn folders(settings: &Settings, root: &Path) -> Vec<(Language, String)> {
+    // The settings name folders without links on the way.
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let brings: Vec<_> = GROUPS.iter().filter_map(|group| match of_server(group.provider)? {
+        (environment, Takes::Program(_)) => Some((group.languages.first()?, environment)),
+        _ => None,
+    }).collect();
+    let inside = settings.tools.as_object().into_iter().flatten().filter_map(|(folder, _)| Some(Path::new(folder)).filter(|f| f.starts_with(&real) && **f != real));
+    let mut all: Vec<_> = inside.flat_map(|folder| {
+        let chosen = brings.iter().filter(move |(_, environment)| matches!(settings.own_tools(environment.key, folder).environment, Some(Chosen::At(_))));
+        chosen.filter_map(|(language, _)| Some((**language, folder.strip_prefix(&real).ok()?.display().to_string())))
+    }).collect();
+    all.sort_by(|(_, a), (_, b)| a.cmp(b));
+    all
 }
 
 pub fn rows(ask: &Ask) -> Vec<Row> {
@@ -386,6 +405,7 @@ mod tests {
             (row("delve", ToolState::Missing, None), "Missing", Some(B::Install)),
             (row("lldb", ToolState::Missing, Some("Install it")), "Missing", Some(B::HowTo)),
             (Row { note: Some("Needs Go".into()), ..row("delve", ToolState::Installed, None) }, "Installed by Lenz. Needs Go", None),
+            (Row { note: Some("Needs Java 21 or newer".into()), ..row("jdtls", ToolState::Installed, None) }, "Installed by Lenz. Needs Java 21 or newer", Some(B::Runtime)),
             (Row { failed: Some("No network".into()), ..row("delve", ToolState::Missing, None) }, "Missing", Some(B::Retry)),
             (Row { failed: Some("No network".into()), ..row("delve", ToolState::Update, None) }, "Update to 1.28.0", Some(B::Retry)),
         ] {
@@ -530,6 +550,8 @@ mod tests {
         ask.settings.tools[s.path("shop/api").to_str().unwrap()]["ruby"]["environment"] = json!(s.path("home/.rbenv/versions/3.4.1"));
         let shown: Vec<_> = rows(&ask).iter().map(|r| (r.heading(), r.says())).collect();
         assert_eq!(shown, [("Ruby".into(), format!("Found: {}", s.path("bin").display())), ("api · Ruby".into(), "From the chosen Ruby 3.4.1".into())]);
+        assert_eq!(folders(&ask.settings, &s.path("shop")), ask.folders);
+        assert_eq!(folders(&ask.settings, &s.path("shop/api")), [], "its own row is the language's");
         // Rust's row for a folder comes after the debugger, and another language's folder has none.
         ask.languages = Some(vec![Language::Rust]);
         ask.folders.push((Language::Rust, "core".into()));

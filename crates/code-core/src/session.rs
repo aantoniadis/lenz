@@ -42,6 +42,9 @@ pub use format_work::{FormatKind, ToolResult};
 mod server_command;
 #[path = "session/server_install.rs"]
 mod server_install_work;
+#[path = "session/tools.rs"]
+mod tools_work;
+pub use tools_work::{ToolsCommand, ToolsPage};
 #[path = "session/code_action.rs"]
 mod code_action;
 pub use code_action::{CodeAction, CodeActions};
@@ -753,6 +756,8 @@ pub enum Command {
     ImportRunConfigurations,
     /// A step of the Run/Debug Configurations dialog.
     RunDialog(DialogCommand),
+    /// A step of the Language Tools page.
+    Tools(ToolsCommand),
     /// Attach the debugger to a program serving the debug gem on `socket`.
     Attach { socket: PathBuf },
     /// A message from the adapter (a launch it could not start), shown with the core's own.
@@ -2383,6 +2388,13 @@ pub enum Completion {
     Navigation { request: u64, files: usize, indexed: usize, found: Option<(Vec<crate::navigation::Row>, usize)> },
     ServerInstallOutput { request: u64, text: String },
     ServerInstalled { request: u64, result: Result<(), String> },
+    /// The rows of the Language Tools page.
+    ToolRows { ask: u64, rows: Vec<crate::tools::Row> },
+    ToolOutput { job: u64, text: String },
+    /// How much of a download is there.
+    ToolBytes { job: u64, bytes: u64 },
+    /// An install ended; the note is what the tool still lacks to run.
+    ToolDone { job: u64, result: Result<Option<String>, String> },
     ServerRuntimes { request: u64, paths: Vec<PathBuf> },
     /// The versions installed, for a list of the Run/Debug Configurations dialog.
     ToolsSeen { request: u64, seen: run_dialog::Seen },
@@ -2597,6 +2609,10 @@ impl Input {
                 Completion::Semantic(_) => "semantic",
                 Completion::ServerInstallOutput { .. } => "server installer output",
                 Completion::ServerInstalled { .. } => "server installed",
+                Completion::ToolRows { .. } => "tool rows",
+                Completion::ToolOutput { .. } => "tool output",
+                Completion::ToolBytes { .. } => "tool bytes",
+                Completion::ToolDone { .. } => "tool done",
                 Completion::ServerRuntimes { .. } => "Server runtimes",
                 Completion::ToolsSeen { .. } => "tools seen",
                 Completion::ProjectFormatted { .. } => "project formatted",
@@ -2757,6 +2773,7 @@ pub struct State {
     index: DeclIndex,
     semantics: Semantics,
     server_install: Option<semantics::installer::Install>,
+    tools: Option<ToolsPage>,
     server_runtime: Option<semantics::runtime::Runtime>,
     /// What Claude Code in the terminal drew, the one used last at the end.
     #[cfg(feature = "ai")]
@@ -4275,6 +4292,7 @@ pub struct Session {
     keymap: Keymap,
     install_request: u64,
     install_running: Option<(u64, &'static str, Arc<std::sync::atomic::AtomicBool>)>,
+    installs: tools_work::Installs,
     runtime_request: u64,
     /// Numbers what a list of versions asked for; only the last one's answer is taken.
     tools_request: u64,
@@ -4553,7 +4571,7 @@ impl Session {
                 settings,
                 vim: Default::default(),
                 text_size: [(0, 0); 2],
-                server_install: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
+                server_install: None, tools: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
                 #[cfg(feature = "ai")]
                 drawn: Vec::new(),
                 #[cfg(feature = "ai")]
@@ -4662,6 +4680,7 @@ impl Session {
             keymap,
             install_request: 0,
             install_running: None,
+            installs: Default::default(),
             runtime_request: 0,
             tools_request: 0,
             restore_workspace: false,
@@ -5236,7 +5255,8 @@ impl Session {
                 Ok(project) if project.available.is_empty() => Some("This project's pom.xml declares no profiles"),
                 Ok(_) => None,
             },
-            CommandId::ServerRuntime => if self.state.provider_saves > 0 { Some("Waiting for provider settings to finish saving") }
+            CommandId::ServerRuntime => if self.runtime_kind().is_some_and(|kind| self.installs.provider() == Some(kind.provider())) { Some("Waiting for the current installation to finish or stop") }
+                else if self.state.provider_saves > 0 { Some("Waiting for provider settings to finish saving") }
                 else if self.runtime_kind().is_none() { Some("Open a Java or Node-based language source file to choose its server runtime") } else { None },
             CommandId::RestartServer => match self.state.provider() {
                 None => Some("No language server for this file"),
@@ -5353,7 +5373,9 @@ impl Session {
         }
     }
 
+    /// Of the Language Tools page's row while that is open, else of the open file.
     fn runtime_kind(&self) -> Option<semantics::runtime::Kind> {
+        if let Some(page) = &self.state.tools { return page.runtime() }
         match self.state.current()?.language()? {
             highlight::Language::Java => Some(semantics::runtime::Kind::Java),
             _ => self.install_provider().filter(|p| semantics::installer::node_package(p.id).is_some()).map(|p| semantics::runtime::Kind::Node(p.id)),
@@ -6163,6 +6185,7 @@ impl Session {
             self.cancel_explorer_copy();
             self.state.server_install = None;
             if let Some((_, _, cancel)) = &self.install_running { cancel.store(true, Ordering::Relaxed); }
+            self.installs.stop();
         }
         if arranged { self.checkpoint_workspace(); }
         if std::mem::take(&mut self.signature_due) { effect.repaint |= self.signature_at_caret(false).repaint; }
@@ -7600,6 +7623,7 @@ impl Session {
             Command::OpenRunConfigurationFile => self.edit_run_configurations(),
             Command::ImportRunConfigurations => self.import_run_configurations(),
             Command::RunDialog(c) => self.run_dialog_command(c),
+            Command::Tools(c) => self.tools(c),
             Command::Attach { socket } => self.attach_debugger(socket),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
@@ -9135,6 +9159,10 @@ impl Session {
             }
             Completion::ServerInstallOutput { request, text } => self.server_install_output(request, &text),
             Completion::ServerInstalled { request, result } => self.server_installed(request, result),
+            Completion::ToolRows { ask, rows } => self.tool_rows(ask, rows),
+            Completion::ToolOutput { job, text } => self.tool_output(job, &text),
+            Completion::ToolBytes { job, bytes } => self.tool_bytes(job, bytes),
+            Completion::ToolDone { job, result } => self.tool_done(job, result),
             Completion::ToolsSeen { request, seen } => self.tools_seen(request, seen),
             Completion::ServerRuntimes { request, paths } => {
                 if request != self.runtime_request { return Effect::default(); }
@@ -9164,6 +9192,7 @@ impl Session {
                         self.synced = 0;
                         if let Some(model) = &mut self.state.server_runtime { model.configured = path; }
                         self.refresh_install_runtime(kind.provider());
+                        self.tool_runtime_chosen(kind.provider());
                         format!("{} runtime saved. Enabled {} language servers are restarting.", kind.label(), kind.provider())
                     }
                     Err(why) => format!("{} runtime was not changed: {why}", kind.label()),
@@ -9644,6 +9673,7 @@ impl Session {
                 if done {
                     self.rewatch(); // folders the walk found
                     self.find_run_configurations();
+                    self.ask_tools();
                     self.rescanning = false;
                     if std::mem::take(&mut self.rescan_again) {
                         self.rescan();
@@ -13316,6 +13346,7 @@ impl Drop for Session {
         self.file_clipboard.cancel();
         self.state.server_install = None;
         if let Some((_, _, cancel)) = &self.install_running { cancel.store(true, Ordering::Relaxed); }
+        self.installs.stop();
         if !self.interrupted { self.save_at_exit(); }
         // Before the job pool joins its workers: a worker blocked sending into a full channel returns, and running
         // scans and rankings stop.

@@ -1269,7 +1269,7 @@ pub struct ProviderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<PathBuf>,
     /// Java: Microsoft's java-debug, a jar that Eclipse JDT LS runs. JavaScript and TypeScript: js-debug's `dapDebugServer.js`.
-    /// Rust, C and C++: LLDB's `lldb-dap`, or GDB.
+    /// Go: Delve's `dlv`. Rust, C, C++ and Blood: LLDB's `lldb-dap`, or GDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debugger: Option<PathBuf>,
     /// `gdb`: Rust's, or C's and C++'s, programs are debugged by GDB in place of LLDB.
