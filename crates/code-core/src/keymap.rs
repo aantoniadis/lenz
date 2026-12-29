@@ -207,6 +207,7 @@ const INTELLIJ: &[Preset] = &[
     (CommandId::SearchProject, &["Ctrl+Shift+F"]),
     (CommandId::GoToLine, &["Ctrl+G"]),
     (CommandId::RunTestAtCaret, &["Ctrl+Shift+F10"]),
+    (CommandId::DebugTestAtCaret, &["Ctrl+Shift+F9"]),
     (CommandId::RerunTests, &["Shift+F10"]),
     (CommandId::StopTestRun, &["Ctrl+F2"]),
     // RubyMine's run and debug keys where Lenz has them free: F8 and Shift+F8 stay Next and Previous Problem, so Step

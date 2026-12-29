@@ -114,7 +114,6 @@ mod unix {
         wake: UnixStream,
         id: Id,
         /// The program it started, which leads the terminal's session.
-        #[cfg(feature = "ai")]
         pid: Pid,
         generation: u64,
         tx: async_channel::Sender<session::Completion>,
@@ -316,7 +315,6 @@ mod unix {
                 finished: AtomicBool::new(false),
                 wake,
                 id,
-                #[cfg(feature = "ai")]
                 pid,
                 generation,
                 tx,

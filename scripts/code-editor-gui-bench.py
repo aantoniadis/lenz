@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
-from perf_support import read_display_number
+from perf_support import private_display, read_display_number
 
 # Open only the private server created below; never connect to the user's DISPLAY.
 x=C.CDLL(ctypes.util.find_library('X11'))
@@ -83,7 +83,7 @@ def main():
     try:
         readfd, writefd = os.pipe()
         try:
-            server = subprocess.Popen([shutil.which('Xvfb'), '-displayfd', str(writefd), '-screen', '0', '1600x1000x24', '-nolisten', 'tcp'],
+            server = subprocess.Popen([shutil.which('Xvfb'), private_display(), '-displayfd', str(writefd), '-screen', '0', '1600x1000x24', '-nolisten', 'tcp'],
                                       pass_fds=(writefd,), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         finally:
             os.close(writefd)

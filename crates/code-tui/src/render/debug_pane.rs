@@ -4,6 +4,24 @@ use crate::debug_panel::{DebugFocus, DebugPaneGeometry};
 use code_core::session::{DebugTab, PaneRow, VarSource};
 use lenz_content::field_edit::Cursor;
 
+/// A window's tabs (each with its label and whether it is the one shown) from the left of `row`, with a cell to click each. As
+/// Search Everywhere's: the shown one on the selection's fill, with `keys` its key dim after it.
+pub(crate) fn window_tabs<'a, T>(buf: &mut Buffer, row: Rect, tabs: impl IntoIterator<Item = (T, &'a str, bool)>, keys: bool, p: &Palette) -> Vec<(Rect, T)> {
+    let (mut drawn, mut x, dim) = (Vec::new(), row.x + 1, style(p.dim, p.sidebar_bg));
+    if row.height == 0 { return drawn }
+    for (n, (tab, label, on)) in tabs.into_iter().enumerate() {
+        let (label, key) = (format!(" {label} "), if keys { format!(" Alt+{}", n + 1) } else { String::new() });
+        let w = ((label.width() + key.len()) as u16).min(row.right().saturating_sub(x));
+        if w == 0 { break }
+        let r = Rect::new(x, row.y, w, 1);
+        let end = lenz_terminal_ui::frame::text(buf, x, row.y, r.right(), &label, if on { lenz_terminal_ui::frame::on(p).add_modifier(Modifier::BOLD) } else { dim });
+        lenz_terminal_ui::frame::text(buf, end, row.y, r.right(), &key, dim);
+        drawn.push((r, tab));
+        x += w + 2;
+    }
+    drawn
+}
+
 impl App {
     /// The Debug window's row of tabs across it (`narrow`: one column, Frames a tab of its own).
     pub(super) fn draw_debug_tabs(&self, frame: &mut ratatui::Frame, row: Rect, narrow: bool, p: &Palette) -> Vec<(Rect, DebugTab)> {
@@ -11,23 +29,8 @@ impl App {
         let current = state.debug().map_or(DebugTab::Breakpoints, |d| d.tab);
         let bg = p.sidebar_bg;
         fill(frame.buffer_mut(), row, style(p.fg, bg));
-        let mut tabs = Vec::new();
-        let mut x = row.x + 1;
-        for (n, t) in state.debug_tabs(!narrow).into_iter().enumerate() {
-            let on = t == current || (current == DebugTab::Frames && !narrow && t == DebugTab::Variables);
-            // As Search Everywhere's tabs: the shown one on the selection's fill, its key dim after it where it fits.
-            let label = format!(" {} ", t.label());
-            let key = format!("Alt+{}", n + 1);
-            let wide = row.width >= 70;
-            let w = (label.chars().count() as u16 + if wide { key.len() as u16 + 1 } else { 0 }).min(row.right().saturating_sub(x));
-            if w == 0 { break }
-            let r = Rect::new(x, row.y, w, 1);
-            let end = lenz_terminal_ui::frame::text(frame.buffer_mut(), x, row.y, r.right(), &label, if on { lenz_terminal_ui::frame::on(p).add_modifier(Modifier::BOLD) } else { style(p.dim, bg) });
-            if wide { lenz_terminal_ui::frame::text(frame.buffer_mut(), end + 1, row.y, r.right(), &key, style(p.dim, bg)); }
-            tabs.push((r, t));
-            x += w + 2;
-        }
-        tabs
+        let current = match current { DebugTab::Frames if !narrow => DebugTab::Variables, DebugTab::TestDetails if !narrow => DebugTab::Tests, tab => tab };
+        window_tabs(frame.buffer_mut(), row, state.debug_tabs(!narrow).into_iter().map(|t| (t, t.label(), t == current)), row.width >= 70, p)
     }
 
     /// Draw what the Debug window's tab shows beside the frames or across it, in `area`: the evaluate line and the

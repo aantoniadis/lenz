@@ -162,11 +162,13 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
     let bundled = |args: &mut Vec<OsString>, tool: &str| -> OsString {
         if runners.gemfile { args.extend(["exec".into(), tool.into()]); "bundle".into() } else { tool.into() }
     };
+    // Several failed tests may be one line's, which runs them all.
+    let mut once = std::collections::HashSet::new();
     match framework {
         f if f == &RSPEC => {
             program = if runners.bin_rspec { runners.root.join("bin/rspec").into() } else { bundled(&mut args, "rspec") };
             start = Some(args.len());
-            args.extend(targets.iter().map(|t| located(t).into()));
+            args.extend(targets.iter().map(located).filter(|at| once.insert(at.clone())).map(OsString::from));
         }
         _ if runners.bin_rails => {
             program = runners.root.join("bin/rails").into();
@@ -175,7 +177,7 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
             args.extend(targets.iter().map(|t| if t.lines.is_empty() { located(t) } else {
                 let lines: Vec<String> = t.lines.iter().map(u32::to_string).collect();
                 format!("{}:{}", runners.relative(&t.file), lines.join(":"))
-            }.into()));
+            }).filter(|at| once.insert(at.clone())).map(OsString::from));
             // Spring's preloaded server would run the tests without this process's environment (and reporter).
             env.push(("DISABLE_SPRING".into(), "1".into()));
         }

@@ -3,9 +3,8 @@
 Lenz Code runs Ruby's RSpec and Minitest tests, [Go's](#go), [Python's](#python), [Java's](#java), [Kotlin's](#kotlin),
 [JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), [C++'s](#c-and-c), [Blood's](#blood),
 [Rattle's](#rattle), and shell scripts' with [Bats](#shell-scripts) from the editor, in both the desktop and the terminal
-editor. A run control sits in the gutter next to every test, the run
-happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
-side by side in Lenz Diff.
+editor. A run control sits in the gutter next to every test, the Run window [lists the tests](#test-results) with their results as
+they arrive, and when a test fails because two values differ, **Show Test Difference** opens them side by side in Lenz Diff.
 
 ## Run controls
 
@@ -27,8 +26,11 @@ test class) shows what its tests add up to. Clicking a control runs that test, o
 holding every test of the file runs the whole file, and Rails runs the lines of the group's tests
 (`bin/rails test path:4:8`), because Rails selects a test only by a line inside its own method.
 
-Right-clicking inside a test offers **Run Test at Caret**, **Run Tests in File** and **Run Tests in Directory** at the
-top of the text menu (the tab menu offers the last two for a project file). The explorer's row menu has **Run Tests**:
+A right-click on a control offers **Run Test at Caret** and **Debug Test at Caret** for that test or group. Debug is greyed,
+with the reason, for [Blood](#blood), [Rattle](#rattle) and [shell](#shell-scripts) tests, which have no debugger, and on Windows.
+
+Right-clicking inside a test offers **Run Test at Caret**, **Debug Test at Caret**, **Run Tests in File** and **Run Tests in
+Directory** at the top of the text menu (the tab menu offers the last two for a project file). The explorer's row menu has **Run Tests**:
 a test file runs whole, a source file runs its test, as Go to Test finds it, and a folder runs every test file in
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
@@ -44,6 +46,54 @@ TypeScript](#javascript-and-typescript), [Rust](#rust), [C++](#c-and-c), [Blood]
 Controls follow edits at once. While a half-typed block makes the file fail to parse, the controls stay where they
 were until it parses again.
 
+## Test results
+
+![A run of tests in Lenz Code: under the code, the test files with their groups, tests, marks and times; beside them the failed test that is selected, with its place, its message, Show Difference and its backtrace](../images/code-test-results.png)
+
+A run of tests opens the **Run** window on **Tests**: the files that run, by their path, and under each its groups and tests in the
+order they are written. The keys stay in the editor. **Output**, one tab away, is the runner's own text; what you choose stays for
+that run, and a run that ends without any result goes there by itself, since only that text says why. A [debugged](debugging.md#debugging)
+run has the same list as the tab **Tests** of the Debug window, which comes to the front when the run ends.
+
+- A file shows open when it is the only one, and one with a failure opens by itself (the first 20 of them). The first
+  failure is selected, unless you selected something. Nothing closes or moves because more results arrive.
+- A group or file is ✗ as soon as one of its tests failed; it stays ● until its command ends, since no runner says that a file is done.
+- The list is of the **last run** only. After Rerun Failed Tests it holds just those, while the marks beside the code keep the
+  results of all tests.
+- The heading counts the results and the time. **Failed only** leaves the failed tests and those still running, and stays on until
+  Lenz exits. **Rerun Failed** runs those that failed.
+- The selected test's name, place, time, message and backtrace are beside the list. A long message wraps and scrolls. Where two
+  values were compared, **Show Difference** opens them in Lenz Diff.
+
+| To | Do |
+| --- | --- |
+| Select | A click; Up, Down, Home, End, Page Up, Page Down |
+| Open or close a file, a group or a test with cases | A click on its arrow; Right, Left |
+| Go to a test, or to the line where it failed | A double click; Enter |
+| Run or debug it, copy its failure | A right-click; the same commands are in the Run menu, for the selected test |
+| Read the details by keys | Tab, then Page Up and Page Down for the message, Up, Down and Enter for the places |
+| Change the tab | A click; Alt+1, Alt+2, Alt+3 |
+| Go back to the editor | Esc; **Show Test Results** returns to the list |
+
+**Run Selected Test** and **Debug Selected Test** take the row: a test, a group or a whole file. A case that its runner cannot
+choose alone runs its whole test. While Tests is in front, no key reaches the program.
+
+What was asked for and got no result: a file says `no result`, and a test that **Stop** interrupted says `stopped`, counts for nothing
+and is not in Rerun Failed Tests. A test that was running when its runner crashed is a failure, `did not finish`.
+
+The last run or debug of tests is also in the [run widget](debugging.md#run-configurations)'s list and first in Run… and Debug…, marked `last
+test run`, so that one click runs the same tests again. It is not written to the project and is gone when Lenz exits. A
+[test configuration](#test-configurations) has its own entry already.
+
+Limits:
+
+- Each test's own printed text is not told apart: Output has all of it together. A test that waits for typing (`binding.irb`,
+  `pdb`) waits there.
+- Only pytest, unittest, Vitest, Jest, Node and Bats say when a test begins. For the others a test appears when it ends, a class at
+  a time with Maven, and all at the end with Bun and Blood.
+- A run whose results Lenz cannot read, such as tests in a container, has its Output only.
+- Closing the run's tab closes the list. The marks beside the code stay.
+
 ## Commands
 
 Everything is in the **Run** menu and the command menu (F10 in the terminal editor, Find Action in the desktop).
@@ -51,6 +101,7 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | Command | IntelliJ preset | What it does |
 | --- | --- | --- |
 | Run Test at Caret | Ctrl+Shift+F10 | Runs the innermost test around the caret |
+| Debug Test at Caret | Ctrl+Shift+F9 | Runs it [under the debugger](debugging.md#debugging) |
 | Run Tests in File | | Runs the whole file; in a source file, its test (as Go to Test finds it) |
 | Run Tests in Directory | | Every test file in the open file's folder and the folders inside it |
 | Run Tests (explorer) | | The same for the file or folder highlighted in the explorer |
@@ -58,11 +109,13 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | Rerun Failed Tests | | Runs exactly the tests that failed in the last run |
 | Stop Test Run | Ctrl+F2 | Stops the run |
 | Show Test Difference | | Lenz Diff on the failed comparison at the caret (else the run's first one) |
-| Show Test Results | | Lists every result, with failures' messages and backtrace frames to open |
+| Show Test Results | | Opens the [list of results](#test-results) of the last run, with the keys in it |
+| Run / Debug Selected Test, Go to Selected Test, Go to Failure, Copy Failure | | For the test, group or file selected in that list |
+| Show Failed Tests Only | | Leaves the failed tests in that list, and those still running |
 | Next / Previous Test Failure | | Opens the failing line of the next or previous failure |
 | Run Tests for Local Changes | | Runs the changed tests, and the tests of changed source files |
 | Run Tests for Branch Changes | | The same, including what the branch changed since its base branch |
-| Open Lenz Diff on Test Value Mismatch | | Setting, on by default: opens Lenz Diff once per run, for its first mismatch |
+| Open Lenz Diff on Test Value Mismatch | | Setting, off by default: opens Lenz Diff once per run, for its first mismatch |
 
 Tests run from the saved file. A file with unsaved edits is refused with “Save the file first” rather than being
 saved for you. One run happens at a time.
@@ -74,8 +127,8 @@ folder whose paths would pass 256 KiB of arguments.
 
 Files of another runner or of another project (a nested `Gemfile`, `go.mod`, `pyproject.toml`, `package.json`, `Cargo.toml` or Maven or Gradle build, an engine)
 cannot share a command: each group runs by its own, one after the other, the largest first, for a folder and for the
-changes commands. It is one run: every file shows as running from the start, the failures are one list, each group has
-its own tab in the Run window, and a last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that
+changes commands. It is one run: every file shows as running from the start, the results are one list, each group has
+its own tab in the Run window with that list and its own Output, and a last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that
 cannot start does not hold the next. Stop ends the whole run; Rerun Last Test Run repeats every group, and Rerun Failed
 Tests only those with failures.
 
@@ -187,9 +240,9 @@ status; it loads no gem or library into the tests; and it does nothing in proces
 It records each test's outcome, message, the project frames of its backtrace (at most 50), and, when an RSpec
 matcher or `assert_equal` compared two values, both values. A project helper that replaces Minitest's `diff` on its
 test class (one that opens an external diff tool through `DIFF_COMMAND`, say) still runs; the values come from the
-failed `assert_equal` itself. Lenz Diff opens by itself once per run, for its first mismatch (turn **Open Lenz Diff on
-Test Value Mismatch** off to stop that), and whenever you choose **Show Test Difference**; an external tool such a
-helper starts opens as well.
+failed `assert_equal` itself. Lenz Diff opens when you choose **Show Test Difference**, and with **Open Lenz Diff on Test
+Value Mismatch** turned on also by itself, once per run, for its first mismatch; an external tool such a helper starts
+opens as well.
 
 **Show Test Difference** writes the expected and actual values to a private folder (removed when Lenz exits) and
 opens Lenz Diff on them, the window app from the desktop editor and the terminal app from the terminal editor.

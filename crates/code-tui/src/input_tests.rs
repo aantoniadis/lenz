@@ -42,6 +42,9 @@ mod branch_picker;
 mod trust;
 #[path = "input_tests/test_runs.rs"]
 mod test_runs;
+#[cfg(unix)]
+#[path = "input_tests/test_panel.rs"]
+mod test_panel;
 #[path = "input_tests/run_debug.rs"]
 mod run_debug;
 #[cfg(unix)]

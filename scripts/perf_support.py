@@ -17,6 +17,15 @@ import time
 GUI_ABOUT_ORACLE_VERSION = 3
 
 
+def private_display(tmp=Path('/tmp')):
+    """A free X display for Xvfb. Left to choose one itself, Xvfb takes `:0` from an Xwayland that has no
+    abstract socket, and removes its socket's file: no X11 program can start on that desktop then."""
+    number = 100 + os.getpid() % 50000
+    while any(os.path.lexists(tmp / name) for name in (f'.X{number}-lock', f'.X11-unix/X{number}', f'.X11-unix/X{number}_')):
+        number += 1
+    return f':{number}'
+
+
 def read_display_number(fd, timeout=10):
     """Read the complete Xvfb readiness line before the caller closes its pipe."""
     deadline = time.monotonic() + timeout

@@ -15,6 +15,7 @@ mod activity;
 mod terminal;
 // Runs go through the integrated terminal, as the terminal tests do.
 #[cfg(target_os = "linux")]
+mod test_panel;
 mod test_runs;
 mod run_debug;
 #[cfg(unix)]
@@ -7976,7 +7977,7 @@ fn an_interrupted_project_reopens_around_its_recovered_draft_through_real_input(
 #[gpui::test]
 fn keymap_presets_change_what_keys_run_and_what_menus_show(cx: &mut TestAppContext) {
     let f = fixture(cx, Some(("keys.rs", b"fn main() {}\nfn other() {}\n")));
-    settle(cx, &f, |v| v.session().state().active().is_some());
+    settle(cx, &f, |v| v.session().state().current_source().is_some());
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(500.0)));
     let hint = |v: &VisualTestContext, id| f.view.read_with(v, |r, _| r.key_hint(id));

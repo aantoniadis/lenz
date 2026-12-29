@@ -4,6 +4,39 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Test results as a tree — 2026-12-28
+
+The Run and Debug windows list the last run's tests. The list must cost nothing until it shows, and keep up with a runner that
+reports quickly. The branch against `main` before it, five rounds each in alternation; medians, and in brackets the lowest and
+highest median of a round. One Linux machine, software rendering, loaded by other programs all the while (load 10–30), so
+only the two figures of one row compare. Raw samples in the ignored `perf-results/`.
+
+| Workload | `main` | With the list |
+| --- | ---: | ---: |
+| Lenz Code, warm launch to readable | 217 ms (208–299) | 194 ms (163–296) |
+| the same, first launch | 222 ms (200–236) | 191 ms (162–252) |
+| Ten tabs and an inventory, settled | 206.7 MiB (198.9–208.0) | 207.9 MiB (205.4–210.1) |
+| A typed character shown, 2.9 MB file | 12.9 ms (9.8–15.0) | 13.9 ms (10.2–15.9) |
+| Save, the same file | 7.5 ms (7.3–8.0) | 7.3 ms (7.2–9.8) |
+| Terminal editor, first text of 100,000 lines | 29.3 ms (27.0–35.5) | 31.1 ms (25.0–40.0) |
+| Terminal editor, key to first output | 0.75 ms (0.7–0.8) | 0.74 ms (0.6–0.8) |
+| Terminal editor, settled memory | 59.8 MiB (57.1–63.0) | 63.0 MiB (49.3–67.0) |
+
+- **No reproducible change.** Every difference is smaller than the spread of the rounds of one build. Neither the faster launch
+  nor the 3 MiB of the terminal editor is a result.
+- **10,000 results in 200 files** (`core_test_view`, medians and 95th percentiles): one more result costs 0.99 and 1.9 ms with
+  some files open (1,613 rows), 6.5 and 7.8 ms with all open (10,400 rows), and 0.009 ms while the list is hidden. The target
+  was 8 ms; the slowest single one with all open was 8.5. The first 10,000 results show 36 ms after they are reported.
+- **Drawing goes by what is visible** (`test_panel_perf`, 10,000 open rows): 0.40 ms in the desktop editor and 0.31 in the
+  terminal one, 0.51 and 0.47 at the 95th percentile.
+- **Memory does not grow with runs:** 47.7 MiB after the first run of 10,000 results, 44.3 after ten more.
+- **Kept simple:** all rows are made again for each batch of results. Changing only the rows of the file that reported would
+  save most of the 6.5 ms, for a second way to build the list that must agree with the first.
+- **Discarded: the first measurement of a run started again.** It showed 0.1 ms: the file had unsaved text, so the run was refused.
+  The probe now saves and checks that tests run; a run started again takes 31–53 ms to show.
+- **Measured before the last fixes** of the review, which change what a row opens and not how the list is made. Not measured: a
+  GPU, native macOS, Windows.
+
 ## Running and debugging in eleven languages — 2026-12-27
 
 Ruby's part was measured against 0.0.36 ([report](research/ruby-debugger-performance.md)). Each step after it was measured
