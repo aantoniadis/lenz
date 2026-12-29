@@ -41,6 +41,8 @@ pub(crate) enum Prompt {
     /// `member` is the highlighted row of a compound's list; `top` its first shown one once the wheel or a click placed
     /// it (`None`: the highlighted one is in view).
     RunDialog { focus: crate::run_dialog::RunFocus, adding: Option<usize>, member: usize, top: Option<usize> },
+    /// The Language Tools page (the core's): the first row and the first line of its text shown, where they were scrolled.
+    Tools { top: Option<usize>, line: usize },
     /// The Evaluate window (the core's): whether its answer has the keys (else its code).
     Evaluate { result_focus: bool },
     /// The application menu under the toolbar's button: its groups (`None`) or one group's commands.
@@ -631,6 +633,7 @@ impl App {
         self.clamp();
         self.sync_change_inspector();
         self.sync_run_dialog();
+        self.sync_tools_page();
         self.sync_evaluate_window();
     }
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -763,6 +766,7 @@ impl App {
         }
         // The core's Run/Debug Configurations dialog opens and closes this one.
         self.sync_run_dialog();
+        self.sync_tools_page();
         self.sync_evaluate_window();
         // The core's Git Branches popup opens and closes its list.
         match (self.session.state().branches().is_some(), self.modal.as_ref().map(|m| &m.kind)) {
@@ -1423,6 +1427,7 @@ impl App {
                 Prompt::Themes => self.dispatch(Command::PreviewTheme(None)),
                 Prompt::RunDialog { .. } => self.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel))),
                 Prompt::Evaluate { .. } => self.dispatch(Command::Debug(code_core::session::DebugCommand::CloseEvaluate)),
+                Prompt::Tools { .. } => self.dispatch(Command::Tools(code_core::session::ToolsCommand::Close)),
                 Prompt::Navigation => self.dispatch(Command::CloseSearchEverywhere),
                 Prompt::ServerRuntime => self.dispatch(Command::CloseServerRuntime),
                 Prompt::Details { kind: Details::Terminal(ticket), .. } => self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: false }),
@@ -1667,6 +1672,7 @@ impl App {
             match &m.kind {
                 Prompt::RunDialog { .. } => "Run/Debug Configurations",
                 Prompt::Evaluate { .. } => "Evaluate",
+                Prompt::Tools { .. } => "Language Tools",
                 Prompt::LanguageServer => "Language server status · ↑↓ scroll · Enter runs action",
                 Prompt::Context { .. } | Prompt::Menu(_) => "",
                 Prompt::Open => "Open file · enter path",
@@ -1859,7 +1865,7 @@ impl App {
     fn edit_prompt(&mut self, text: &str, backspace: bool) { self.type_field(text, backspace); }
     // Callers require an open modal; branches that dismiss or replace it return before accessing it again.
     fn modal_key(&mut self, key: KeyEvent) {
-        if self.run_dialog_key(key) { return; }
+        if self.run_dialog_key(key) || self.tools_key(key) { return; }
         if self.evaluate_key(key) { return; }
         // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
         // (Ctrl+H deletes a word there).
@@ -3783,10 +3789,10 @@ impl App {
                 self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: index == 0 });
                 return;
             }
-            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.run_dialog_click(point.x, point.y) { return; }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && (self.run_dialog_click(point.x, point.y) || self.tools_click(point.x, point.y)) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.evaluate_click(point.x, point.y, false) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && self.evaluate_right_click(point.x, point.y) { return; }
-            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && self.run_dialog_wheel(event.kind == MouseEventKind::ScrollDown) { return; }
+            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && (self.run_dialog_wheel(event.kind == MouseEventKind::ScrollDown) || self.tools_wheel(point.x, point.y, event.kind == MouseEventKind::ScrollDown)) { return; }
             // The wheel in the Evaluate window scrolls its answer; drawing keeps it in range.
             if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
                 self.evaluate_top.0 = if event.kind == MouseEventKind::ScrollDown { self.evaluate_top.0.saturating_add(3) } else { self.evaluate_top.0.saturating_sub(3) };

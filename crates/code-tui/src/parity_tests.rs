@@ -8,6 +8,8 @@ mod test_runs;
 mod hierarchy_marks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod run_tools;
+#[cfg(unix)]
+mod tools;
 #[cfg(all(feature = "ai", unix))]
 mod companion;
 
