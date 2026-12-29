@@ -217,11 +217,12 @@ A row says what Lenz would start:
 | Installed by Lenz | The version of the table below |
 | Update to … | Lenz installed it, and this Lenz comes with a newer one; the old one works until you press **Update** |
 | Found: *folder* | Yours, from your `PATH` or where that tool is looked for |
-| Your own | The path you set in `providers.json` |
-| Of the chosen version | It comes with the Ruby or Rust [chosen](debugging.md#choosing-the-tools) for the project |
+| Your own: *path* | The path you set in `providers.json`. When no such file is there, the text below names the entry to correct or remove |
+| From the chosen … | It comes with the Ruby or Rust [chosen](debugging.md#choosing-the-tools) for the project |
+| … It does not run | It is there, and its start failed with the words below the rows. **Install** gets Lenz's own copy, where there is one: for rust-analyzer, when `rustup` has it for another toolchain only |
 | Needs … | What it lacks to be installed or to run, such as Node.js or Java 21 |
 
-Below the rows are the exact command or address, where it goes, and the output of an install. Installs run one after the other,
+Below the rows are all that the row says, the exact command or address, where it goes, and the output of an install. Installs run one after the other,
 also with the page closed: the status bar names the one that runs. Only **Cancel** and quitting stop one. After a failure its
 reason stays there, with **Retry**.
 
@@ -249,7 +250,9 @@ the language; Kotlin LSP, a download of 362 MiB that unpacks to 1.2 GiB; and Typ
 never uses `sudo`, and changes no file of a project.
 
 **Where it goes.** Each tool has a folder below `servers/` beside `providers.json` (`~/.config/lenz-code/servers/delve/`), outside your
-projects. To remove one, delete its folder and, in `providers.json`, its `executable` (of a debugger: `debugger`).
+projects. To remove one, delete its folder and, in `providers.json`, its `executable` (of a debugger: `debugger`). An install
+from npm, RubyGems or Go also sets `PATH` in the server's `env` there, with `GEM_HOME` and `GEM_PATH` for Ruby and `node` for
+Pyright: remove these as well, unless they are yours.
 
 **How it is checked.**
 
@@ -257,7 +260,8 @@ projects. To remove one, delete its folder and, in `providers.json`, its `execut
   a link, or with a path that leads out of its folder, is refused.
 - npm runs with the selected Node.js, without the packages' install scripts, and with a cache of its own. Ruby installs into a gem folder
   of its own, and Go builds with folders of its own and downloads no other Go. Both may compile native code.
-- The caches of npm and Go are deleted after an install.
+- The caches of npm and Go are deleted after an install. Those of one that failed or was cancelled stay in the tool's folder
+  until the next one succeeds.
 - The packages that a tool from npm, RubyGems or Go needs are of the versions these choose.
 
 **Choose Runtime** picks another Node.js for a server from npm, or another Java for Eclipse JDT LS: one of those that Lenz finds, nvm's and
