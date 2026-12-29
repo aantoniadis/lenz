@@ -3731,3 +3731,30 @@ Of the 1.7 MiB more, 0.2–0.4 MiB is the program's own; the rest is pages of a 
 
 - **Not measured:** what a real graphics card adds, dashboards on a slow server, the terminal's memory over many cycles, native
   macOS and Windows.
+
+## Lenz SQL query plans — 2026-12-29
+
+A plan of 1,999 steps (500 branches of a `UNION ALL`, three tables in each, on SQLite; the most steps a plan keeps is 2,000) in the
+release build, without a graphics card: median of 60 frames, the range over the rounds (5 for the window and the terminal, 2 for
+the notes). Run with `plan_bench` in `sql-gui` and `sql-tui`.
+
+| | Window 1440 × 900 | Terminal 160 × 50 |
+| --- | ---: | ---: |
+| Explain Plan to the drawn tab | 114–127 ms | 118–132 ms |
+| Caret in the SQL, no plan | 1.6–1.8 ms | 0.9–1.0 ms |
+| Caret in the SQL, its plan shown | 2.5–2.6 ms | 0.7 ms |
+| Down the steps, or a page of them | 2.6–2.7 ms | 0.7–0.8 ms |
+| Typing below the statement, no plan | 9.6–11.0 ms | 6.7–7.9 ms |
+| Typing below it, its plan shown | 11.8–13.6 ms | 6.6–8.0 ms |
+| Caret, a note on each of 999 lines (none: 1.5 ms) | 1.5–1.7 ms | not measured |
+
+- **Cost: a shown plan adds about 1 ms to a frame of the window** (its table is drawn) and 2–3 ms to a typed character.
+- **The answer is read and placed on a thread**; the frame only takes the rows. Finding the statement again after an edit is
+  one search, once for each version of the text.
+- **Limit: places are matched for a bounded number of reads of one table**, since that takes the cube of their number. The plan
+  above has more, so its lines got no notes; each step says that it fits two places.
+- **Memory:** 100 plans opened and closed in the terminal app's test left its own memory at 42 MB, as after 10.
+- **Tried and dropped: asking DuckDB for its plan as rows.** Its CLI prints an EXPLAIN as it is, so the JSON is read raw.
+- **Correctness beside it:** of 41,467 reads in a generated corpus on PostgreSQL and DuckDB 36,043 were marked, none wrongly; about 58%
+  of SQLite's steps are marked, as its plan says little of each.
+- **Not measured:** a graphics card, plans on a slow server, Redshift, native macOS.

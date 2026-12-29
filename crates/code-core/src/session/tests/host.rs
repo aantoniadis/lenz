@@ -158,3 +158,31 @@ fn a_hosts_run_controls_take_the_test_column_and_their_clicks_are_the_hosts() {
     s.dispatch(Command::SetHost(None));
     assert!(!s.state().has_test_controls(tab) && s.state().host_run_click().is_none());
 }
+
+#[test]
+fn a_hosts_notes_are_found_by_line_and_leave_with_it() {
+    use crate::host::HostNote;
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, root) = consoles(d.path());
+    let a = root.join("a/console.sql");
+    s.dispatch(Command::SetHost(Some(sql_host())));
+    let note = |line: usize, text: &str| HostNote { line, text: text.into(), loud: line == 0 };
+    let notes = vec![note(7, "last"), note(0, "first"), note(3, "between")];
+    assert!(s.dispatch(Command::SetHostNotes { path: a.clone(), notes: notes.clone() }).repaint);
+    assert!(!s.dispatch(Command::SetHostNotes { path: a.clone(), notes }).repaint, "the same notes change nothing");
+    let said = |s: &Session| (0..10).filter_map(|line| { let state = s.state(); Some((line, state.host_note(state.active()?, line)?.text.clone())) }).collect::<Vec<_>>();
+    assert_eq!(said(&s), [(0, "first".to_owned()), (3, "between".into()), (7, "last".into())]);
+    // They are of one file, and no edit of it.
+    let tab = s.state().active().unwrap().id();
+    assert!(!s.state().view(tab).unwrap().dirty());
+    s.dispatch(Command::Open(root.join("b/console.sql")));
+    settle(&mut s, |s| s.state().active().is_some_and(|t| t.source().ends_with("b/console.sql") && t.loaded()));
+    assert_eq!(said(&s), []);
+    s.dispatch(Command::SetHostNotes { path: root.join("b/console.sql"), notes: vec![note(1, "b")] });
+    assert_eq!(said(&s), [(1, "b".to_owned())]);
+    s.dispatch(Command::SetHostNotes { path: root.join("b/console.sql"), notes: Vec::new() });
+    assert_eq!(said(&s), []);
+    s.dispatch(Command::SetHostNotes { path: root.join("b/console.sql"), notes: vec![note(1, "b")] });
+    s.dispatch(Command::SetHost(None));
+    assert_eq!(said(&s), []);
+}

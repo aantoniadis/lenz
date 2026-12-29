@@ -114,11 +114,12 @@ pub struct Diff {
     signs: [Value; 4],
 }
 
-/// A control in the line above a comparison.
+/// A control in the line above a comparison or a plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chip {
     pub label: String,
-    pub step: Option<Step>,
+    /// What choosing it does.
+    pub command: Option<crate::Command>,
     pub on: bool,
     /// How the rows it counts are drawn.
     pub mark: Mark,
@@ -329,10 +330,10 @@ impl Job {
     fn name(&self, c: usize) -> Option<&String> { self.sides[1].rows.columns().get(self.shared.get(c)?[1]).map(|c| &c.name) }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String { format!("{} {}", grouped(n), if n == 1 { one } else { many }) }
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String { format!("{} {}", grouped(n), if n == 1 { one } else { many }) }
 
 /// `n` with its thousands apart.
-fn grouped(n: usize) -> String {
+pub(crate) fn grouped(n: usize) -> String {
     let digits = n.to_string();
     digits.bytes().enumerate().fold(String::new(), |mut out, (i, b)| { if i > 0 && (digits.len() - i).is_multiple_of(3) { out.push(','); } out.push(b.into()); out })
 }
@@ -464,12 +465,12 @@ impl Diff {
 
     /// The controls above its rows, the counts first.
     pub fn chips(&self) -> Vec<Chip> {
-        let chip = |label: String, step: Option<Step>| Chip { label, step, on: false, mark: Mark::None };
+        let chip = |label: String, step: Option<Step>| Chip { label, command: step.map(crate::Command::Diff), on: false, mark: Mark::None };
         if self.working.is_some() && self.made.lines.is_empty() { return vec![chip(self.verdict(), None)]; }
         let mut chips = Vec::new();
         if self.alike() { chips.push(chip(self.verdict(), (!self.made.lines.is_empty()).then_some(Step::Show(Some(Sign::Same))))); }
         else {
-            chips.extend(Sign::ALL.into_iter().filter(|s| self.count(*s) > 0).map(|s| Chip { label: format!("{} {}", grouped(self.count(s)), s.word()), step: Some(Step::Show(Some(s))), on: self.show == Some(s),
+            chips.extend(Sign::ALL.into_iter().filter(|s| self.count(*s) > 0).map(|s| Chip { label: format!("{} {}", grouped(self.count(s)), s.word()), command: Some(crate::Command::Diff(Step::Show(Some(s)))), on: self.show == Some(s),
                 mark: match s { Sign::Changed => Mark::Edited, Sign::New => Mark::Added, Sign::Gone => Mark::Deleted, Sign::Same => Mark::None } }));
         }
         if self.partly() { chips.push(chip("Only the fetched rows".to_owned(), Some(Step::About))); }

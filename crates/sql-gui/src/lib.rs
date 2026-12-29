@@ -773,13 +773,18 @@ impl SqlWindow {
             || self.sql.results(session).and_then(Results::shown).is_some_and(|s| !s.edits.is_empty() || s.plot.is_some() && s.mark.is_some() && !self.marking || s.view.only.is_some())
     }
 
+    /// A line above the rows, and how many of them the pane takes: they leave it more than half for the rows.
+    fn line_row(&self) -> f32 { self.k(24.0) }
+    fn lines_most(&self) -> usize { ((self.pane_h - self.head_h()) * 0.4 / self.line_row()).floor().max(1.0) as usize }
+
     /// The grid rows the pane has room for: under its heading, an open transaction's row, an answer's and the grid's header, and
     /// above its last row.
     fn rows_shown(&self, cx: &App) -> usize {
         let one = |shows: bool| f32::from(u8::from(shows));
-        let answer = self.sql.results(self.session(cx)).and_then(Results::shown).is_some_and(|s| s.strip().is_some() || s.diff.is_some());
-        let heads = 1.0 + one(self.sql.transaction(self.session(cx)).is_some()) + one(self.footer(cx)) + one(answer);
-        ((self.pane_h - heads * self.head_h()) / self.grid_h() - 1.0).floor().max(1.0) as usize
+        let shown = self.sql.results(self.session(cx)).and_then(Results::shown);
+        let heads = 1.0 + one(self.sql.transaction(self.session(cx)).is_some()) + one(self.footer(cx)) + one(shown.is_some_and(|s| !s.chips().is_empty()));
+        let lines = shown.map_or(0, |s| s.lines(self.lines_most()).len()) as f32 * self.line_row();
+        ((self.pane_h - heads * self.head_h() - lines) / self.grid_h() - 1.0).floor().max(1.0) as usize
     }
 
     /// The panel's filter row: its field, the placeholder while it is empty, and × to clear it.
@@ -857,6 +862,7 @@ impl SqlWindow {
             ("escape", _) => Command::SwitchArea,
             _ if to.is_some() && shift => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
+            (_, Some(key)) if let Some(command) = key.chars().next().and_then(|c| self.sql.plan_key(c, self.session(cx))) => command,
             // The chart's settings as a list for the keys; the table's value in full.
             ("enter", _) if self.sql.ready(&Command::ShowTable, self.session(cx)).is_ok() => Command::ChartResult,
             ("enter", _) => Command::ViewValue,
@@ -1846,14 +1852,17 @@ impl SqlWindow {
             None => div().child(header),
         };
         // An agent's answer says what it takes for granted, and opens in full; a saved chart, why it is not drawn.
-        let header = header.flex().flex_col().children(shown.and_then(|s| s.strip()).map(|(line, opens)| {
-            div().id("answer").debug_selector(|| "answer".into()).h(px(self.head_h())).flex_none().flex().items_center().px(px(12.0 * k)).gap(px(8.0 * k))
-                .border_b_1().border_color(color(chrome.line)).text_size(self.small()).text_color(color(chrome.ink.secondary))
+        let chips = shown.map(Statement::chips).filter(|c| !c.is_empty()).map(|chips| self.chips(chips, palette, cx));
+        let header = header.flex().flex_col().children(chips).children(shown.map_or(Vec::new(), |s| s.lines(self.lines_most())).into_iter().enumerate().map(|(n, sql_core::plan::tab::Line { text: line, opens, warn })| {
+            let name: SharedString = if n == 0 { "answer".into() } else { format!("answer-{n}").into() };
+            div().id(name.clone()).debug_selector(move || name.to_string()).h(px(self.line_row())).flex_none().flex().items_center().px(px(12.0 * k)).gap(px(8.0 * k))
+                .border_b_1().border_color(color(chrome.line)).text_size(self.small()).text_color(color(if warn { chrome.ink.strong } else { chrome.ink.secondary }))
+                .when(warn, |d| d.child(div().flex_none().text_color(color(palette.accent)).child("▲")))
                 .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(line))
                 .when_some(opens, |d, command| d.cursor_pointer().hover(move |d| d.bg(color(chrome.hover)))
                     .child(div().flex_none().text_color(color(chrome.ink.normal)).child(command.label()))
                     .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx))))
-        })).children(shown.and_then(|s| s.diff.as_ref()).map(|diff| self.diff_chips(diff, palette, cx)));
+        }));
         let body = div().flex_1().min_h(px(0.0)).flex().flex_col().overflow_hidden();
         let Some(s) = shown else {
             let hint = format!("{} runs the statement at the caret · {} runs the file · {} SQL commands",
@@ -1896,18 +1905,18 @@ impl SqlWindow {
         (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content))).children(footer), kept)
     }
 
-    /// The line above a comparison: how many rows changed, are new, gone or the same, each showing those rows alone, then
-    /// what rows are matched by and what is left out. It scrolls sideways where the pane is narrow.
-    fn diff_chips(&self, diff: &sql_core::diff::Diff, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The line above a comparison (how many rows changed, are new, gone or the same, each showing those rows alone, then
+    /// what rows are matched by and what is left out) or a plan. It scrolls sideways where the pane is narrow.
+    fn chips(&self, chips: Vec<sql_core::diff::Chip>, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (k, chrome) = (self.k(1.0), self.chrome(palette));
-        let chips = diff.chips().into_iter().enumerate().map(|(n, chip)| {
+        let chips = chips.into_iter().enumerate().map(|(n, chip)| {
             let tone = match chip.mark {
                 sql_core::table::Mark::Edited => Some(palette.status[2]),
                 sql_core::table::Mark::Added => Some(palette.status[0]),
                 sql_core::table::Mark::Deleted => Some(palette.error),
                 sql_core::table::Mark::None => None,
             };
-            let command = chip.step.map(Command::Diff);
+            let command = chip.command;
             div().id(("diff-chip", n)).debug_selector(move || format!("diff-chip-{n}")).flex_none().h(px(22.0 * k)).px(px(8.0 * k)).flex().items_center().gap(px(6.0 * k)).rounded(px(4.0))
                 .text_color(color(if chip.on { chrome.ink.strong } else { chrome.ink.normal }))
                 .when(chip.on, |d| d.bg(color(chrome.on)))
@@ -1975,10 +1984,12 @@ impl SqlWindow {
         for (c, column) in s.rows.columns().iter().enumerate() {
             let kind = s.rows.type_label(c).into_owned();
             let sort = s.view.sort.filter(|(sc, _)| *sc == c).map(|(_, up)| if up { glyphs::ARROW_UP } else { glyphs::ARROW_DOWN });
-            let fit = s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.shown_value(r, c)?.display().chars().count() + s.was(r, c).map_or(0, |v| v.display().chars().count() + 3)))
-                .max().unwrap_or(4).clamp(4, 40);
+            let fit = s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.written(s.shown_value(r, c)?).chars().count() + s.was(r, c).map_or(0, |v| v.display().chars().count() + 3)))
+                .max().unwrap_or(4);
+            let (least, most) = s.width(c).unwrap_or((4, 40));
+            let fit = fit.clamp(least, most);
             let head = self.ui.width(&column.name, self.ui_size, true) + self.ui.width(&kind, small, false) + self.k(6.0) + head_marks(c) as f32 * self.k(18.0);
-            let fit = (fit as f32 * char_w).max(head.min(40.0 * char_w)).ceil() + 2.0 * pad;
+            let fit = (fit as f32 * char_w).max(head.min(most as f32 * char_w)).ceil() + 2.0 * pad;
             let width = self.widths.get(&(id, c)).copied().unwrap_or(fit);
             let numeric = s.rows.numeric(c);
             let mut cells = Vec::with_capacity(shown);
@@ -1986,7 +1997,7 @@ impl SqlWindow {
             for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
                 let value = s.shown_value(r, c);
                 let null = matches!(value, Some(sql_core::result::Value::Null));
-                let text = value.map(|v| v.display().into_owned()).unwrap_or_default();
+                let text = value.map(|v| s.written(v).into_owned()).unwrap_or_default();
                 let row = top + n;
                 let mark = s.mark(r, c);
                 // The cell typed in holds a field; a staged value is tinted, a row to delete struck through.
@@ -2009,6 +2020,7 @@ impl SqlWindow {
                     // A row to insert tinted in the added files' colour.
                     .when(mark == sql_core::table::Mark::Added, |d| d.bg(color(mix(palette.bg, palette.status[0], 0.16))))
                     .when(s.selected(row, c), |d| d.bg(selected_bg))
+                    .when_some(s.bar(r, c), |d, part| d.relative().child(div().debug_selector(move || format!("bar-{row}")).absolute().left(px(0.0)).top(px(self.k(3.0))).bottom(px(self.k(3.0))).w(gpui::relative(part)).bg(color(mix(palette.bg, palette.accent, 0.3)))))
                     .when(typing == Some((row, c)), |d| d.border_1().border_color(color(palette.accent)))
                     .child(content)
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {

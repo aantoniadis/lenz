@@ -42,6 +42,8 @@ pub mod layout;
 pub mod panel;
 pub mod params;
 pub mod pivot;
+pub mod plan;
+mod plan_tab;
 pub mod postgres;
 pub mod result;
 pub mod saved;
@@ -469,8 +471,12 @@ pub enum Command {
     CopyValue,
     /// Close the viewer and type a new value for its cell.
     EditValue,
-    /// The query plan of the selection, or the statement at the caret.
+    /// The query plan of the selection, or the statement at the caret, as a result tab. Nothing runs.
     ExplainPlan,
+    /// Runs it, for a plan with real numbers.
+    RunExplain,
+    /// On the shown plan.
+    Plan(plan::tab::Do),
     /// Format the selection, else the statement at the caret.
     FormatSql,
     /// Keep the selection, else the statement at the caret, as a named snippet.
@@ -598,7 +604,7 @@ pub enum Move {
 
 /// Lenz SQL's command menu rows, in order. Lenz Code's own commands stay in its menus.
 pub const MENU: &[Command] = &[
-    Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
+    Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::RunExplain, Command::Plan(plan::tab::Do::Notes), Command::Plan(plan::tab::Do::Place), Command::Plan(plan::tab::Do::Every), Command::Plan(plan::tab::Do::Text), Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
     Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ChooseColors, Command::ShowPivot, Command::SortLines, Command::FoldLine, Command::ShowTheseRows, Command::ShowTable,
     Command::KeepResult, Command::Diff(diff::Step::With), Command::Diff(diff::Step::Show(None)), Command::Diff(diff::Step::Show(Some(diff::Sign::Changed))), Command::Diff(diff::Step::Show(Some(diff::Sign::New))),
@@ -621,7 +627,7 @@ pub const AGENT_MENU: &[Command] = &[Command::AskAgent, Command::DropAbout, Comm
 /// The heading [`MENU`]'s commands are grouped under, in the menu's order.
 pub fn menu_group(command: &Command) -> &'static str {
     match command {
-        Command::Run | Command::RunFile | Command::Stop | Command::ExplainPlan | Command::FormatSql => "Run",
+        Command::Run | Command::RunFile | Command::Stop | Command::ExplainPlan | Command::RunExplain | Command::Plan(_) | Command::FormatSql => "Run",
         Command::EditCell | Command::SetNull | Command::InsertRow | Command::DuplicateRow | Command::DeleteRows | Command::RevertEdits
             | Command::PreviewChanges | Command::ApplyEdits | Command::DiscardEdits | Command::FollowReference => "Edit Rows",
         Command::OpenTable | Command::ObjectDetails | Command::FindObject | Command::SchemaDiagram | Command::CompareData | Command::Sessions
@@ -772,6 +778,14 @@ impl Command {
             Command::CopyValue => "Copy Value",
             Command::EditValue => "Edit Value",
             Command::ExplainPlan => "Explain Plan",
+            Command::RunExplain => "Run and Explain",
+            Command::Plan(what) => match what {
+                plan::tab::Do::Text => "Plan as Text",
+                plan::tab::Do::Every => "Show Every Step",
+                plan::tab::Do::Notes => "Show Plan in the SQL",
+                plan::tab::Do::Place => "Go to Step in the SQL",
+                plan::tab::Do::Step(_) => "Select Step",
+            },
             Command::FormatSql => "Format SQL",
             Command::SaveSnippet => "Save as Snippet…",
             Command::Snippets => "Snippets…",
@@ -874,6 +888,10 @@ impl Command {
             Command::Diff(diff::Step::Next) => Some("d in the comparison"),
             Command::Diff(diff::Step::Match) => Some("m in the comparison"),
             Command::ShowTheseRows => Some("r on the chart"),
+            Command::Plan(plan::tab::Do::Place) => Some("g in the plan"),
+            Command::Plan(plan::tab::Do::Every) => Some("m in the plan"),
+            Command::Plan(plan::tab::Do::Notes) => Some("n in the plan"),
+            Command::Plan(plan::tab::Do::Text) => Some("t in the plan"),
             Command::SaveChart => Some("S on the chart"),
             Command::Dash(d) => d.key(),
             _ => None,
@@ -1082,6 +1100,17 @@ pub struct Waiting {
     pub values: Option<Vec<(String, String)>>,
     /// The chart the lines above each hold.
     saved: Vec<Option<saved::Saved>>,
+    pub(crate) mode: Mode,
+}
+
+/// What is asked of the statements sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Run,
+    /// Its plan alone: nothing runs.
+    Explain,
+    /// Its plan with real numbers: it runs, and the plan comes in place of its rows.
+    Measure,
 }
 
 /// What a [`Dialog::Prompt`] asks for.
@@ -1352,6 +1381,10 @@ struct Told {
     click: u64,
     /// The files told to be warned about: Production connections'.
     warn: Vec<PathBuf>,
+    /// The plan whose notes a file has, and the line its statement starts on.
+    notes: Option<(PathBuf, u64, usize)>,
+    /// The caret as it last selected a plan's step.
+    caret: Option<(PathBuf, usize)>,
 }
 
 pub struct Sql {
@@ -1378,6 +1411,8 @@ pub struct Sql {
     run: Option<Run>,
     /// The running statement's file, range and the file's text identity when the run read it.
     mark: Option<(PathBuf, Range<usize>, code_core::text::SnapshotKey)>,
+    /// Where the noted plan's statement stands in this text of the active file.
+    standing: Option<(code_core::text::SnapshotKey, plan_tab::Stands)>,
     /// Files whose connection was asked for once already.
     asked: HashSet<PathBuf>,
     told: Told,
@@ -1513,7 +1548,7 @@ impl Sql {
         let sql = Self {
             parts: Vec::new(),
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
-            links: Vec::new(), failed: HashMap::new(), disconnected: HashSet::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
+            links: Vec::new(), failed: HashMap::new(), disconnected: HashSet::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, standing: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), layout: layout::Layout::default(), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
             comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None, ai: false, terminal: false,
@@ -1672,7 +1707,7 @@ impl Sql {
         self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none() || l.ending.is_some())
             || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
             || !self.reads.is_empty() || self.applying.is_some() || self.importing.is_some() || self.pending_run.is_some()
-            || self.diagramming.is_some() || self.data_compare.is_some() || self.diff_busy() || self.agent_busy() || self.dash_busy()
+            || self.diagramming.is_some() || self.data_compare.is_some() || self.diff_busy() || self.plan_busy() || self.agent_busy() || self.dash_busy()
     }
 
     /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
@@ -1704,7 +1739,7 @@ impl Sql {
     pub fn running_status(&self) -> Option<String> {
         let run = self.run.as_ref()?;
         let now = (self.config.clock)();
-        let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.run().count(), r.run().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
+        let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.run().filter(|s| s.id >= run.first).count(), r.run().filter(|s| s.id >= run.first).position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
         let time = run.sent.map_or(Duration::ZERO, |(_, at)| now.saturating_duration_since(at));
         Some(format!("{} statement {k} of {n} · {}", if run.stopping { "Stopping" } else { "Running" }, statement::seconds(time)))
     }
@@ -2031,6 +2066,7 @@ impl Sql {
             Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
             Command::Diff(step) => self.diff_ready(*step, editor),
             Command::ShowChart | Command::ChartResult | Command::ChooseChartKind | Command::ShowPivot if shown.is_some_and(|s| s.diff.is_some()) => Err("A comparison has no chart: show one of its results first"),
+            Command::ShowChart | Command::ChartResult | Command::ChooseChartKind | Command::ShowPivot if shown.is_some_and(|s| s.plan.is_some()) => Err("A plan has no chart: show a result first"),
             Command::ShowChart | Command::ChartResult | Command::ChooseChartKind => {
                 let s = shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).ok_or("No result rows to chart")?;
                 if *command == Command::ShowChart && s.plot.is_some() { return Err("The chart is shown"); }
@@ -2193,8 +2229,11 @@ impl Sql {
             Command::PromptFocus(_) => Err("No form is open"),
             Command::OpenTable | Command::ObjectDetails | Command::GenerateSql(_) | Command::FollowReference | Command::EditCell | Command::CommitCell
                 | Command::CancelCell | Command::SetNull | Command::DeleteRows | Command::RevertEdits | Command::ApplyEdits | Command::DiscardEdits
-                | Command::CountRows | Command::FetchAll | Command::CopyAs | Command::ExplainPlan | Command::FormatSql | Command::SaveSnippet
+                | Command::CountRows | Command::FetchAll | Command::CopyAs | Command::FormatSql | Command::SaveSnippet
                 | Command::Snippets | Command::FindObject | Command::ImportCsv | Command::ImportCsvTable => self.work_ready(command, editor),
+            Command::ExplainPlan => self.explain_ready(Mode::Explain, editor),
+            Command::RunExplain => self.explain_ready(Mode::Measure, editor),
+            Command::Plan(what) => self.plan_ready(*what, editor),
         }
     }
 
@@ -2722,8 +2761,11 @@ impl Sql {
             Command::ValueMode | Command::CopyValue | Command::EditValue | Command::DeleteSnippet | Command::OpenTable | Command::ObjectDetails
                 | Command::GenerateSql(_) | Command::FollowReference | Command::EditCell | Command::CommitCell | Command::CancelCell | Command::SetNull
                 | Command::DeleteRows | Command::RevertEdits | Command::ApplyEdits | Command::DiscardEdits | Command::CountRows | Command::FetchAll
-                | Command::CopyAs | Command::ExplainPlan | Command::FormatSql | Command::SaveSnippet | Command::Snippets | Command::FindObject
+                | Command::CopyAs | Command::FormatSql | Command::SaveSnippet | Command::Snippets | Command::FindObject
                 | Command::ImportCsv | Command::ImportCsvTable => self.work_apply(command, editor),
+            Command::ExplainPlan => self.explain_run(Mode::Explain, editor.session()),
+            Command::RunExplain => self.explain_run(Mode::Measure, editor.session()),
+            Command::Plan(what) => self.plan_run(what, editor),
         }
         Effect::None
     }
@@ -2771,6 +2813,7 @@ impl Sql {
         self.tell_sql(editor, &open);
         self.click(editor);
         self.tell_runs(editor, &open);
+        self.tell_plan(editor);
         // Production connections' open files: their tabs and the status item take the error colour.
         let mut warn: Vec<PathBuf> = open.iter().filter(|p| is_sql(p) && self.connection_of(p).is_some_and(|c| c.production)).cloned().collect();
         warn.sort();
@@ -2858,7 +2901,7 @@ impl Sql {
 
     /// The mark, the status item and a new notice, each once per change.
     fn tell(&mut self, editor: &mut dyn Editor) {
-        let mark = self.mark.as_ref().map(|(f, r, _)| (f.clone(), r.clone()));
+        let mark = self.mark.as_ref().map(|(f, r, _)| (f.clone(), r.clone())).or_else(|| self.lit(editor.session()));
         if mark != self.told.mark {
             let (path, range) = match (&mark, &self.told.mark) {
                 (Some((f, r)), _) => (f.clone(), Some(r.clone())),
@@ -3264,7 +3307,7 @@ impl Sql {
             Dialog::Export(e) => {
                 let target = export_target(&e.path, self.config.exports.as_deref()).map(|_| ());
                 let whole = if self.result_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
-                    else if s.diff.is_some() { Err(statement::COMPARED) } else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
+                    else if s.diff.is_some() { Err(statement::COMPARED) } else if s.plan.is_some() { Err(statement::PLANNED) } else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
                 let go = target.and_then(|()| if e.rows != Taken::Whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
                     else if let Some(why) = s.unlinked() { Err(why) }
                     else if self.result_link(editor).is_none() { Err("The result's connection is closed: run it again") }
@@ -3676,7 +3719,7 @@ impl Sql {
         let saved = ranges.iter().map(|r| saved::above(&text, r.start + offset)).collect();
         let statements: Vec<_> = ranges.into_iter().map(|r| (r.start + offset..r.end + offset, part.get(r).unwrap_or_default().to_owned())).collect();
         let _ = now;
-        self.launch(Waiting { file, key: snapshot.key(), statements, values: None, saved }, false);
+        self.launch(Waiting { file, key: snapshot.key(), statements, values: None, saved, mode: Mode::Run }, false);
     }
 
     /// Runs `waiting`'s statements: first asking for its bind parameters' values, then, on a Production connection
@@ -3703,13 +3746,17 @@ impl Sql {
                 *sql = params::substitute(sql, &found, |name| values.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()));
             }
         }
-        if !confirmed && connection.production && link.writes && waiting.statements.iter().any(|(_, sql)| !export::plain_read(sql)) {
+        if !confirmed && waiting.mode != Mode::Explain && connection.production && link.writes && waiting.statements.iter().any(|(_, sql)| !export::plain_read(sql)) {
             let n = waiting.statements.len();
             let note = format!("{} is tagged Production and allows writes. {} may change its data.", connection.name,
                 if n == 1 { "The statement".to_owned() } else { format!("Some of the {n} statements") });
             self.dialog = Some(Dialog::Prompt(Prompt { kind: PromptKind::ConfirmRun(waiting), title: format!("Run on {}?", connection.name), note,
                 fields: Vec::new(), focus: 0, submit: "Run" }));
             return;
+        }
+        if waiting.mode != Mode::Run {
+            let link = link.serial;
+            return self.plan_open(waiting, written.into_iter().next().flatten(), link);
         }
         let now = (self.config.clock)();
         let (link, name, kind) = (link.serial, link.connection.name.clone(), connection.kind);
@@ -3737,8 +3784,13 @@ impl Sql {
         let shown = statements.len();
         statements.extend(new);
         self.results.insert(file.clone(), Results { statements, shown, connection: name, total: None });
-        self.mark = Some((file.clone(), 0..0, waiting.key));
-        self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0, restarted: None });
+        self.begin(file, waiting.key, link, first);
+    }
+
+    /// Starts the run of the statements queued in `file`'s results, from statement `first` on.
+    fn begin(&mut self, file: PathBuf, key: code_core::text::SnapshotKey, link: u64, first: u64) {
+        self.mark = Some((file.clone(), 0..0, key));
+        self.run = Some(Run { file, link, started: (self.config.clock)(), sent: None, first, stopping: false, failed: false, statements: 0, restarted: None });
         self.send_next();
     }
 
@@ -3759,7 +3811,7 @@ impl Sql {
             }
             (Some(s), Some(link)) if !stop => {
                 s.state = State::Running;
-                link.db.run(s.id, s.sql.clone());
+                link.db.run(s.id, s.sent());
                 let range = s.range.clone();
                 if let Some(run) = &mut self.run { run.sent = Some((s.id, now)); run.statements += 1; }
                 if let Some((_, r, _)) = &mut self.mark { *r = range; }
@@ -3846,7 +3898,7 @@ impl Sql {
     }
 
     fn apply_event(&mut self, event: Event) {
-        let event = match event { Event::Compared { statement, request, made, elapsed } => return self.diff_made(statement, request, *made, elapsed), other => other };
+        let event = match event { Event::Compared { statement, request, made, elapsed } => return self.diff_made(statement, request, *made, elapsed), Event::Planned { statement, request, made, elapsed } => return self.planned(statement, request, *made, elapsed), other => other };
         let Some(event) = self.agent_event(event) else { return };
         let Some(event) = self.dash_event(event) else { return };
         let serial = match &event {
@@ -3876,7 +3928,7 @@ impl Sql {
                 });
                 return;
             }
-            Event::Woke | Event::Due | Event::Compared { .. } => return,
+            Event::Woke | Event::Due | Event::Compared { .. } | Event::Planned { .. } => return,
             Event::Tested { .. } => {
                 let Event::Tested { test, outcome, databases } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
@@ -3944,6 +3996,11 @@ impl Sql {
                     self.compare_lost();
                 }
             },
+            Event::Page { statement, rows, elapsed, .. } if self.results.values().flat_map(|r| &r.statements).any(|s| s.id == statement && s.plan.is_some()) => {
+                self.plan_page(statement, serial, rows, elapsed);
+                if let Some(sql) = self.find(statement).map(|s| s.sent()) { self.remember(at, sql, elapsed, None, history::Outcome::Done, None); }
+                if sent == Some(statement) { self.statement_ended(); }
+            }
             Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
                 // What still waits in its run has the session next.
                 let last = self.run.as_ref().and_then(|r| self.results.get(&r.file)).is_none_or(|r| !r.statements.iter().any(|s| s.state == State::Queued));
@@ -3966,7 +4023,7 @@ impl Sql {
                 if all { self.fetch_next(at, statement); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke | Event::Due | Event::Compared { .. } => {}
+            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke | Event::Due | Event::Compared { .. } | Event::Planned { .. } => {}
             Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);
@@ -3980,7 +4037,8 @@ impl Sql {
                 let Some(s) = self.find(statement) else { return };
                 s.state = if stopping { State::Stopped } else { State::Failed(error) };
                 s.elapsed = Some(elapsed);
-                let sql = s.sql.clone();
+                if let Some(tab) = &mut s.plan { tab.working = None; }
+                let sql = s.sent();
                 // A run stops at its first failure.
                 if let Some(run) = &mut self.run { run.failed |= !stopping; }
                 self.remember(at, sql, elapsed, None, if stopping { history::Outcome::Stopped } else { history::Outcome::Failed }, None);

@@ -269,6 +269,50 @@ pub fn explain_query(kind: Kind, sql: &str) -> String {
     match kind { Kind::Sqlite => format!("EXPLAIN QUERY PLAN {sql}"), _ => format!("EXPLAIN {sql}") }
 }
 
+/// What asks for `sql`'s plan in the form Lenz SQL reads; `measured`: it runs, for real numbers.
+pub fn plan_query(kind: Kind, sql: &str, measured: bool) -> String {
+    let body = sql.trim().trim_end_matches(';');
+    match (kind, measured) {
+        (Kind::Postgresql, true) => format!("EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) {body}"),
+        (Kind::Postgresql, false) => format!("EXPLAIN (VERBOSE, FORMAT JSON) {body}"),
+        (Kind::Duckdb, true) => format!("EXPLAIN (ANALYZE, FORMAT JSON) {body}"),
+        (Kind::Duckdb, false) => format!("EXPLAIN (FORMAT JSON) {body}"),
+        (Kind::Sqlite | Kind::Redshift, _) => explain_query(kind, sql),
+    }
+}
+
+/// [`plan_query`]'s rows as [`crate::plan::read`] takes them.
+pub(crate) fn plan_answer(kind: Kind, rows: &crate::db::Table) -> String {
+    match kind {
+        Kind::Sqlite => serde_json::to_string(rows).unwrap_or_default(),
+        // A setting may have it tell of the logical plans as well: the last is what is carried out.
+        Kind::Duckdb => {
+            let text = plan(kind, rows);
+            serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>().map_while(Result::ok).last().map_or(text, |json| json.to_string())
+        }
+        Kind::Postgresql | Kind::Redshift => plan(kind, rows),
+    }
+}
+
+/// What reads the definitions of the views `sql` may name, those they read included; `None` when it names none.
+pub(crate) fn views_query(kind: Kind, sql: &str, catalog: &code_core::sql_metadata::Catalog) -> Option<String> {
+    let text = sql.to_lowercase();
+    let named: std::collections::BTreeSet<String> = catalog.relations.iter().filter(|r| r.view).filter_map(|r| Some(r.name.rsplit('.').next()?.trim_matches('"').to_lowercase()))
+        .filter(|n| !n.is_empty() && text.contains(n.as_str())).take(200).collect();
+    if named.is_empty() { return None; }
+    let list = named.iter().map(|n| format!("'{}'", n.replace('\'', "''"))).collect::<Vec<_>>().join(", ");
+    Some(match kind {
+        Kind::Sqlite => "SELECT name, sql FROM sqlite_master WHERE type = 'view' LIMIT 1000".into(),
+        Kind::Duckdb => "SELECT schema_name || '.' || view_name, sql FROM duckdb_views() WHERE NOT internal LIMIT 1000".into(),
+        Kind::Redshift => format!("SELECT schemaname || '.' || viewname, definition FROM pg_views WHERE lower(viewname) IN ({list}) LIMIT 1000"),
+        Kind::Postgresql => format!("WITH RECURSIVE v(o) AS (SELECT c.oid FROM pg_catalog.pg_class c WHERE c.relkind = 'v' AND lower(c.relname) IN ({list}) \
+            UNION SELECT c.oid FROM v JOIN pg_catalog.pg_rewrite r ON r.ev_class = v.o JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = r.oid \
+            AND d.refclassid = 'pg_catalog.pg_class'::regclass JOIN pg_catalog.pg_class c ON c.oid = d.refobjid AND c.relkind = 'v') \
+            SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), pg_get_viewdef(c.oid) FROM v JOIN pg_catalog.pg_class c ON c.oid = v.o \
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LIMIT 1000"),
+    })
+}
+
 /// [`explain_query`]'s rows as the plan's text.
 pub fn plan(kind: Kind, rows: &crate::db::Table) -> String {
     let text = |row: &Vec<Option<String>>, i: usize| row.get(i).cloned().flatten().unwrap_or_default();

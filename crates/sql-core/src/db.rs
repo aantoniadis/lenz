@@ -55,6 +55,8 @@ pub enum Event {
     Woke,
     /// The comparison in result `statement`, numbered `request`, is made.
     Compared { statement: u64, request: u64, made: Box<crate::diff::Made>, elapsed: Duration },
+    /// The plan in result tab `statement`, numbered `request`, is read and its steps have their places.
+    Planned { statement: u64, request: u64, made: Box<crate::plan::tab::Made>, elapsed: Duration },
     /// A dashboard may be due to be read again.
     Due,
     /// A writable connection's transaction is now `tx`: sent before the Page or Failed of the statement that changed

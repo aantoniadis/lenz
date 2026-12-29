@@ -308,6 +308,9 @@ A pivot table of 200,000 rows is computed in **58–92 ms** for a small one and 
 are compared in **219–276 ms**, beside the frame. See the [pivot](optimization-notebook.md#lenz-sql-pivot-tables--2026-12-29) and
 [comparison](optimization-notebook.md#lenz-sql-comparing-two-results--2026-12-29) measurements.
 
+**Query plans.** A plan of 2,000 steps opens in about **120 ms** in both apps and adds about 1 ms to a frame of the window. See the
+[measurements](optimization-notebook.md#lenz-sql-query-plans--2026-12-29).
+
 ### Lenz Code
 
 A bounded SQL completion check (512 tables × 16 columns, Linux release, ten alternating pairs)

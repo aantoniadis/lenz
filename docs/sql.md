@@ -148,6 +148,35 @@ It compares the rows fetched and says so when there are more. Sort, filter, Copy
 and **Ask Agent About This** work on it; the agent gets values only when both connections let it see rows. Large results
 are compared in the background, and Stop ends that.
 
+### Why a statement is slow
+
+**Explain Plan** (F7) shows how the database would carry out the statement at the caret, without running it. **Run and
+Explain** runs it once and measures every step. Both open a tab beside the results and write on the statement itself:
+
+```text
+from orders o    ▲ read 300,000 · kept 14,127 · 18.9 ms
+```
+
+- **Lines of the SQL** say what the database did there: rows, time, the index it used. `▲` marks what stands out. The text of the
+  file never changes. Edit the statement and its lines go away; undo the edit and they come back.
+- **What stands out** is above the steps, at most four lines: a step that took a fifth of the time or more, a table read to keep
+  few of its rows, a subquery run again for each row, a sort or join that did not fit in memory, and rows expected five times
+  off. They are measured facts, not advice. Choose a line to go to its step.
+- **Each step** has its share of the time, rows, the rows expected, the rows read and how often it ran. Steps that took no
+  time worth naming are folded into the one above; `m` shows every step.
+- **Move over the steps** and each one's place in the SQL lights up; `g` goes there. Move the caret in the SQL and its
+  step is selected.
+- `n` takes the lines off the SQL and puts them back. `t` shows the database's own text.
+
+**Run and Explain refuses every statement that writes**, also when writes are allowed, since it would carry out the change. Use
+Explain Plan for those. A step whose place cannot be known for certain is not marked, and the tab says so.
+
+| Database | Explain Plan | Run and Explain |
+| --- | --- | --- |
+| PostgreSQL, DuckDB | steps with the rows expected | yes |
+| Redshift | steps with the rows expected | no |
+| SQLite | steps, without numbers | no |
+
 ### Pivot tables
 
 `p` in the results, or the table icon among the kinds, turns the rows into totals: say countries down, order states across, and
@@ -192,8 +221,7 @@ hexadecimal (Tab switches).
 
 **Query History** keeps each connection's last 1,000 runs, without their values, and lists each statement once with its
 newest run and how often it ran; **Save as Snippet…** and
-**Snippets…** keep named SQL for every connection. **Format SQL** lays out the statement at the caret, and **Explain
-Plan** shows its query plan. A statement with bind parameters (`?`, `$1`, `:name`, `@name`) asks for their values
+**Snippets…** keep named SQL for every connection. **Format SQL** lays out the statement at the caret. A statement with bind parameters (`?`, `$1`, `:name`, `@name`) asks for their values
 before it runs.
 
 ## Dashboards
@@ -319,6 +347,7 @@ normalized DDL, and opens Lenz Diff on the two folders.
 - Redshift has not been tried on a live cluster, and IAM sign-in is not supported.
 - Windows: `secrets.toml` is not limited to your user, the keyring and DuckDB's Stop have not been run there, and
   the `duckdb` CLI may show a console window. See [Windows](windows.md).
+- Query plans were tried on PostgreSQL 16, DuckDB 2.0 and SQLite. Redshift's are read from its documented form only.
 - Native macOS is unverified. DuckDB's Object Details and editing, and SSH tunnels to a live bastion, have not been
   tried; PostgreSQL's were tried on a local PostgreSQL 16.
 - An agent was tried on a local PostgreSQL 16, not on Redshift; with Claude Code and pi themselves only by a stand-in that

@@ -14,6 +14,7 @@ mod diff;
 mod extras;
 mod fields;
 mod pivot;
+mod plan;
 mod resize;
 
 pub(crate) fn config(dir: &Path) -> Config {

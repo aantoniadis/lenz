@@ -580,6 +580,7 @@ impl App {
             KeyCode::F(10) if shift => { self.menu_at = None; Command::GridMenu { row: s_cursor.0, column } }
             KeyCode::Menu => { self.menu_at = None; Command::GridMenu { row: s_cursor.0, column } }
             KeyCode::Enter if self.sql.ready(&Command::EditCell, self.editor.session()).is_ok() => Command::EditCell,
+            KeyCode::Char(c) if let Some(command) = self.sql.plan_key(c, self.editor.session()) => command,
             KeyCode::Char('v') => Command::ViewValue,
             KeyCode::Char('n') => Command::SetNull,
             KeyCode::Char('u') => Command::RevertEdits,
@@ -1334,17 +1335,19 @@ impl App {
             for x in head.left()..head.right() { if let Some(cell) = buf.cell_mut((x, head.y)) && cell.bg == Color::from_u32(p.header_bg) { cell.set_bg(bg); } }
         }
         // An agent's answer says what it takes for granted, and opens in full; a pane too low for it keeps its rows.
-        let strip = s.strip().filter(|_| area.height >= 5);
-        if let Some((line, opens)) = &strip {
-            let at = row(area, 1);
+        let chips = draw_chips(buf, area, s.chips(), p, &mut controls_at);
+        let lines = if area.height >= 5 { s.lines(usize::from((area.height.saturating_sub(3 + chips)) / 2).max(1)) } else { Vec::new() };
+        for (n, sql_core::plan::tab::Line { text: line, opens, warn }) in lines.iter().enumerate() {
+            let at = row(area, 1 + chips + n as u16);
             let more = opens.as_ref().map_or(String::new(), |c| format!(" {} ", c.label()));
             let more_w = if usize::from(at.width) >= more.width() + 24 { more.width() as u16 } else { 0 };
-            put(buf, at, &format!(" {}", clip(line, usize::from((at.width - more_w).saturating_sub(2)))), base.fg(Color::from_u32(p.dim)));
+            let mark = if *warn { "▲ " } else { "" };
+            put(buf, at, &format!(" {}", clip(&format!("{mark}{line}"), usize::from((at.width - more_w).saturating_sub(2)))), base.fg(Color::from_u32(if *warn { p.fg } else { p.dim })));
+            if *warn { buf.set_style(Rect { x: at.x + 1, width: 1.min(at.width.saturating_sub(1)), ..at }, base.fg(Color::from_u32(p.accent))); }
             put(buf, Rect { x: at.right() - more_w, width: more_w, ..at }, &more, parts::on(p));
             if let Some(command) = opens { controls_at.push((at, command.clone())); }
         }
-        let chips = s.diff.as_ref().map_or(0, |diff| draw_chips(buf, area, diff, p, &mut controls_at));
-        let above = 1 + u16::from(strip.is_some()) + chips;
+        let above = 1 + lines.len() as u16 + chips;
         let content = Rect { y: area.y + above, height: area.height.saturating_sub(above + u16::from(foot)), ..area };
         let mut grid = None;
         self.cells_at.clear();
@@ -1421,18 +1424,19 @@ enum Cell {
     Head(usize),
 }
 
-/// The line above a comparison: how many rows changed, are new, gone or the same, each showing those rows alone, then what
-/// rows are matched by and what is left out. Two lines in a narrow pane that has the height; a pane too low keeps its
+/// The line above a comparison (how many rows changed, are new, gone or the same, each showing those rows alone, then what
+/// rows are matched by and what is left out) or a plan. Two lines in a narrow pane that has the height; a pane too low keeps its
 /// rows. Returns the lines drawn.
-fn draw_chips(buf: &mut Buffer, area: Rect, diff: &sql_core::diff::Diff, p: &Palette, controls: &mut Vec<(Rect, Command)>) -> u16 {
+fn draw_chips(buf: &mut Buffer, area: Rect, chips: Vec<sql_core::diff::Chip>, p: &Palette, controls: &mut Vec<(Rect, Command)>) -> u16 {
+    if chips.is_empty() { return 0; }
     let most: u16 = match area.height { 0..5 => return 0, 5..9 => 1, _ => 2 };
     let (mut x, mut line) = (area.x, 1);
-    for chip in diff.chips() {
+    for chip in chips {
         let tone = match chip.mark {
             sql_core::table::Mark::Edited => p.status[2],
             sql_core::table::Mark::Added => p.status[0],
             sql_core::table::Mark::Deleted => p.error,
-            sql_core::table::Mark::None if chip.step.is_some() => p.fg,
+            sql_core::table::Mark::None if chip.command.is_some() => p.fg,
             sql_core::table::Mark::None => p.dim,
         };
         let label = format!(" {} ", chip.label);
@@ -1440,7 +1444,7 @@ fn draw_chips(buf: &mut Buffer, area: Rect, diff: &sql_core::diff::Diff, p: &Pal
         if x > area.x && x.saturating_add(w) > area.right() { if line == most { break; } (x, line) = (area.x, line + 1); }
         let at = Rect { x, y: area.y + line, width: w.min(area.right().saturating_sub(x)), height: 1 };
         put(buf, at, &clip(&label, usize::from(at.width)), if chip.on { parts::on(p) } else { style(tone, p.bg) });
-        if let Some(step) = chip.step { controls.push((at, Command::Diff(step))); }
+        if let Some(command) = chip.command { controls.push((at, command)); }
         x = at.right() + 1;
     }
     line
@@ -1478,7 +1482,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Pale
     };
     let width_of = |c: usize| -> usize {
         let head = columns[c].name.width() + 1 + s.rows.type_label(c).width() + 1 + marks(c).width();
-        s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.shown_value(r, c)?.display().width() + s.was(r, c).map_or(0, |v| v.display().width() + 3))).chain([head]).max().unwrap_or(4).clamp(4, 30)
+        s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.written(s.shown_value(r, c)?).width() + s.was(r, c).map_or(0, |v| v.display().width() + 3))).chain([head]).max().unwrap_or(4).clamp(s.width(c).map_or(4, |w| w.0), s.width(c).map_or(30, |w| w.1))
     };
     let rows_drawn = shown.min(s.order.len().saturating_sub(top));
     let number_w = (top + rows_drawn).max(1).to_string().len() as u16;
@@ -1520,7 +1524,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Pale
         for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
             let Some(value) = s.shown_value(r, c) else { continue };
             // A comparison's changed value after the one it was.
-            let text = s.was(r, c).map_or_else(|| value.display(), |was| format!("{} → {}", was.display(), value.display()).into());
+            let text = s.was(r, c).map_or_else(|| s.written(value), |was| format!("{} → {}", was.display(), value.display()).into());
             let text = clip(&text, usize::from(w));
             let pad = usize::from(w).saturating_sub(text.width());
             let cell = if numeric { format!("{}{text}", " ".repeat(pad)) } else { format!("{text}{}", " ".repeat(pad)) };
@@ -1538,6 +1542,10 @@ fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Pale
             if s.selected(top + n, c) { st = st.bg(picked); }
             let y = area.y + 1 + n as u16;
             buf.set_stringn(x, y, cell, usize::from(w.min(room)), st);
+            if let Some(part) = s.bar(r, c) && !s.selected(top + n, c) {
+                let bar = (part * f32::from(w)).round() as u16;
+                buf.set_style(Rect { x, y, width: bar.min(room), height: 1 }, Style::new().bg(Color::from_u32(mix(p.bg, p.accent, 0.3))));
+            }
             cells.push((Rect { x, y, width: w.min(room), height: 1 }, Cell::Value(top + n, c)));
             if x + w + 1 < area.right() { buf.set_stringn(x + w + 1, y, "│", 1, line); }
         }

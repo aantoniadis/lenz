@@ -31,8 +31,10 @@ pub(crate) enum Reading {
     Info { link: u64, table: TableRef, then: Then },
     /// The row count of a result.
     Count { statement: u64 },
-    /// A statement's query plan.
-    Explain { kind: crate::connections::Kind },
+    /// A statement's query plan, or the database's own `text` of it.
+    Plan { statement: u64, link: u64, text: bool },
+    /// The views the statement of a plan names.
+    PlanViews { statement: u64 },
     /// The server's sessions.
     Sessions { link: u64 },
     /// A session's query cancelled or the session ended; the list read again after.
@@ -235,10 +237,6 @@ impl Sql {
             Command::FetchAll if shown.is_some_and(|s| s.fetch_all) => Err("Fetching every row…"),
             Command::FetchAll => self.ready(&Command::FetchMore, editor),
             Command::CopyAs => self.ready(&Command::Copy, editor),
-            Command::ExplainPlan => {
-                self.runnable(editor)?;
-                self.caret_statement(editor).filter(|(_, sql)| !sql.trim().is_empty()).map(|_| ()).ok_or("No statement here to explain")
-            }
             Command::FormatSql | Command::SaveSnippet => {
                 let file = active_file(editor).filter(|f| is_sql(f)).ok_or(crate::NO_FILE)?;
                 let _ = file;
@@ -406,16 +404,6 @@ impl Sql {
                 self.area = Area::Results;
                 self.field_cursor = None;
                 self.with_shown(editor.session(), |s| s.edits.typing = Some((v.row, v.column, text)));
-            }
-            Command::ExplainPlan => {
-                let session = editor.session();
-                let (Some((_, sql)), Some(link)) = (self.caret_statement(session), self.active_link(session)) else { return };
-                let (kind, serial) = (link.connection.kind, link.serial);
-                self.serial += 1;
-                let id = self.serial;
-                if let Some(link) = self.links.iter().find(|l| l.serial == serial) { link.db.read(id, vec![meta::explain_query(kind, &sql)]); }
-                self.reads.insert(id, Reading::Explain { kind });
-                self.notice = Some("Explaining…".into());
             }
             Command::FormatSql => self.format_sql(editor),
             Command::SaveSnippet => self.ask_snippet_name(editor.session()),
@@ -632,14 +620,8 @@ impl Sql {
                 self.notice = Some(match &total { Ok(n) => format!("{n} rows in the whole result"), Err(e) => format!("Cannot count the rows: {e}") });
                 if let Some(s) = self.find(statement) { s.total = Some(total); }
             }
-            Reading::Explain { kind } => match tables {
-                Ok(t) => {
-                    let text = t.first().map(|rows| meta::plan(kind, rows)).unwrap_or_default();
-                    if self.dialog.is_none() { self.dialog = Some(Dialog::Pages { title: "Query Plan".into(), pages: vec![Page { label: "Plan".into(), text, lang: Lang::Plain }], page: 0 }); }
-                    self.notice = None;
-                }
-                Err(e) => self.notice = Some(format!("Cannot explain: {e}")),
-            },
+            Reading::Plan { statement, link, text } => self.plan_read(request, statement, link, text, tables),
+            Reading::PlanViews { statement } => self.plan_views(statement, tables),
             Reading::Sessions { link } => match tables {
                 Ok(t) => self.sessions = Some((link, t.into_iter().next().unwrap_or_default())),
                 Err(e) => { self.sessions = None; self.notice = Some(format!("Cannot list the sessions: {e}")); }

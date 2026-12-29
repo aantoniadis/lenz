@@ -88,7 +88,7 @@ impl Sql {
         let name = short(&s.title(), 30);
         let rows = connection.agent_rows();
         let kept = "The user keeps this connection's rows from you, so no value is here.";
-        let mut words = format!("They ask about the result of this statement:\n{}", fenced(&s.sql));
+        let mut words = format!("They ask about the {} of this statement:\n{}", if s.plan.is_some() { "query plan" } else { "result" }, fenced(&s.sql));
         let title = if let (Some(plot), Some(chart)) = (&s.plot, &s.chart) {
             let settings: Vec<String> = chart.settings(plot).into_iter().map(|setting| chart.picker(setting, s.rows.columns(), plot)).map(|p| format!("{} {}", p.label, p.shown)).collect();
             let ys: Vec<&str> = chart.ys.iter().filter_map(|y| s.rows.columns().get(*y)).map(|c| c.name.as_str()).collect();

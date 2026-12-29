@@ -39,10 +39,10 @@ impl Fixture {
         self.settle(|s, e| s.results(e).and_then(Results::shown).is_some_and(|r| r.state == State::Done && (r.edit.is_some() || r.edit_error.is_some())) && !s.busy());
     }
 
-    fn shown(&self) -> &Statement { self.results().shown().expect("a shown result") }
+    pub(super) fn shown(&self) -> &Statement { self.results().shown().expect("a shown result") }
 
     /// Types `text` in place of the text field's.
-    fn type_text(&mut self, text: &str) {
+    pub(super) fn type_text(&mut self, text: &str) {
         self.run(Command::Edit(FieldEdit::SelectAll));
         self.run(Command::Edit(FieldEdit::Insert(text.into())));
     }
@@ -188,10 +188,6 @@ fn parameters_snippets_format_explain_count_fetch_all_and_copy_as() {
     f.caret(0);
     f.run(Command::FormatSql);
     assert_eq!(f.text(), "SELECT id,\n    note\nFROM o\nWHERE id > 1\n  AND note IS NOT NULL");
-    f.run(Command::ExplainPlan);
-    f.settle(|s, _| s.dialog().is_some());
-    assert!(matches!(f.sql.dialog(), Some(Dialog::Pages { title, pages, .. }) if title == "Query Plan" && pages[0].text.contains(" o ")), "{:?}", f.sql.dialog());
-    f.run(Command::Dismiss);
 
     f.open(&console.with_file_name("big.sql"), "select n from big;");
     f.caret(0);

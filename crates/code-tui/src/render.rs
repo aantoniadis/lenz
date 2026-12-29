@@ -3059,6 +3059,10 @@ fn draw_source_row(
         // While stopped, the values the line names (the debugger's inline values).
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
         if x < area.right() { line(buf, Rect::new(x, y, area.right() - x, 1), &values, style(code_core::session::debug_text::inline_value_color(p), base).add_modifier(Modifier::ITALIC)); }
+    } else if r.last && !sticky && native.end.is_some() && !native.pending && let Some(note) = state.host_note(tab, r.line) {
+        // What the host says of the line.
+        let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
+        if x + 2 < right { line(buf, Rect::new(x, y, right - x, 1), &lenz_content::display::field_clip(&note.text, usize::from(right - x)), style(if note.loud { p.accent } else { p.dim }, base)); }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.

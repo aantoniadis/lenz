@@ -6448,6 +6448,11 @@ impl ReaderView {
     #[doc(hidden)]
     pub fn value_for_test(&self, line: usize) -> Option<gpui::Point<Pixels>> { self.value_hits.iter().find(|(_, _, l)| *l == line).map(|(b, ..)| b.center()) }
 
+    /// What the last frame wrote after its lines: the line, the text and its colour.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn inline_for_test(&self) -> Vec<(usize, String, u32)> { self.painted_inline.iter().map(|(_, a)| (a.line, a.text.clone(), a.color)).collect() }
+
     /// The status bar's cells as last laid out: the language server item, the message, the position and the SQL
     /// item (a host's status under a host).
     #[cfg(feature = "test-support")]

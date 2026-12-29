@@ -107,6 +107,17 @@ fn queries(sql: &str) -> bool {
     with
 }
 
+/// Whether `sql` is an EXPLAIN, whose text the CLI prints as it is, whatever form its rows have.
+fn explains(sql: &str) -> bool {
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    Tokenizer::new(&sqlparser::dialect::DuckDbDialect {}, sql).tokenize().is_ok_and(|all| matches!(all.iter().find(|t| !matches!(t, Token::Whitespace(_))), Some(Token::Word(w)) if w.value.eq_ignore_ascii_case("EXPLAIN")))
+}
+
+/// The one column of an EXPLAIN's rows.
+const PLAN: &str = "plan";
+/// The header of an EXPLAIN's rows where the CLI prints them as rows.
+const PLAN_ROWS: &str = "explain_key,explain_value";
+
 /// What the core and the connection's thread share for Stop.
 struct Shared {
     /// Statements and exports to stop when they run.
@@ -293,6 +304,24 @@ impl Cli {
         }
     }
 
+    /// The rows of the EXPLAIN framed by `mark`: its JSON whole in one, else a line in each.
+    fn plan(&mut self, mark: &str) -> Result<Vec<Vec<String>>, Ended> {
+        let (mut text, mut line) = (String::new(), Vec::new());
+        loop {
+            line.clear();
+            if self.out.read_until(b'\n', &mut line).map_err(|_| Ended)? == 0 { return Err(Ended); }
+            let read = String::from_utf8_lossy(&line);
+            if read.trim_end() == mark { break; }
+            if text.is_empty() && read.trim_end() == PLAN_ROWS {
+                while let Step::Row(mut row) = self.step(mark)? { text += &row.pop().unwrap_or_default(); text.push('\n'); }
+                break;
+            }
+            text += &read;
+        }
+        if text.trim_start().starts_with(['[', '{']) { return Ok(vec![vec![text]]); }
+        Ok(text.lines().map(|l| vec![l.to_owned()]).collect())
+    }
+
     /// The error the statement framed by `mark` printed, if any; standard error up to the mark.
     fn error(&mut self, mark: &str) -> Option<String> {
         let mut lines = Vec::new();
@@ -315,11 +344,11 @@ impl Cli {
     /// Every row of `sql` (at most `limit`) with its header, or its error.
     fn query(&mut self, sql: &str, limit: usize) -> Result<Table, Ended> {
         let mark = self.send(sql)?;
-        let mut header = None;
-        let mut rows = Vec::new();
-        while let Step::Row(row) = self.step(&mark)? {
+        let (mut header, mut rows) = (None, Vec::new());
+        if explains(sql) { (header, rows) = (Some(vec![PLAN.to_owned()]), self.plan(&mark)?); }
+        else { while let Step::Row(row) = self.step(&mark)? {
             if header.is_none() { header = Some(row); } else if rows.len() < limit { rows.push(row); }
-        }
+        } }
         Ok(match self.error(&mark) {
             Some(e) => Err(e),
             None => Ok((header.unwrap_or_default(), rows)),
@@ -807,6 +836,14 @@ impl Worker {
             Err(_) => Vec::new(),
         };
         let mark = session.send(sql)?;
+        if explains(sql) {
+            let rows = session.plan(&mark)?;
+            return Ok(match session.error(&mark) {
+                Some(error) => { self.settle_tx()?; self.failure(statement, error, started) }
+                None => Event::Page { connection: self.connection, statement, columns: Some(vec![Column { name: PLAN.to_owned(), declared: None }]), rows: rows.into_iter().map(|r| r.into_iter().map(Value::Text).collect()).collect(),
+                    more: false, changes: None, elapsed: started.elapsed() },
+            });
+        }
         let header = match session.step(&mark)? {
             Step::Row(header) => Some(header),
             Step::End => None,

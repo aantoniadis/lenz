@@ -51,7 +51,7 @@ impl Gutter {
         let ran = results.map_or(&[][..], |r| &r.statements[..]);
         let mut next = 0;
         (self.runs, self.shown) = self.statements.iter().map(|p| {
-            let found = ran[next.min(ran.len())..].iter().position(|s| !s.earlier && s.sql == p.sql).map(|i| next + i);
+            let found = ran[next.min(ran.len())..].iter().position(|s| !s.earlier && s.plan.is_none() && s.sql == p.sql).map(|i| next + i);
             if let Some(i) = found { next = i + 1; }
             let shown = found.filter(|&i| ran[i].state != State::Queued);
             let run = match shown.map(|i| &ran[i]) {
@@ -60,6 +60,15 @@ impl Gutter {
             };
             (run, shown)
         }).unzip();
+    }
+
+    /// Where `sql` stands: its first byte and 0-based line, as a statement or a part of one, the nearest to byte
+    /// `near` of several.
+    pub fn find(&self, sql: &str, near: usize) -> Option<(usize, usize)> {
+        if sql.is_empty() { return None; }
+        let whole = self.statements.iter().filter(|p| p.sql == sql).map(|p| (p.start, p.line)).min_by_key(|at| at.0.abs_diff(near));
+        whole.or_else(|| self.statements.iter().flat_map(|p| p.sql.match_indices(sql).map(move |(i, _)| (p, i))).min_by_key(|(p, i)| (p.start + i).abs_diff(near))
+            .map(|(p, i)| (p.start + i, p.line + p.sql.get(..i).map_or(0, |t| t.matches('\n').count()))))
     }
 
     /// The control on 0-based `line`: its statement's start and the result tab it shows, if any.
