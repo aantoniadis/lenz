@@ -144,11 +144,11 @@ pub(super) struct PickerLayout {
     versions: bool,
 }
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(h.max(0.0))) }
 }
 
-fn bx(b: &Bounds<Pixels>) -> (f32, f32, f32, f32) {
+pub(super) fn bx(b: &Bounds<Pixels>) -> (f32, f32, f32, f32) {
     (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
 }
 

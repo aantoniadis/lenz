@@ -26,6 +26,8 @@ mod run_tools;
 mod explorer;
 mod server_install;
 mod external;
+#[cfg(unix)]
+mod tools;
 mod reconcile;
 mod save_as;
 mod presentation;

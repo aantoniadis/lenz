@@ -158,6 +158,8 @@ impl Session {
             ToolsCommand::Open(wanted) => {
                 if self.state.plain() { return Effect::default(); }
                 self.state.semantics.reload();
+                // Opened anew, it is on the tool that is being installed.
+                let wanted = wanted.or_else(|| self.installs.jobs.front().filter(|_| self.state.tools.is_none()).map(|job| job.tool.id));
                 let page = self.state.tools.get_or_insert_default();
                 page.wanted = wanted;
                 page.reading = false;
