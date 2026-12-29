@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The CI checks, run locally (GitHub Actions is not used: no minutes). The pre-push hook in .githooks runs it.
-#   scripts/ci-local.sh            # lint, panic-site ratchet, tests, GUI adapter tests, release build size
+#   scripts/ci-local.sh            # lint, panic-site ratchet, tests with the GUI adapters', release build size
 #   LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh  # also lint the Windows build (docs/windows.md: Rust target, MinGW-w64)
 #   scripts/ci-local.sh --old-git  # also the core tests against git 2.30 (Debian bullseye) in podman or docker
 #   LENZ_CHECK_POSTGRES=1 scripts/ci-local.sh  # also Lenz SQL against a disposable PostgreSQL container (docker,
@@ -12,7 +12,10 @@ cd "$(dirname "$0")/.."
 if [[ $(uname) == Linux && ${LENZ_VALIDATION_SUPERVISOR_PID:-} != "$PPID" ]]; then
     exec python3 scripts/reap-children.py -- "$PWD/scripts/ci-local.sh" "$@"
 fi
-step() { printf '\n== %s\n' "$*"; }
+step() { printf '\n== %s (%d s so far)\n' "$*" "$SECONDS"; }
+# The one selection of packages and features for linting the adapters' tests and for every test. A crate is built
+# again for each other selection (`-p`, another feature), with all of its dependencies whose features that changes.
+adapters=(--workspace --locked --features lenz/gui-test,code-gui/test-support,code-tui/gui-test,sql-tui/gui-test)
 # gpui compiles Metal shaders; the Command Line Tools have no `metal`, so fall back to an installed Xcode.
 if [[ $(uname) == Darwin && -z ${DEVELOPER_DIR:-} ]] && ! xcrun -find metal > /dev/null 2>&1 \
         && [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
@@ -21,7 +24,7 @@ fi
 
 step "clippy, warnings as errors"
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test,sql-tui/gui-test -- -D warnings
+cargo clippy "${adapters[@]}" --all-targets -- -D warnings
 if [[ ${LENZ_CHECK_WINDOWS:-} == 1 ]]; then
     step "Windows x64 lint (docs/windows.md)"
     cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
@@ -31,13 +34,11 @@ step "Lenz Code and Lenz SQL without AI features"
 cargo clippy -p code-gui -p code-tui -p sql-gui -p sql-tui --no-default-features --locked -- -D warnings
 step "panic-prone sites"
 python3 scripts/panic-sites.py
-python3 scripts/panic-sites.py --code
-python3 scripts/panic-sites.py --code-tui
-python3 scripts/panic-sites.py --sql
-step "tests"
-cargo test --workspace --locked
-# They read the whole process's memory, which concurrent tests' allocations skew.
-cargo test -p lenz-content --lib --locked -- --ignored --exact --test-threads=1 \
+step "tests, with the GUI adapters'"
+python3 scripts/run-tests.py "${adapters[@]}"
+cargo test "${adapters[@]}" --doc
+# They read the whole process's memory, which concurrent tests' allocations skew. (All are lenz-content's.)
+cargo test "${adapters[@]}" --lib -- --ignored --exact --test-threads=1 \
     memory_probe::tests::footprint_counts_live_heap_not_freed_pages \
     highlight::tests::concurrent_parses_return_the_trees_memory_to_the_system \
     highlight::tests::declaration_extraction_returns_the_trees_memory_to_the_system \
@@ -49,12 +50,6 @@ if [[ ${LENZ_CHECK_POSTGRES:-} == 1 ]]; then
     LENZ_PG_TESTS=1 cargo test -p sql-core --lib --locked postgres::
     scripts/sql-keyring-test.sh
 fi
-step "GUI adapter tests"
-cargo test -p lenz --features gui-test --locked gui_
-cargo test -p code-gui --features test-support --locked
-cargo test -p code-tui --features gui-test --locked
-cargo test -p sql-gui --locked
-cargo test -p sql-tui --features gui-test --locked
 step "collector tests"
 python3 -m unittest discover -s scripts -p 'test_*.py'
 step "standalone terminal release builds (without GUI features)"

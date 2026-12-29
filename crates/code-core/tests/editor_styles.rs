@@ -13,12 +13,7 @@ fn snapshot_style_queries_keep_syntax_semantic_precedence_and_modifier_flags() {
     let path = root.join("main.rs");
     let source = format!("fn old_helper() {{ let mut value = 1; }} // muted\n{}fn ordinary() {{}}\n// fn old_hidden() {{ let mut misleading = 1; }}\n", " ".repeat(12_000));
     std::fs::write(&path, &source).unwrap();
-    let profile = test_profile::dir();
-    let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
-    let fake = profile.join(format!("examples/fake_lsp{}", std::env::consts::EXE_SUFFIX));
+    let fake = test_profile::fake_lsp();
     let providers = dir.path().join("providers.json");
     std::fs::write(&providers, serde_json::json!({"providers":{"rust-analyzer":{"executable":fake}},"trusted":[std::fs::canonicalize(dir.path()).unwrap()]}).to_string()).unwrap();
     let mut s = Session::new(Config {

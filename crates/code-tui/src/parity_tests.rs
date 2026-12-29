@@ -1998,11 +1998,7 @@ fn unified_name_search_replays_files_symbols_actions_caret_and_recents_in_both_a
 fn dependency_definitions_reveal_browsable_libraries_in_both_explorers(cx: &mut TestAppContext) {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use code_core::{project::Coverage, semantics::Status};
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     for dark in [true, false] {
         for folder in [true, false] {
             let dir = tempfile::tempdir().unwrap();
@@ -2435,11 +2431,7 @@ fn draft_bookmarks_and_back_follow_unicode_edits_in_both_adapters(cx: &mut TestA
 fn semantic_draft_targets_keep_peek_and_activation_consistent_in_both_adapters(cx: &mut TestAppContext) {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use code_core::{project::Coverage, search::ResultsKind, semantics::Status};
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("project"); std::fs::create_dir(&root).unwrap();
     let a = root.join("main.rs"); let b = root.join("lib.rs"); let other = root.join("other.rs");
     let a_text = "fn main() {\r\n    helper();\r\n}\r\n";
@@ -2670,11 +2662,7 @@ fn new_file_save_as_and_replace_decisions_match_in_both_adapters(cx: &mut TestAp
 
 #[gpui::test]
 fn completion_typing_acceptance_and_dismissal_match_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("project"); std::fs::create_dir(&root).unwrap();
     let path = root.join("main.rs");
     let text = "fn main() {  }\nfn helper() {}\nfn hello() {}\n";
@@ -2769,11 +2757,7 @@ fn completion_typing_acceptance_and_dismissal_match_in_both_adapters(cx: &mut Te
 
 #[gpui::test]
 fn problems_and_quick_fixes_show_navigate_and_apply_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("project"); std::fs::create_dir(&root).unwrap();
     let path = root.join("main.rs");
     let text = "fn main() {\n    let unused_x = bad_name;\n}\n";
@@ -2885,11 +2869,7 @@ fn problems_and_quick_fixes_show_navigate_and_apply_alike_in_both_adapters(cx: &
 /// block that already has its `end` gets no second one. The same draft and caret in both; the file untouched.
 #[gpui::test]
 fn enter_takes_the_language_servers_end_once_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let text = "class A\n  def go\nend\n\ndef done\nend\nsyntax_error(\n";
     let dir = tempfile::tempdir().unwrap();
     let make = |name: &str| {
@@ -2960,11 +2940,7 @@ fn enter_takes_the_language_servers_end_once_alike_in_both_adapters(cx: &mut Tes
 /// same draft in both, and the files untouched.
 #[gpui::test]
 fn template_assistance_routes_through_its_projections_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let text = "<ul>\n<li>𝄞 <% let greeting = 1 %></li>\n<li title=\"<%=  %>\">mar</li>\n<p>bad_name</p> <%= bad_name %>\n</ul>\n";
     let dir = tempfile::tempdir().unwrap();
     let make = |name: &str| {
@@ -3266,11 +3242,7 @@ fn real_erb_template_assistance_matches_in_both_adapters(cx: &mut TestAppContext
 
 #[gpui::test]
 fn formatting_organize_imports_and_format_on_save_match_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let dir = tempfile::tempdir().unwrap();
     let make = |name: &str, text: &str| {
         let root = dir.path().join(name).join("project"); std::fs::create_dir_all(&root).unwrap();
@@ -3352,11 +3324,7 @@ fn formatting_organize_imports_and_format_on_save_match_in_both_adapters(cx: &mu
 
 #[gpui::test]
 fn server_details_explain_missing_assistance_alike_and_hide_environment_values(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("project"); std::fs::create_dir(&root).unwrap();
     let path = root.join("main.rs"); let text = "fn main() { let private_body = 1; }\n";
     std::fs::write(root.join("Cargo.toml"), "[package]\nname='details'\nversion='0.1.0'\n").unwrap(); std::fs::write(&path, text).unwrap();
@@ -3477,11 +3445,7 @@ fn real_jdtls_import_fix_and_format_match_in_both_adapters(cx: &mut TestAppConte
 
 #[gpui::test]
 fn server_command_fixes_and_completion_apply_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     // Served as Kotlin LSP serves Kotlin: every fix and suggestion through its own allowlisted command.
     let text = "package a\n\nfn main() {\n    bad_name;\n    he\n}\nfn helper() {}\n";
     let dir = tempfile::tempdir().unwrap();
@@ -4529,11 +4493,7 @@ fn real_yaml_schema_assistance_matches_in_both_adapters(cx: &mut TestAppContext)
 /// Details and no reinstall advice, while typing goes on alike. The files never change.
 #[gpui::test]
 fn python_environment_state_and_a_missing_environment_match_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let text = "import dep\n";
     let pyrightconfig = "{ \"venvPath\": \".\", \"venv\": \"env\" }\n";
     let dir = tempfile::tempdir().unwrap();
@@ -7122,11 +7082,7 @@ fn open_find_and_type(tui: &mut App, text: &str) {
 #[gpui::test]
 fn back_returns_to_each_definition_asked_in_the_same_file_in_both_adapters(cx: &mut TestAppContext) {
     use code_core::semantics::Status;
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let source = "fn main() {\n    first();\n}\nfn first() {\n    second();\n}\nfn second() {}\n";
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("project");
@@ -7198,11 +7154,7 @@ fn back_returns_to_each_definition_asked_in_the_same_file_in_both_adapters(cx: &
 #[gpui::test]
 fn a_definition_in_nested_modules_lands_below_the_sticky_headers_in_both_adapters(cx: &mut TestAppContext) {
     use code_core::semantics::Status;
-    let profile = code_core::test_profile::dir();
-    assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-    let fake = profile.join("examples/fake_lsp");
+    let fake = code_core::test_profile::fake_lsp();
     let filler = "                pub fn filler() {}\n".repeat(30);
     let body = "                    let _ = 1;\n".repeat(12);
     let source = format!("pub mod a {{\n    pub mod b {{\n        pub mod c {{\n            pub mod d {{\n{filler}                pub fn deep() {{\n{body}                }}\n            }}\n        }}\n    }}\n}}\nfn main() {{ a::b::c::d::deep(); }}\n");

@@ -15,14 +15,10 @@ fn restricted_app(dir: &Path) -> (App, std::path::PathBuf, std::path::PathBuf) {
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
     let file = root.join("src/main.rs");
     std::fs::write(&file, "fn main() {}\n").unwrap();
-    let profile = code_core::test_profile::dir();
-    let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
+    let fake = code_core::test_profile::fake_lsp();
     let marker = dir.join("server-ran");
     let server = dir.join("server");
-    std::fs::write(&server, format!("#!/bin/sh\ntouch '{}'\nexec '{}' \"$@\"\n", marker.display(), profile.join("examples/fake_lsp").display())).unwrap();
+    std::fs::write(&server, format!("#!/bin/sh\ntouch '{}'\nexec '{}' \"$@\"\n", marker.display(), fake.display())).unwrap();
     std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let cfg = config(dir);
     std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap();

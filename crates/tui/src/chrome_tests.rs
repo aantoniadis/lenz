@@ -2191,15 +2191,32 @@ fn tui_check_shortcuts(make: &dyn Fn() -> (tempfile::TempDir, App), wrong: &mut 
     }
 }
 
-#[test]
-fn tui_palette_shortcuts_do_what_they_say() {
+/// One test for each place, so that they run at the same time: each builds two apps for every entry of the palette.
+fn tui_palette_shortcuts_do_what_they_say_in(make: &dyn Fn() -> (tempfile::TempDir, App)) {
     let mut wrong = Vec::new();
-    tui_check_shortcuts(&|| pair("a\nold one\nb\nc\nd\ne\nf\ng\nh\ni\nj\nold two\nk\n", "a\nnew one\nb\nc\nd\ne\nf\ng\nh\ni\nj\nnew two\nk\n"), &mut wrong);
-    tui_check_shortcuts(&two_commit_log, &mut wrong);
-    tui_check_shortcuts(&pr_log, &mut wrong);
-    tui_check_shortcuts(&|| { let (d, mut app) = two_commit_log(); app.layout_command(lenz::layout::LayoutCommand::ToggleFocus); (d, app) }, &mut wrong);
-    tui_check_shortcuts(&|| { let (d, mut app) = pr_log(); app.layout_command(lenz::layout::LayoutCommand::ToggleFocus); (d, app) }, &mut wrong);
+    tui_check_shortcuts(make, &mut wrong);
     assert!(wrong.is_empty(), "shortcuts that do not match their entry:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn tui_palette_shortcuts_do_what_they_say_in_two_files() {
+    tui_palette_shortcuts_do_what_they_say_in(&|| pair("a\nold one\nb\nc\nd\ne\nf\ng\nh\ni\nj\nold two\nk\n", "a\nnew one\nb\nc\nd\ne\nf\ng\nh\ni\nj\nnew two\nk\n"));
+}
+
+#[test]
+fn tui_palette_shortcuts_do_what_they_say_in_a_log() { tui_palette_shortcuts_do_what_they_say_in(&two_commit_log); }
+
+#[test]
+fn tui_palette_shortcuts_do_what_they_say_in_a_pull_request() { tui_palette_shortcuts_do_what_they_say_in(&pr_log); }
+
+#[test]
+fn tui_palette_shortcuts_do_what_they_say_in_a_focused_log() {
+    tui_palette_shortcuts_do_what_they_say_in(&|| { let (d, mut app) = two_commit_log(); app.layout_command(lenz::layout::LayoutCommand::ToggleFocus); (d, app) });
+}
+
+#[test]
+fn tui_palette_shortcuts_do_what_they_say_in_a_focused_pull_request() {
+    tui_palette_shortcuts_do_what_they_say_in(&|| { let (d, mut app) = pr_log(); app.layout_command(lenz::layout::LayoutCommand::ToggleFocus); (d, app) });
 }
 
 #[test]

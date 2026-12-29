@@ -482,7 +482,7 @@ impl Keymap {
 
     /// The chord menus show for `id`: its first one.
     pub fn hint(&self, id: CommandId) -> Option<String> {
-        self.chords(id).first().map(|chord| chord.label())
+        self.bindings.iter().find(|(_, bound)| *bound == id).map(|(chord, _)| chord.label())
     }
 
     /// Every chord for `id`, joined for a menu line.

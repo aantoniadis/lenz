@@ -3248,12 +3248,13 @@ fn files_opened_without_a_folder_are_recent_on_the_start_screen() {
     let mut s = session(d.path());
     s.dispatch(Command::Open(lone.clone()));
     assert_eq!(s.state().recent_alone, std::slice::from_ref(&lone));
-    drop(s);
+    // Saved before the session closes: closing drops a background save that no worker has begun.
     let recent_file = d.path().join("state/lenz-code/recent-files.json");
     for _ in 0..2000 { // up to 10 s: the background save is slow under a loaded test run
         if read_recent(&recent_file).len() == 1 { break; }
         std::thread::sleep(Duration::from_millis(5));
     }
+    drop(s);
     let mut s = session(d.path());
     let start = [StartItem::Command(CommandId::OpenFolder), StartItem::Command(CommandId::OpenFolderInProjectTab), StartItem::Command(CommandId::Open), StartItem::Command(CommandId::NewDocument), StartItem::RecentFile(lone.clone())];
     // Up/Down move the keys' choice through the items, wrapping at either end.
@@ -3519,16 +3520,12 @@ fn fake_semantic_session(dir: &Path) -> (Session, PathBuf) { fake_semantic_sessi
 
 #[cfg(unix)]
 fn fake_semantic_session_with_env(dir: &Path, env: &[(&str, &str)]) -> (Session, PathBuf) {
-    let profile = crate::test_profile::dir();
-    let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]);
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
+    let fake = crate::test_profile::fake_lsp();
     let log = dir.join("fake.log");
     let script = dir.join("fake-server");
     let mut sh = format!("#!/bin/sh\nexport FAKE_LSP_LOG='{}'\n", log.display());
     for (key, value) in env { sh.push_str(&format!("export {key}='{}'\n", value.replace('\'', "'\\''"))); }
-    sh.push_str(&format!("exec '{}' \"$@\"\n", profile.join("examples/fake_lsp").display()));
+    sh.push_str(&format!("exec '{}' \"$@\"\n", fake.display()));
     std::fs::write(&script, sh).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut s = session(dir);

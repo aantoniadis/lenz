@@ -2181,17 +2181,7 @@ fn hover_is_debounced_cancelled_and_uses_real_core_documentation_request() {
     let path = root.join("main.rs");
     let source = "fn main() { helper(); }\nfn helper() {}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = code_core::test_profile::dir();
-    let mut build =
-        std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build
-        .args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile.ends_with("release") {
-        build.arg("--release");
-    }
-    assert!(build.status().unwrap().success());
-    let fake = profile.join(format!("examples/fake_lsp{}", std::env::consts::EXE_SUFFIX));
+    let fake = code_core::test_profile::fake_lsp();
     let log = dir.path().join("hover.jsonl");
     let mut cfg = config(dir.path());
     cfg.idle = code_core::semantics::IDLE;
@@ -2333,13 +2323,7 @@ fn changed_inlay_hints_invalidate_source_hits_until_the_next_frame() {
     let path = root.join("main.rs");
     let source = "fn main() { let value = helper(); }\nfn helper() {}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = code_core::test_profile::dir();
-    let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
-    let fake = profile.join(format!("examples/fake_lsp{}", std::env::consts::EXE_SUFFIX));
+    let fake = code_core::test_profile::fake_lsp();
     let cfg = config(dir.path());
     std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap();
     std::fs::write(&cfg.providers, serde_json::json!({"providers":{"rust-analyzer":{"executable":fake,"env":{"FAKE_LSP_SLOW_DECOR":"1"}}},"trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()]}).to_string()).unwrap();
@@ -4304,12 +4288,7 @@ fn completion_popup_takes_only_its_keys_and_fits_a_tiny_terminal() {
     let path = root.join("main.rs");
     let source = "fn main() {  }\nfn helper() {}\nfn hello() {}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = code_core::test_profile::dir();
-    let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
-    let fake = profile.join(format!("examples/fake_lsp{}", std::env::consts::EXE_SUFFIX));
+    let fake = code_core::test_profile::fake_lsp();
     let mut cfg = config(dir.path());
     cfg.idle = code_core::semantics::IDLE;
     std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap();
@@ -4408,12 +4387,7 @@ fn snippet_placeholders_are_tabbed_through_and_escape_ends_them() {
     let path = root.join("main.rs");
     let source = "fn main() {  }\n";
     std::fs::write(&path, source).unwrap();
-    let profile = code_core::test_profile::dir();
-    let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
-    let fake = profile.join(format!("examples/fake_lsp{}", std::env::consts::EXE_SUFFIX));
+    let fake = code_core::test_profile::fake_lsp();
     let cfg = config(dir.path());
     std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap();
     std::fs::write(&cfg.providers, serde_json::json!({ "providers": { "rust-analyzer": { "executable": fake, "env": { "FAKE_LSP_NO_DECOR": "1" } } }, "trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()] }).to_string()).unwrap();
@@ -4643,11 +4617,9 @@ fn completion_documentation_scroll_reaches_the_end_without_editing() {
     let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap(); std::fs::write(root.join("Cargo.toml"), "[package]\nname='docs'\nversion='0.1.0'\n").unwrap();
     let text = "fn main() { hel }\nfn hello() {}\nfn helper() {}\n"; let path=root.join("main.rs"); std::fs::write(&path,text).unwrap();
-    let profile=code_core::test_profile::dir();
-    let mut build=std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build","-q","-p","code-core","--example","fake_lsp"]); if profile.ends_with("release") { build.arg("--release"); } assert!(build.status().unwrap().success());
+    let fake = code_core::test_profile::fake_lsp();
     let mut cfg=config(dir.path()); cfg.idle=code_core::semantics::IDLE;
-    std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap(); std::fs::write(&cfg.providers,serde_json::json!({"providers":{"rust-analyzer":{"executable":profile.join("examples/fake_lsp"),"env":{"FAKE_LSP_COMPLETION_DOC":"1","FAKE_LSP_NO_DECOR":"1"}}},"trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()]}).to_string()).unwrap();
+    std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap(); std::fs::write(&cfg.providers,serde_json::json!({"providers":{"rust-analyzer":{"executable":fake,"env":{"FAKE_LSP_COMPLETION_DOC":"1","FAKE_LSP_NO_DECOR":"1"}}},"trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()]}).to_string()).unwrap();
     let mut a=App::new(cfg,Some(root)); a.enable_draft_input_for_test(); a.dispatch(Command::Open(path.clone())); settle(&mut a,|a|a.session.state().provider().is_some_and(|p|p.status==code_core::semantics::Status::Ready));
     let at=text.find("hel }").unwrap()+3; a.dispatch(Command::Select(Selection{anchor:at,head:at})); a.dispatch(Command::Complete);
     settle(&mut a,|a|a.session.state().completion().is_some_and(|c|c.documentation_preview().is_some())); draw(&mut a,100,30);
@@ -4704,11 +4676,7 @@ fn java_member_semantic_colour_stays_painted_during_typing_and_lexical_arrival()
     let path = dir.path().join("Main.java");
     let source = "public static void main(String[] args) {\n    System.out.println(\"Hello Lenz!\");\n    \n}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = code_core::test_profile::dir();
-    let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]);
-    if profile.ends_with("release") { build.arg("--release"); }
-    assert!(build.status().unwrap().success());
+    let fake = code_core::test_profile::fake_lsp();
     let cfg = config(dir.path());
     let gate = dir.path().join("token-gate");
     std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap();
@@ -4716,7 +4684,7 @@ fn java_member_semantic_colour_stays_painted_during_typing_and_lexical_arrival()
     for p in code_core::semantics::provider::PROVIDERS.iter() {
         providers.insert(p.id.into(), serde_json::json!({"executable":format!("/nonexistent/{}", p.id)}));
     }
-    providers.insert("jdtls".into(), serde_json::json!({"executable":profile.join("examples/fake_lsp"),"env":{"FAKE_LSP_TOKEN_GATE":gate}}));
+    providers.insert("jdtls".into(), serde_json::json!({"executable":fake,"env":{"FAKE_LSP_TOKEN_GATE":gate}}));
     std::fs::write(&cfg.providers, serde_json::json!({"providers":providers,"trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()]}).to_string()).unwrap();
     let mut a = App::new(cfg, Some(path.clone()));
     a.enable_draft_input_for_test();

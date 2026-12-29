@@ -59,6 +59,9 @@ work, read [current coverage and capability limits](docs/tui.md).
 
 There is no hosted test CI: `scripts/ci-local.sh` is the gate (the pre-push hook runs it). A pushed version tag
 builds the release tarballs on GitHub Actions (`.github/workflows/release.yml`).
+The gate lints adapters and runs every test with one selection of features (its `adapters`), because each other `-p` or
+`--features` builds the crates again. Add a test-only feature there, not in a step of its own. Two test programs run
+at once: a test waits for what it needs (a save, a server) with a deadline, and assumes neither speed nor order.
 For parity changes, run workspace/core tests, the actual GUI adapter tests
 (`cargo test -p lenz --features gui-test gui_`), and relevant TUI event/render
 checks. Cover supported appearances and narrow layouts when presentation changes.

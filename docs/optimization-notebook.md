@@ -4,6 +4,43 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## The local gate: one test build, two programs at a time — 2026-12-29
+
+`scripts/ci-local.sh` before and after, one run each, in a Linux container with 4 cores and 16 GB. Debug builds, except the
+last row.
+
+| Step | Before | After |
+| --- | ---: | ---: |
+| Clippy, two passes, nothing built | 189 s | 158 s |
+| Panic-prone sites | about 140 s (four runs) | 30 s (one run) |
+| Tests: builds and runs | 1,207 s, dependencies partly built | 323 s to build from nothing, then 202 s |
+| Lenz Code's window tests alone | 157–168 s | 51 s |
+| Release builds, unchanged | 705 s | 735 s |
+
+The clippy and panic-site figures before are somewhat high: the two ran at the same time once. Clippy's own work did not change.
+
+- **One selection of features.** The gate's five steps for the adapters' tests each built the crates again for another `-p` or
+  `--features` (52–92 s each), and ran tests that the workspace step had run. One selection covers them all. The names of the tests
+  run before are all among those run now, but for one test split into five.
+- **The fake language server is built with the tests.** Tests built it themselves with a nested `cargo build -p code-core`, which
+  selects other features: about 110 s from nothing, with the tests that need it waiting. `LENZ_FAKE_LSP` now names the one that is built.
+- **Fixed: Lenz Code sorted its commands at every key and frame of a menu.** `CommandId::grouped` sorted the whole catalog on each
+  call, and `Keymap::hint` collected all of a command's chords to show the first. The list is now sorted once. In a debug build the
+  window's tests fell from 157–168 to 95 s. Not measured in a release build.
+- **Two tests did the same walk again and again.** The theme test stepped through the whole command menu for each theme (57 of
+  those 95 s); it does so for the first, and opens the chooser directly for the rest. The terminal's palette shortcut test (45 s) is five
+  tests, one for each place, that run at the same time.
+- **Discarded: three test programs at a time.** About nine tests that wait with a deadline failed on 4 cores. With two, two of three
+  runs had only failures of the code before (nine, most of them from running as root or from that container's variables). The third
+  also had a test that read the settings before their background save was done. That test, and one like it, now wait for the save;
+  each then passed 36 of 36 runs, twelve at once.
+- **Discarded: `opt-level = 1` for the workspace's crates in the dev profile.** `code-core` alone had compiled for more than 165 s
+  when it was stopped, against 53 s for all the test programs after a change to it without the option.
+- **Left out: `lenz-tui`'s own `gui-test` feature.** No gate has run its tests, and two of them fail
+  (`markdown_tui_offline_pr_real_prompt_and_source_hunks` and `pr_click_shows_a_persistent_loader_…`).
+- **Not measured:** native macOS and Windows, a machine with more cores (`run-tests.py --programs N`), a gate with nothing
+  to build.
+
 ## Language Tools — 2026-12-29
 
 The page that lists and installs language servers and debuggers must cost nothing until it opens. The branch against `main`,

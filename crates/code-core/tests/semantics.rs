@@ -4,6 +4,7 @@
 
 #[path = "../src/test_profile.rs"]
 mod test_profile;
+use test_profile::fake_lsp;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -121,23 +122,6 @@ fn session_in(dir: &Path, clock: code_core::semantics::Clock, text_input: bool) 
         overrides: ThemeOverrides::default(),
         dark: true,
     }, text_input)
-}
-
-/// The fake server: the `fake_lsp` example, built (once per test run; a no-op when fresh) next to this test's
-/// profile, since a narrower `cargo test` does not build examples.
-fn fake_lsp() -> PathBuf {
-    let profile = test_profile::dir();
-    let exe = profile.join("examples/fake_lsp");
-    static BUILD: std::sync::Once = std::sync::Once::new();
-    BUILD.call_once(|| {
-        let mut cargo = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-        cargo.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-        if profile.ends_with("release") {
-            cargo.arg("--release");
-        }
-        assert!(cargo.status().is_ok_and(|s| s.success()), "building the fake server failed");
-    });
-    exe
 }
 
 fn write(root: &Path, name: &str, text: &str) -> PathBuf {
