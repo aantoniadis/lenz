@@ -516,6 +516,11 @@ spread, except Diff's GUI RSS 1.4 MiB higher after launch, all of it the executa
 measurements](docs/optimization-notebook.md#lenz-sql-release-validation--2026-12-07); Redshift, macOS and Windows are
 unmeasured.
 
+A dashboard of 20 charts with 10,000 rows each follows the pointer in **4.4–4.8 ms** a frame in the window and **2.0–2.1 ms** in the
+terminal, and scrolls in 4.7–4.9 and 3.3–3.6 ms (medians, without the graphics card's part). It adds about 52 MiB while
+it is open. One chart of 50,000 points repaints in 0.9 ms, a line of as many in 11 ms. See the [chart and dashboard
+measurements](docs/optimization-notebook.md#lenz-sql-charts-and-dashboards--2026-12-29).
+
 ### Lenz Code
 
 The AI features, built in by default and off until turned on in the application menu, add **1.3 MB** to the desktop program and

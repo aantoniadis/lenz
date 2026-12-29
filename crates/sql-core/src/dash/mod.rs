@@ -328,8 +328,17 @@ impl Sql {
 
     fn dash_forget(&mut self, path: &Path) {
         self.dash_drop(|r| r.of(path));
-        self.dash.open.remove(path);
+        let gone = self.dash.open.remove(path);
         if self.dash.open.is_empty() { self.dash.seats.clear(); self.dash.readings.clear(); }
+        // Its rows go beside the frame, and glibc is told to give back what they took, which it would keep for each thread
+        // that read. A moment later, when the window has let go of its charts too.
+        if let Some(gone) = gone.filter(|b| b.cells.iter().any(|c| c.shown.is_some())) {
+            let _ = std::thread::Builder::new().name("lenz-sql-dashboard-end".into()).spawn(move || {
+                drop(gone);
+                std::thread::sleep(Duration::from_millis(300));
+                lenz_content::highlight::release_freed_memory();
+            });
+        }
     }
 
     /// The dashboards of the user's folder, by name.
