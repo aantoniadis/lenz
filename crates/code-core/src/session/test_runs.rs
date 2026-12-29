@@ -19,16 +19,18 @@ const REUSE: &str = "lenz-tests";
 const DIRECTORY_ARGS: usize = 256 << 10;
 
 /// Why a file of a language without a test framework in the table runs no tests.
-const NO_RUNNER: &str = "Lenz has no test runner for this kind of file yet";
+pub(super) const NO_RUNNER: &str = "Lenz has no test runner for this kind of file yet";
 
 #[derive(Default)]
 pub(super) struct TestRuns {
     next: u64,
     run: Option<Run>,
     last: Option<Last>,
+    /// The last tests that ran without a configuration: an entry of the run lists, as IntelliJ's temporary configuration.
+    pub(super) listed: Option<Listed>,
     dir: Option<PrivateDir>,
-    /// Lenz Diff opens for this failure (file, name) when the adapter next asks.
-    difference: Option<(PathBuf, String)>,
+    /// Lenz Diff opens for this failure (file, name, line) when the adapter next asks.
+    pub(super) difference: Option<(PathBuf, String, u32)>,
     /// The failure Next / Previous Failure last showed (an index into the last run's failures).
     failure: Option<usize>,
     /// The Run Tests for Changes request whose files are awaited.
@@ -46,6 +48,28 @@ pub(super) enum Last {
     Configuration(Box<Configuration>),
 }
 
+/// Tests that ran, as the run lists offer them again.
+pub(super) struct Listed {
+    pub(super) name: String,
+    groups: Vec<TestGroup>,
+}
+
+impl Listed {
+    fn kind(&self) -> Option<Kind> {
+        Some(self.groups.first()?.targets.first()?.framework)
+    }
+
+    pub(super) fn icon(&self) -> Option<run_config::Icon> {
+        self.kind().map(|k| k.icon)
+    }
+
+    /// Why they cannot be debugged.
+    pub(super) fn undebugged(&self, found: &run_config::Found) -> Option<&'static str> {
+        if self.groups.len() > 1 { return Some("They run in several programs: debug the tests of one") }
+        run_config::undebugged_tests(self.kind()?, found)
+    }
+}
+
 /// Tests one command runs: one framework in one project.
 #[derive(Clone)]
 pub(super) struct TestGroup {
@@ -54,6 +78,13 @@ pub(super) struct TestGroup {
     names: Option<Vec<Option<String>>>,
     /// What the run is called when its targets alone would not say it (`spec/models (12 files)`).
     what: Option<String>,
+}
+
+impl TestGroup {
+    /// A test alone, or a file.
+    pub(super) fn of(target: Target, name: Option<Option<String>>) -> Self {
+        TestGroup { targets: vec![target], names: name.map(|name| vec![name]), what: None }
+    }
 }
 
 /// A group ready to run. All are planned before the first starts, so what the user does meanwhile (opening another
@@ -107,8 +138,6 @@ struct Started {
     cwd: PathBuf,
     reader: Option<report::Reader>,
     label: String,
-    /// Its tests that have begun and not ended: where each is, and its name.
-    begun: Vec<(PathBuf, u32, String)>,
 }
 
 impl Run {
@@ -130,14 +159,24 @@ impl TestRuns {
         self.next
     }
 
-    /// Another folder opened: the last run's configuration is not of it (its tests, by their whole paths, still run).
+    /// Another folder opened: the last run's configuration is not of it (its tests, by their whole paths, still run), and
+    /// its lists do not have the tests of this one.
     pub(super) fn forget_configuration(&mut self) {
         self.last.take_if(|l| matches!(l, Last::Configuration(_)));
+        self.listed = None;
     }
 
-    /// The configuration the last run was of.
-    pub(super) fn configuration(&self) -> Option<&str> {
-        match &self.last { Some(Last::Configuration(c)) => Some(&c.name), _ => None }
+    /// What the run lists call the last run.
+    pub(super) fn name(&self) -> Option<&str> {
+        match self.last.as_ref()? {
+            Last::Configuration(c) => Some(&c.name),
+            Last::Targets(_) => self.listed.as_ref().map(|l| &*l.name),
+        }
+    }
+
+    /// The tests that the run lists call `name`.
+    pub(super) fn listed(&self, name: &str) -> Option<&Listed> {
+        self.listed.as_ref().filter(|l| l.name == name)
     }
 
     pub(super) fn configuration_mut(&mut self) -> Option<&mut Configuration> {
@@ -168,6 +207,22 @@ impl TestRuns {
         self.tab() == Some(tab) || self.run.as_ref().is_some_and(|r| r.earlier.contains(&tab))
     }
 
+    /// The last run's tabs so far, each with which of its programs it was.
+    pub(super) fn tabs(&self) -> impl Iterator<Item = (crate::terminal::Id, u64)> {
+        self.run.iter().flat_map(|r| r.earlier.iter().copied().chain(r.now.tab))
+    }
+
+    /// The user stopped what runs in terminal tab `tab`: when that is the run, no other group starts, and what it interrupts did
+    /// not fail.
+    pub(super) fn stopped(&mut self, tab: (crate::terminal::Id, u64)) {
+        if let Some(run) = self.run.as_mut().filter(|r| !r.finished && r.now.tab == Some(tab)) { run.stopped = true }
+    }
+
+    /// As [`Self::stopped`], of the debugged run, whose tab may not be there yet.
+    pub(super) fn stopped_debugged(&mut self) {
+        if let Some(run) = self.run.as_mut().filter(|r| !r.finished) { run.stopped = true }
+    }
+
     /// The run in progress starts again once it ended; returns what it is called.
     pub(super) fn restart(&mut self) -> Option<String> {
         let run = self.run.as_mut()?;
@@ -180,6 +235,14 @@ impl TestRuns {
         if let Some(dir) = &self.dir { return Ok(dir.0.clone()); }
         Ok(self.dir.insert(PrivateDir::new()?).0.clone())
     }
+}
+
+/// `entry` as it counts once Stop was asked: what a runner says it did not finish was stopped, and what it says of the package
+/// it was in is no result.
+pub(super) fn interrupted(mut entry: Entry) -> Option<Entry> {
+    if entry.outcome == Outcome::Error && entry.extent == Extent::Package { return None }
+    if entry.outcome == Outcome::Error && entry.message.as_ref().is_some_and(|m| m.starts_with(report::go::UNFINISHED)) { (entry.outcome, entry.message) = (Outcome::Stopped, None) }
+    Some(entry)
 }
 
 /// A folder only this user can read, removed when Lenz exits: report files and Show Difference's values.
@@ -248,7 +311,21 @@ impl State {
         if let Some(runs) = self.host_runs(tab) { return runs.iter().find(|r| r.line == line).map(|r| r.tip.clone()); }
         let tests = self.language_tests(tab)?;
         let t = self.tabs.iter().find(|t| t.id == tab)?;
-        self.test_results.tooltip(&t.source, tests, line)
+        let mut tip = self.test_results.tooltip(&t.source, tests, line)?;
+        if self.debug_test_disabled(tab).is_none() { tip.push_str(" · right-click to debug") }
+        Some(tip)
+    }
+
+    /// Why the tests of `tab` cannot be debugged, whatever is installed.
+    pub fn debug_test_disabled(&self, tab: TabId) -> Option<&'static str> {
+        if !super::run_debug::SUPPORTED { return Some(super::run_debug::UNSUPPORTED) }
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        run_config::undebugged_tests(framework_of(t.runnable_tests()?, &self.project_relative(&t.source))?, &self.found)
+    }
+
+    /// `file`'s path in the opened folder, or its whole path outside it.
+    pub(super) fn project_relative(&self, file: &Path) -> String {
+        self.project.as_ref().and_then(|p| p.relative(file)).map_or_else(|| file.to_string_lossy().into_owned(), |r| r.to_string())
     }
 
     /// Tab `id`'s tests, unless the host app hides running them.
@@ -265,7 +342,7 @@ impl State {
 
     /// Whether to open Lenz Diff by itself for a run's first value mismatch.
     pub fn open_diff_on_mismatch(&self) -> bool {
-        self.settings.open_diff_on_mismatch
+        self.settings.open_test_difference
     }
 }
 
@@ -284,6 +361,12 @@ impl Session {
         self.state.test_control_tooltip(tab.id, self.caret_line(tab)?)
     }
 
+    /// The menu of a run mark, for the test at the caret, which the click put on the mark's line. None for a host app's marks.
+    pub fn test_mark_menu(&self) -> Vec<MenuEntry> {
+        let marked = self.state.active().is_some_and(|t| self.state.host_runs(t.id).is_none() && self.state.language_tests(t.id).is_some());
+        if marked { [CommandId::RunTestAtCaret, CommandId::DebugTestAtCaret].map(MenuEntry::Command).to_vec() } else { Vec::new() }
+    }
+
     /// The 0-based line of `tab`'s caret.
     pub(super) fn caret_line(&self, tab: &Tab) -> Option<usize> {
         let doc = self.state.source(tab.id)?;
@@ -297,7 +380,7 @@ impl Session {
     }
 
     /// Why a file's tests cannot run now; `dirty`: it has unsaved changes in an open tab.
-    fn run_file_blocked(&self, dirty: bool) -> Option<&'static str> {
+    pub(super) fn run_file_blocked(&self, dirty: bool) -> Option<&'static str> {
         self.terminal_disabled(CommandId::NewTerminal)
             .or_else(|| dirty.then_some("Save the file first"))
             .or_else(|| self.state.test_results.running().then_some("A test run is in progress"))
@@ -315,13 +398,13 @@ impl Session {
     }
 
     /// Run Tests' refusal, said as a notice.
-    fn run_refused(&mut self, why: &str) -> Effect {
+    pub(super) fn run_refused(&mut self, why: &str) -> Effect {
         self.command(Command::Notice(format!("Run Tests: {why}")))
     }
 
     /// `file`'s path in the open project, else the whole path: what decides its runner.
     pub(super) fn project_relative(&self, file: &Path) -> String {
-        self.state.project.as_ref().and_then(|p| p.relative(file)).map_or_else(|| file.to_string_lossy().into_owned(), |r| r.to_string())
+        self.state.project_relative(file)
     }
 
     /// Whether a tab's menus offer running tests: a file Lenz runs tests of, with some, or one in the open project (a source file
@@ -374,7 +457,7 @@ impl Session {
                 .or_else(|| self.state.test_results.failures().next().is_none().then_some("No failed tests in the last run")),
             CommandId::StopTestRun => (!self.state.test_results.running()).then_some("No test run is in progress"),
             CommandId::ShowTestDifference => self.difference_target().is_none().then_some("No failed comparison to show"),
-            CommandId::ShowTestResults => (self.test_runs.last.is_none() && self.state.test_results.files().next().is_none()).then_some("No test run yet"),
+            CommandId::ShowTestResults => self.tests_gone(),
             CommandId::NextTestFailure | CommandId::PreviousTestFailure => self.state.test_results.failures().next().is_none().then_some("No test failures"),
             CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => {
                 self.run_blocked().or_else(|| self.state.project.is_none().then_some("No folder is open"))
@@ -429,23 +512,25 @@ impl Session {
             },
             RunScope::Caret | RunScope::Line(_) => {
                 let Some(tab) = self.state.active() else { return Effect::default() };
-                let rel = self.project_relative(&tab.source);
                 let found = match (scope, tab.runnable_tests()) {
                     (RunScope::Line(line), Some(tests)) => tests.starting(line).map(|t| (tests, t)).ok_or("No test on that line"),
                     (_, Some(tests)) => self.caret_line(tab).and_then(|line| tests.at(line)).map(|t| (tests, t)).ok_or("No test at the caret"),
                     (_, None) => Err("No tests in this file"),
                 };
-                found.and_then(|(tests, test)| {
-                    let target = target_of(&tab.source, &rel, tests, &test).ok_or(NO_RUNNER)?;
-                    let framework = self.runner(target.framework, &target.file, target.line.map(|_| &*test.item.name))?;
-                    Ok(Target { framework, ..target })
-                }).map_err(str::to_owned)
+                found.and_then(|(tests, test)| self.target_at(&tab.source, tests, &test)).map_err(str::to_owned)
             }
         };
         match target {
             Ok(target) => self.start_test_groups(vec![TestGroup { targets: vec![target], names: None, what: None }]),
             Err(why) => self.run_refused(&why),
         }
+    }
+
+    /// What runs `test`, one of `file`'s `tests`.
+    pub(super) fn target_at(&self, file: &Path, tests: &TabTests, test: &Test<'_>) -> Result<Target, &'static str> {
+        let target = target_of(file, &self.project_relative(file), tests, test).ok_or(NO_RUNNER)?;
+        let framework = self.runner(target.framework, &target.file, target.line.map(|_| &*test.item.name))?;
+        Ok(Target { framework, ..target })
     }
 
     /// Run every test in project folder `dir` and the folders inside it: the test files the project's inventory lists
@@ -496,7 +581,7 @@ impl Session {
     }
 
     /// Runs `groups` in turn, as one run with one list of results: the next starts when the one before it is over.
-    fn start_test_groups(&mut self, groups: Vec<TestGroup>) -> Effect {
+    pub(super) fn start_test_groups(&mut self, groups: Vec<TestGroup>) -> Effect {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
         if groups.is_empty() { return self.run_refused("No tests to run") }
         // Before the first starts, all are looked at. Tests run from the saved files: an unsaved one would run as it was.
@@ -583,8 +668,17 @@ impl Session {
     /// `run` started: `marks` (files, and the test in each) show as running, and `last` is what Rerun runs again.
     fn run_started(&mut self, run: Run, marks: Vec<(PathBuf, Option<String>)>, last: Last) {
         self.state.test_results.start(run.id, marks);
+        if let Last::Targets(groups) = &last {
+            // The run widget follows it, as it does a configuration that was run; it has one name, run or debugged.
+            let label = run.label();
+            let name = label.strip_prefix("Debug ").unwrap_or(&label).to_owned();
+            self.state.run_selected = Some(name.clone());
+            // A configuration of that name is what the name means.
+            self.test_runs.listed = (!self.state.runs.has(&name)).then(|| Listed { name, groups: groups.clone() });
+        }
         self.test_runs.last = Some(last);
         self.test_runs.failure = None;
+        self.begin_test_view(run.id);
         self.test_runs.run = Some(run);
     }
 
@@ -637,7 +731,7 @@ impl Session {
         });
         for note in begun.into_iter().chain(note) { self.state.messages.push(note); }
         effect.repaint = true;
-        Ok((Started { tab, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label, begun: Vec::new() }, effect))
+        Ok((Started { tab, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label }, effect))
     }
 
     /// Has `plan`, `kind`'s, begin as the user chose for the folder `dir`. Returns what of it was left out.
@@ -674,9 +768,13 @@ impl Session {
         if !failed {
             return self.test_runs.last.clone().map_or_else(Effect::default, |last| self.run_again(last));
         }
-        let failures: Vec<(PathBuf, Entry)> = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.clone())).collect();
-        // In the groups their files ran in; one of a file that was not asked for (a shared helper) goes with the first's of
-        // its language.
+        let failures = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.clone())).collect();
+        self.start_test_groups(self.groups_for(failures))
+    }
+
+    /// Which group of the last run a file ran in, and with what; one that was not asked for (a shared helper) goes with the
+    /// first's of its language.
+    fn ran_in(&self) -> impl Fn(&Path) -> Option<(usize, Kind)> {
         type Of = (usize, Kind);
         let (ran, kinds): (HashMap<&Path, Of>, Vec<Of>) = match &self.test_runs.last {
             Some(Last::Targets(groups)) => (groups.iter().enumerate().flat_map(|(i, g)| g.targets.iter().map(move |t| (t.file.as_path(), (i, t.framework)))).collect(),
@@ -684,25 +782,54 @@ impl Session {
             Some(Last::Configuration(c)) => (HashMap::new(), vec![(0, c.kind)]),
             None => (HashMap::new(), Vec::new()),
         };
+        move |file| {
+            let near = || kinds.iter().find(|(_, k)| run_config::same_language(k, file)).or(kinds.first()).copied();
+            ran.get(file).copied().or_else(near).or_else(|| test_framework(&self.project_relative(file)).map(|k| (0, k)))
+        }
+    }
+
+    /// The framework that `file`'s tests ran with in the last run.
+    pub(super) fn ran_with(&self, file: &Path) -> Option<Kind> {
+        self.ran_in()(file).map(|(_, kind)| kind)
+    }
+
+    /// What runs the tests that `picked` are results of, in the groups their files ran in.
+    pub(super) fn groups_for(&self, picked: Vec<(PathBuf, Entry)>) -> Vec<TestGroup> {
+        let ran = self.ran_in();
         let mut groups: Vec<((usize, Kind), TestGroup)> = Vec::new();
-        for (file, entry) in failures {
+        for (file, entry) in picked {
             let file = entry.package.clone().unwrap_or(file);
-            let near = || kinds.iter().find(|(_, k)| run_config::same_language(k, &file)).or(kinds.first()).copied();
-            let Some(of) = ran.get(file.as_path()).copied().or_else(near).or_else(|| test_framework(&self.project_relative(&file)).map(|k| (0, k))) else { continue };
+            let Some(of) = ran(&file) else { continue };
             let framework = of.1;
             let package = (entry.extent == Extent::Package).then_some(Selector::Package);
-            let selector = package.or_else(|| framework.tests.and_then(|kind| (kind.named)(&entry.name).or_else(|| {
+            let name = entry.of.unwrap_or(entry.name);
+            let selector = package.or_else(|| framework.tests.and_then(|kind| (kind.named)(&name).or_else(|| {
                 let tests = self.state.tabs.iter().find(|t| t.source == file)?.tests.as_ref()?;
-                tests.iter().find(|t| t.item.name == entry.name).and_then(|t| (kind.select)(tests, &t))
+                tests.iter().find(|t| t.item.name == name).and_then(|t| (kind.select)(tests, &t))
             })));
             let target = Target { file, line: Some(entry.line), framework, selector, lines: Vec::new() };
             match groups.iter_mut().find(|(g, _)| *g == of) {
-                Some((_, group)) => { group.targets.push(target); group.names.get_or_insert_default().push(Some(entry.name)) }
-                None => groups.push((of, TestGroup { targets: vec![target], names: Some(vec![Some(entry.name)]), what: None })),
+                Some((_, group)) => { group.targets.push(target); group.names.get_or_insert_default().push(Some(name)) }
+                None => groups.push((of, TestGroup { targets: vec![target], names: Some(vec![Some(name)]), what: None })),
             }
         }
         groups.sort_by_key(|((i, _), _)| *i);
-        self.start_test_groups(groups.into_iter().map(|(_, group)| group).collect())
+        groups.into_iter().map(|(_, group)| group).collect()
+    }
+
+    /// Runs, or debugs, the tests that the run lists call `name`.
+    pub(super) fn launch_listed(&mut self, name: &str, debug: bool) -> Option<Effect> {
+        let tests = self.test_runs.listed(name)?;
+        let (why, last) = (tests.undebugged(&self.state.found).filter(|_| debug), Last::Targets(tests.groups.clone()));
+        Some(match why { Some(why) => self.launch_refused(why), None => self.repeat(last, debug) })
+    }
+
+    /// Runs `last` again, or debugs it.
+    pub(super) fn repeat(&mut self, last: Last, debug: bool) -> Effect {
+        self.test_runs.debug_next = debug;
+        let effect = self.run_again(last);
+        self.test_runs.debug_next = false;
+        effect
     }
 
     pub(super) fn run_again(&mut self, last: Last) -> Effect {
@@ -723,8 +850,9 @@ impl Session {
             let program = self.launches.programs.iter().find(|p| p.tests && !p.over).map(|p| p.id);
             return program.map_or_else(Effect::default, |id| self.stop_program(id));
         };
-        self.stop_terminal(terminal);
+        // Said first: closing the program may be all that its results wait for.
         if let Some(run) = self.test_runs.run.as_mut() { (run.restart, run.stopped) = (false, true) }
+        self.stop_terminal(terminal);
         Effect { repaint: true, ..Effect::default() }
     }
 
@@ -742,6 +870,9 @@ impl Session {
         let Some((run, generation)) = self.test_runs.run.as_mut().filter(|r| !r.finished).and_then(|r| { let (id, generation) = r.now.tab?; (id == terminal).then_some((r, generation)) }) else { return Effect::default() };
         let tab = self.state.terminal.tabs.iter().find(|t| t.id == terminal);
         let (closed, failed_start) = (tab.is_none(), tab.is_some_and(|t| t.generation() == generation && !t.running() && t.error().is_some()));
+        // Closing its tab stops it too.
+        run.stopped |= closed;
+        let cwd = run.now.cwd.clone();
         let events = match run.now.reader.as_mut().map(report::Reader::poll) {
             Some(Ok(events)) => events,
             Some(Err(_)) | None => Vec::new(),
@@ -751,8 +882,8 @@ impl Session {
             match event {
                 Event::Start { .. } => {}
                 Event::Finish { .. } => {}
-                Event::End { file, name } => if let Some(run) = self.test_runs.run.as_mut() { run.now.begun.retain(|(f, _, n)| (f, n) != (&file, &name)) },
-                Event::Begin { file, line, name } => if let Some(run) = self.test_runs.run.as_mut() { run.now.begun.push((file, line, name)) },
+                Event::End { file, name } => { let file = self.reported(&cwd, &file); self.state.test_results.end(&file, &name) }
+                Event::Begin { file, line, name } => { let file = self.reported(&cwd, &file); self.state.test_results.begin(file, line, name) }
                 Event::Example(example) => {
                     self.test_ended(example);
                     repaint = true;
@@ -760,7 +891,7 @@ impl Session {
             }
         }
         if over.is_none() && !failed_start { return Effect { repaint, ..Effect::default() } }
-        for (file, line, name) in self.test_runs.run.as_mut().map(|run| std::mem::take(&mut run.now.begun)).unwrap_or_default() {
+        for (file, line, name) in self.state.test_results.take_begun() {
             self.test_ended(report::Example::unfinished(file, line, name));
         }
         let ended = if failed_start { "did not start".to_owned() } else { over.flatten().unwrap_or(crate::terminal::Exit { code: None, signal: None }).to_string() };
@@ -775,16 +906,17 @@ impl Session {
     /// Keeps the result of a test of the running group.
     fn test_ended(&mut self, example: report::Example) {
         let Some(run) = self.test_runs.run.as_mut() else { return };
-        run.now.begun.retain(|(file, _, name)| (file, name) != (&example.file, &example.name));
-        let (id, cwd) = (run.id, run.now.cwd.clone());
+        let (id, stopped, cwd) = (run.id, run.stopped, run.now.cwd.clone());
         // One outside the folder the run is in is named by the way there.
         let file = self.reported(&cwd, &example.file);
+        self.state.test_results.end(&file, &example.name);
         let entry = self.entry_of(id, &file, &cwd, example);
+        let Some(entry) = (if stopped { interrupted(entry) } else { Some(entry) }) else { return };
         if let Some(run) = self.test_runs.run.as_mut() {
             if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
-            if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_diff_on_mismatch {
+            if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_test_difference {
                 run.auto_opened = true;
-                self.test_runs.difference = Some((file.clone(), entry.name.clone()));
+                self.test_runs.difference = Some((file.clone(), entry.name.clone(), entry.line));
             }
         }
         self.state.test_results.record(file, entry);
@@ -843,9 +975,9 @@ impl Session {
 
     fn entry_of(&self, run: u64, file: &Path, cwd: &Path, example: report::Example) -> Entry {
         // The open tab's name for the test on that line, so its mark finds it however the reporter named it.
-        let name = self.state.tabs.iter().find(|t| t.source == file && !crate::test_results::naming(file).exact).and_then(|t| t.tests.as_ref())
+        let of = self.state.tabs.iter().find(|t| t.source == file && !crate::test_results::naming(file).exact).and_then(|t| t.tests.as_ref())
             .and_then(|tests| tests.starting((example.line as usize).saturating_sub(1)).filter(|t| !t.is_group()).map(|t| t.item.name.clone()))
-            .unwrap_or(example.name);
+            .filter(|of| *of != example.name);
         let outcome = match example.status {
             report::Status::Passed => Outcome::Passed,
             report::Status::Failed => Outcome::Failed,
@@ -860,18 +992,19 @@ impl Session {
             _ => None,
         };
         let frames = example.backtrace.into_iter().map(|f| Frame { file: self.reported(cwd, &f.file), line: f.line, label: f.label }).collect();
-        Entry { name, line: example.line, outcome, message: example.message, difference, frames, duration: example.duration, run, extent: example.extent, package: example.package.map(|f| self.reported(cwd, &f)) }
+        Entry { name: example.name, of, line: example.line, outcome, message: example.message, difference, frames, duration: example.duration, run, extent: example.extent, package: example.package.map(|f| self.reported(cwd, &f)) }
     }
 
-    /// The failure Show Difference shows: the one of the test at the caret, else the last run's first with values.
-    fn difference_target(&self) -> Option<&Entry> {
+    /// The failure Show Difference shows: with the keys in the results that of the selected row, else the one of the test at the caret, else the last run's first with values.
+    pub(super) fn difference_target(&self) -> Option<&Entry> {
         let results = &self.state.test_results;
+        if self.test_view_has_keys() && let Some(row) = self.state.selected_test() { return self.state.test_entry(&row.key).filter(|e| e.difference.is_some()) }
         let at_caret = self.state.active().and_then(|tab| {
             let tests = tab.tests.as_ref()?;
             let line = self.caret_line(tab)?;
             let mut test = tests.at(line);
             while let Some(t) = test {
-                if let Some(e) = results.entry(&tab.source, &t).filter(|e| e.difference.is_some()) { return Some(e); }
+                if let Some(e) = results.entries_of(&tab.source, &t).into_iter().find(|e| e.difference.is_some()) { return Some(e); }
                 test = t.item.parent.and_then(|p| tests.get(p as usize));
             }
             None
@@ -893,8 +1026,8 @@ impl Session {
 
     /// The Lenz Diff a run asked to open by itself (Open Lenz Diff on Test Value Mismatch), once.
     pub fn take_test_difference(&mut self, exe: &Path, terminal: bool) -> Option<Result<lenz_content::open::Launch, String>> {
-        let (file, name) = self.test_runs.difference.take()?;
-        let entry = self.state.test_results.entries(&file).iter().find(|e| e.name == name)?.clone();
+        let (file, name, line) = self.test_runs.difference.take()?;
+        let entry = self.state.test_results.entries(&file).iter().find(|e| e.name == name && e.line == line && e.difference.is_some())?.clone();
         Some(self.difference_launch_for(&entry, exe, terminal))
     }
 
@@ -927,49 +1060,6 @@ impl Session {
         Ok(launch)
     }
 
-    pub(super) fn show_test_results(&mut self) -> Effect {
-        self.search_seq += 1;
-        let root = self.state.project.as_ref().map(|p| (p.root().to_path_buf(), p.generation()));
-        let mut results = self.new_results(self.search_seq, ResultsKind::Tests, String::new(), Scope::Project, root, 0, false);
-        let project_root = self.state.project.as_ref().map(|p| p.root().to_path_buf());
-        let shown = |path: &Path| -> Arc<str> {
-            project_root.as_deref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path).to_string_lossy().into_owned().into()
-        };
-        let mut files: Vec<&Path> = self.state.test_results.files().collect();
-        files.sort();
-        let mut counts = crate::test_results::Summary::default();
-        for file in files {
-            let path = shown(file);
-            let stale = if self.state.test_results.stale(file) { " [file changed since]" } else { "" };
-            let mut entries: Vec<&Entry> = self.state.test_results.entries(file).iter().collect();
-            entries.sort_by_key(|e| e.line);
-            for e in entries {
-                if e.extent == Extent::Outer { continue }
-                counts.add(e.outcome);
-                let mark = crate::test_results::Mark::Ended(e.outcome).glyph();
-                let message = e.message.as_deref().and_then(|m| m.lines().find(|l| !l.trim().is_empty())).map(|m| format!(" — {}", m.trim())).unwrap_or_default();
-                let line = (e.line as usize).saturating_sub(1);
-                results.hits.push(search::Hit { path: path.clone(), line, range: 0..0, text: format!("{mark} {}{message}{stale}", e.name).into(), decl: None, origin: None });
-                if e.outcome.failed() {
-                    for f in e.frames.iter().filter(|f| f.file != file || f.line != e.line) {
-                        let label = if f.label.is_empty() { String::new() } else { format!(" in {}", f.label) };
-                        results.hits.push(search::Hit { path: shown(&f.file), line: (f.line as usize).saturating_sub(1), range: 0..0,
-                            text: format!("  ↳ {}{label} (from “{}”)", f.line, e.name).into(), decl: None, origin: None });
-                    }
-                }
-            }
-        }
-        results.provider = Some(match (&self.test_runs.run, self.state.test_results.running()) {
-            (Some(run), true) => format!("{}: running; {counts} so far", run.label()),
-            (Some(run), false) => format!("{}: {counts}", run.label()),
-            (None, _) => counts.to_string(),
-        });
-        results.done = true;
-        results.rebuild_rows();
-        self.replace_results(results);
-        Effect { repaint: true, ..Effect::default() }
-    }
-
     /// Go to Test's equally good candidates for `rel`, listed to choose among.
     pub(super) fn show_counterparts(&mut self, rel: &str, candidates: &[String]) {
         self.search_seq += 1;
@@ -986,7 +1076,7 @@ impl Session {
 
     /// The next (or previous) failure of the last run: its file opens at the failing line.
     pub(super) fn step_failure(&mut self, forward: bool) -> Effect {
-        let failures: Vec<(PathBuf, u32)> = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.failure_line(f))).collect();
+        let failures: Vec<(PathBuf, u32, String, u32)> = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.failure_line(f), e.name.clone(), e.line)).collect();
         if failures.is_empty() { return self.command(Command::Notice("No test failures".into())); }
         let n = failures.len();
         let index = match (self.test_runs.failure, forward) {
@@ -996,7 +1086,8 @@ impl Session {
             (Some(i), false) => (i + n - 1) % n,
         };
         self.test_runs.failure = Some(index);
-        let Some((file, line)) = failures.get(index).cloned() else { return Effect::default() };
+        let Some((file, line, name, at)) = failures.get(index).cloned() else { return Effect::default() };
+        self.select_failure(&file, name, at);
         let effect = self.command(Command::OpenAt { path: file, at: lenz_content::goto::LineColumn { line, column: None } });
         self.state.messages.push(format!("Failure {} of {n}", index + 1));
         effect
@@ -1062,7 +1153,10 @@ impl Session {
     /// The Changed watcher saw `paths` change: results of tests in them become stale.
     pub(super) fn tests_changed(&mut self, paths: &std::collections::BTreeSet<PathBuf>, overflow: bool) {
         let files: Vec<PathBuf> = self.state.test_results.files().filter(|f| overflow || paths.contains(*f)).map(Path::to_path_buf).collect();
-        for file in files { self.state.test_results.changed(&file); }
+        for file in files {
+            self.state.test_results.changed(&file);
+            self.listed_tests_changed(&file);
+        }
     }
 }
 

@@ -41,6 +41,8 @@ pub(crate) enum Prompt {
     /// `member` is the highlighted row of a compound's list; `top` its first shown one once the wheel or a click placed
     /// it (`None`: the highlighted one is in view).
     RunDialog { focus: crate::run_dialog::RunFocus, adding: Option<usize>, member: usize, top: Option<usize> },
+    /// The Language Tools page (the core's): the first row and the first line of its text shown, where they were scrolled.
+    Tools { top: Option<usize>, line: usize },
     /// The Evaluate window (the core's): whether its answer has the keys (else its code).
     Evaluate { result_focus: bool },
     /// The application menu under the toolbar's button: its groups (`None`) or one group's commands.
@@ -113,7 +115,6 @@ pub(crate) enum Prompt {
 pub(crate) enum Details {
     Workspace,
     Terminal(u64),
-    Install,
     Sql,
     Change,
     Text,
@@ -293,6 +294,9 @@ pub(crate) struct App {
     pub(crate) results_drag: Option<u32>,
     /// The results list's share of the panel's width while the line before its preview is dragged.
     pub(crate) results_list_drag: Option<u32>,
+    /// The left edge and the width that share is of.
+    pub(crate) results_list_room: (u16, u16),
+    pub(crate) test_panel: crate::test_panel::TestPanel,
     /// The terminal panel's share of the height while its heading is dragged.
     pub(crate) terminal_resize: Option<u32>,
     /// The columns of the agents' panel at a side while its edge is dragged.
@@ -300,7 +304,7 @@ pub(crate) struct App {
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     /// The dragged size when the button went down: a click that does not move it remembers nothing.
-    divider_from: u32,
+    pub(crate) divider_from: u32,
     /// The last text click (when, where) and how many came in a row there: two take the word, three its group.
     clicks: Option<(Instant, (u8, TabId, usize), u8)>,
     tree_click: Option<(Instant, PathBuf)>,
@@ -395,6 +399,8 @@ impl App {
             split_drag: None,
             results_drag: None,
             results_list_drag: None,
+            results_list_room: (0, 0),
+            test_panel: Default::default(),
             terminal_resize: None,
             agent_drag: None,
             scrollbar_drag: None,
@@ -632,10 +638,11 @@ impl App {
         self.clamp();
         self.sync_change_inspector();
         self.sync_run_dialog();
+        self.sync_tools_page();
         self.sync_evaluate_window();
     }
     pub fn next_deadline(&self) -> Option<Instant> {
-        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due) }
+        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due).into_iter().chain(self.test_panel.clock).min() }
     }
     fn hover_current(&self, hover: Hover) -> bool {
         self.modal.is_none()
@@ -649,7 +656,9 @@ impl App {
                 })
     }
     pub fn tick(&mut self, now: Instant) -> bool {
-        let repaint = std::mem::take(&mut self.source_redraw);
+        // A run's time moves on.
+        let clock = self.test_panel.clock.take_if(|due| now >= *due).is_some();
+        let repaint = std::mem::take(&mut self.source_redraw) || clock;
         let Some(hover) = self.hover else {
             return repaint;
         };
@@ -762,6 +771,7 @@ impl App {
         }
         // The core's Run/Debug Configurations dialog opens and closes this one.
         self.sync_run_dialog();
+        self.sync_tools_page();
         self.sync_evaluate_window();
         // The core's Git Branches popup opens and closes its list.
         match (self.session.state().branches().is_some(), self.modal.as_ref().map(|m| &m.kind)) {
@@ -1422,10 +1432,10 @@ impl App {
                 Prompt::Themes => self.dispatch(Command::PreviewTheme(None)),
                 Prompt::RunDialog { .. } => self.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel))),
                 Prompt::Evaluate { .. } => self.dispatch(Command::Debug(code_core::session::DebugCommand::CloseEvaluate)),
+                Prompt::Tools { .. } => self.dispatch(Command::Tools(code_core::session::ToolsCommand::Close)),
                 Prompt::Navigation => self.dispatch(Command::CloseSearchEverywhere),
                 Prompt::ServerRuntime => self.dispatch(Command::CloseServerRuntime),
                 Prompt::Details { kind: Details::Terminal(ticket), .. } => self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: false }),
-                Prompt::Details { kind: Details::Install, .. } => self.dispatch(Command::CloseServerInstall),
                 Prompt::Details { kind: Details::External, .. } => self.choose_external(code_core::external::Choice::Cancel),
                 Prompt::Details { kind: Details::Reconcile, .. } => self.choose_reconcile(code_core::reconcile::Choice::KeepDraft),
                 Prompt::Details { kind: Details::Replace, .. } => self.choose_replace(code_core::save::ReplaceChoice::Cancel),
@@ -1445,7 +1455,6 @@ impl App {
                 _ => {}
             }
         }
-        self.sync_install_prompt();
     }
     fn highlighted_theme(&self) -> Option<String> {
         let modal = self.modal.as_ref().filter(|m| m.kind == Prompt::Themes)?;
@@ -1666,6 +1675,7 @@ impl App {
             match &m.kind {
                 Prompt::RunDialog { .. } => "Run/Debug Configurations",
                 Prompt::Evaluate { .. } => "Evaluate",
+                Prompt::Tools { .. } => "Language Tools",
                 Prompt::LanguageServer => "Language server status · ↑↓ scroll · Enter runs action",
                 Prompt::Context { .. } | Prompt::Menu(_) => "",
                 Prompt::Open => "Open file · enter path",
@@ -1791,8 +1801,10 @@ impl App {
                 if self.modal.is_some() {
                     self.modal_key(key);
                 } else {
-                    if self.terminal_key(key) { return true; }
-                    if matches!(key.code, KeyCode::Char('q' | 'Q')) && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    let quits = matches!(key.code, KeyCode::Char('q' | 'Q')) && key.modifiers.contains(KeyModifiers::CONTROL);
+                    // Behind a run's tests no program takes that key.
+                    if !(quits && self.tests_have_keys()) && (self.test_panel_key(key) || self.terminal_key(key)) { return true; }
+                    if quits {
                         if key.modifiers.contains(KeyModifiers::SHIFT) { self.quit_all = true; } else { self.quit = true; }
                     } else { self.key(key); }
                 }
@@ -1808,7 +1820,7 @@ impl App {
                         self.dispatch(Command::TrustFocus(code_core::session::FocusMove::Reset));
                     }
                     self.edit_prompt(&text, false);
-                } else if self.debug_evaluate_edit(lenz_content::field_edit::Command::Insert(text.clone())) {
+                } else if self.tests_have_keys() || self.debug_evaluate_edit(lenz_content::field_edit::Command::Insert(text.clone())) {
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
                 } else if self.session.state().active().and_then(|tab| self.session.state().csv(tab.id())).is_some() {
@@ -1856,7 +1868,7 @@ impl App {
     fn edit_prompt(&mut self, text: &str, backspace: bool) { self.type_field(text, backspace); }
     // Callers require an open modal; branches that dismiss or replace it return before accessing it again.
     fn modal_key(&mut self, key: KeyEvent) {
-        if self.run_dialog_key(key) { return; }
+        if self.run_dialog_key(key) || self.tools_key(key) { return; }
         if self.evaluate_key(key) { return; }
         // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
         // (Ctrl+H deletes a word there).
@@ -2036,15 +2048,6 @@ impl App {
                 _=>None,
             };
             if let Some(choice)=choice { self.choose_recovery(choice); return; }
-        }
-        if matches!(kind, Prompt::Details {kind:Details::Install,..}) && !control && !alt {
-            match key.code {
-                KeyCode::Char('s'|'S') | KeyCode::Enter => return self.run(self.session.server_install_start_action()),
-                KeyCode::Char('r'|'R') if self.session.server_install_actions().contains(&CommandId::ServerRuntime) => return self.run(CommandId::ServerRuntime),
-                KeyCode::Char('c'|'C') => return self.run(CommandId::CancelServerInstall),
-                KeyCode::Char('d'|'D') => return self.run(CommandId::ServerDetails),
-                _ => {}
-            }
         }
         if matches!(kind, Prompt::Details {kind:Details::Close,..}) {
             let choice=match key.code {
@@ -3657,8 +3660,8 @@ impl App {
         if self.results_list_drag.is_some() {
             match event.kind {
                 MouseEventKind::Drag(MouseButton::Left) => {
-                    let r = self.layout.results_panel;
-                    self.results_list_drag = Some((u32::from(x.saturating_sub(r.x)) * 1000 / u32::from(r.width.max(1))).clamp(150, 850));
+                    let (left, width) = self.results_list_room;
+                    self.results_list_drag = Some((u32::from(x.saturating_sub(left)) * 1000 / u32::from(width.max(1))).clamp(150, 850));
                     return;
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
@@ -3707,6 +3710,7 @@ impl App {
         {
             let r = self.layout.results_panel;
             let now = u32::from(self.layout.results.width) * 1000 / u32::from(r.width.max(1));
+            self.results_list_room = (r.x, r.width);
             self.results_list_drag = Some(self.session.state().layout().results_list_permille.unwrap_or(now));
             self.divider_from = self.results_list_drag.unwrap_or(now);
             self.drag = None;
@@ -3736,7 +3740,10 @@ impl App {
             self.drag = None;
             return;
         }
-        if self.modal.is_none() && self.terminal_mouse(event) { return; }
+        // A selection dragged in a program's text stays its own over a run's tests.
+        let tests = self.modal.is_none() && self.terminal_drag.is_none() && self.layout.test_panel.area.contains(point);
+        if tests && self.test_panel_mouse(event) { return; }
+        if self.modal.is_none() && !tests && self.terminal_mouse(event) { return; }
         if event.kind == MouseEventKind::Moved {
             if matches!(
                 self.modal.as_ref().map(|m| &m.kind),
@@ -3776,10 +3783,10 @@ impl App {
                 self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: index == 0 });
                 return;
             }
-            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.run_dialog_click(point.x, point.y) { return; }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && (self.run_dialog_click(point.x, point.y) || self.tools_click(point.x, point.y)) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.evaluate_click(point.x, point.y, false) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && self.evaluate_right_click(point.x, point.y) { return; }
-            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && self.run_dialog_wheel(event.kind == MouseEventKind::ScrollDown) { return; }
+            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && (self.run_dialog_wheel(event.kind == MouseEventKind::ScrollDown) || self.tools_wheel(point.x, point.y, event.kind == MouseEventKind::ScrollDown)) { return; }
             // The wheel in the Evaluate window scrolls its answer; drawing keeps it in range.
             if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
                 self.evaluate_top.0 = if event.kind == MouseEventKind::ScrollDown { self.evaluate_top.0.saturating_add(3) } else { self.evaluate_top.0.saturating_sub(3) };
@@ -3928,13 +3935,6 @@ impl App {
                     if let Some(i) = self.layout.details_choices.iter().position(|r|r.contains(point)) {
                         if i < 2 && let Some(m) = &mut self.modal { m.top = 0; }
                         self.dispatch(match i { 0 => Command::MoveWorkspaceFile(-1), 1 => Command::MoveWorkspaceFile(1), 2 => Command::ToggleCurrentWorkspaceFile, 3 => Command::ApplyWorkspaceEdit, _ => Command::CancelWorkspaceEdit });
-                    }
-                    return;
-                }
-                if *kind == Details::Install {
-                    if let Some(i) = self.layout.details_choices.iter().position(|rect| rect.contains(point)) {
-                        if let Some(id) = self.session.server_install_actions().get(i).copied() { return self.run(id); }
-                        return self.close_modal();
                     }
                     return;
                 }
@@ -4594,6 +4594,7 @@ impl App {
             Some(code_core::session::PreviewPoint { tab: tab.id(), version: p.version, rendered: byte.min(p.doc.text.len()) })
         }).flatten();
         let gutter = x < pane.text.x;
+        let mark = pane.run_x == Some(x) && pane.runs.iter().any(|(row, _)| *row == y);
         self.dispatch(Command::FocusPane(pane_id));
         if let Some(point) = point { self.dispatch(Command::PointPreview(point)); }
         // In the text, a click inside the selection keeps it; in the gutter the caret goes to that line.
@@ -4606,7 +4607,9 @@ impl App {
             }));
         }
         self.focus = Focus::Text;
-        let entries = self.session.context_menu();
+        // A test's run control has its own menu.
+        let mut entries = if mark { self.session.test_mark_menu() } else { Vec::new() };
+        if entries.is_empty() { entries = self.session.context_menu(); }
         self.prompt(Prompt::Context { x, y, entries });
     }
     /// Follow the core's decision prompts. Any core dispatch can open or settle one (each finishes by accounting
@@ -4619,19 +4622,9 @@ impl App {
             _=>{}
         }
     }
-    fn sync_install_prompt(&mut self) {
-        let install = self.session.state().server_install().map(|m| (m.title(),m.text()));
-        match (install, &mut self.modal) {
-            (Some((_,text)),Some(Modal {kind:Prompt::Details {kind:Details::Install,body,..},..})) => *body=text,
-            (Some((title,body)),None) => self.prompt(Prompt::Details {title,body,logo:false,kind:Details::Install}),
-            (None,Some(Modal {kind:Prompt::Details {kind:Details::Install,..},..})) => self.modal=None,
-            _=>{}
-        }
-    }
     pub(crate) fn sync_prompts(&mut self) {
         self.sync_terminal_prompt();
         self.sync_change_inspector();
-        self.sync_install_prompt();
         let external=self.session.external_prompt().map(|prompt|prompt.text());
         match (external,&mut self.modal) {
             (Some(text),Some(Modal {kind:Prompt::Details {kind:Details::External,body,..},..})) => *body=text,

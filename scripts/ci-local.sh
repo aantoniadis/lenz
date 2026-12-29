@@ -27,6 +27,8 @@ if [[ ${LENZ_CHECK_WINDOWS:-} == 1 ]]; then
     cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
     cargo clippy -p lenz-content --tests --locked --target x86_64-pc-windows-gnu --features git-testing,write-testing,perf-probe -- -D warnings
 fi
+step "Lenz Code and Lenz SQL without AI features"
+cargo clippy -p code-gui -p code-tui -p sql-gui -p sql-tui --no-default-features --locked -- -D warnings
 step "panic-prone sites"
 python3 scripts/panic-sites.py
 python3 scripts/panic-sites.py --code

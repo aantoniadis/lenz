@@ -196,9 +196,10 @@ Provider {
     args: &[],
     version: Version::Flag(&["--version"]),
     // Its builds name a commit: `rust-analyzer 1 (f8996691e9 2026-08-30)` (Arch `rust-analyzer 20260831-1`).
-    // The official 2026-08-31 standalone release points to the same f8996691e9 commit, but reports 0.3.3033.
-    tested: Some("f8996691e9 or 0.3.3033"),
-    setup: "Install it with `rustup component add rust-analyzer` (or your package manager) and make sure it is on PATH; the reader never installs or upgrades it",
+    // The official standalone releases report a number: 2026-08-31, of the same f8996691e9 commit, 0.3.3033, and
+    // 2026-12-28, which Lenz installs, 0.3.3170.
+    tested: Some("0.3.3170 or 0.3.3033 or f8996691e9"),
+    setup: "Install it with `rustup component add rust-analyzer` (or your package manager) and make sure it is on PATH; Install Language Server offers an explicit managed install; it never upgrades automatically",
     root: |file, browse, bound| rust_root(file, bound.or(browse)),
     no_root: "no Cargo.toml or rust-project.json encloses this file; set a workspace root",
     origins: &[("/.cargo/registry/", "a Cargo dependency"), ("/.cargo/git/", "a Cargo dependency"), ("/rustlib/src/", "the Rust standard library")],
@@ -458,6 +459,7 @@ Provider {
     no_root: "no folder holds this file; set a workspace root",
     initialization: || json!({}),
     config_section: "blood",
+    locate: Some(blood_executable),
     limits: "Problems, hover, definitions and symbols of the project's packages: Blood's server has no usages, suggestions, rename or formatting yet",
     runs: "Blood's language server would start the version of Blood that this project's package.blood or workspace.blood names",
     ..DEFAULT
@@ -851,6 +853,9 @@ fn typescript_go_serves(tls: &Provider, root: &Path, settings: &Settings, browse
     !own.is_some_and(|e| e.ancestors().any(|d| d.join("node_modules/typescript/lib/tsserver.js").is_file()))
 }
 
+/// Blood's program, looked up as for running: on the launch's `PATH`, else where its installer puts it.
+fn blood_executable(_: &Path, launch: &Launch) -> Result<PathBuf, String> { crate::run_config::blood::blood(&launch.env) }
+
 /// typescript-go's executable for workspace `root`: the one its settings name, else a TypeScript 7 `tsc` (older
 /// ones have no `--lsp`): the project's own (`node_modules/.bin`, at the root or above but never above the trusted
 /// folder) when the launch trusts the opened folder, else on PATH. `Err`: why none can run.
@@ -1139,6 +1144,39 @@ pub fn find_executable(name: &Path, path: Option<&std::ffi::OsStr>) -> Option<Pa
     std::env::split_paths(path.or(inherited.as_deref())?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+/// Where a server's program is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Program {
+    At(PathBuf),
+    /// The server that an installed VS Code ships, run with this `node`, and what says its version.
+    Bundled { script: PathBuf, version: String, node: PathBuf },
+}
+
+/// The program that `launch` starts for the workspace `root`, or why there is none. It starts nothing: what Lenz says
+/// about a server before its start comes from here too.
+pub fn program(provider: &'static Provider, root: &Path, launch: &Launch) -> Result<Program, String> {
+    if let Some(why) = &launch.lacks { return Err(why.clone()) }
+    let mut launch = std::borrow::Cow::Borrowed(launch);
+    // The one that Lenz installed was deleted by hand: as if it had not been installed.
+    if !launch.executable.is_file() && super::installer::kept(provider.id, &launch.executable) { launch.to_mut().executable = provider.executable.into() }
+    let usual = launch.executable == Path::new(provider.executable);
+    // Its own lookup for this workspace (typescript-go: the project's tsc, in a trusted folder) when the settings
+    // name none. It searches PATH too, for a version it can run.
+    if let Some(locate) = provider.locate.filter(|_| usual) { return locate(root, &launch).map(Program::At) }
+    let found = if usual && provider.id == "rust-analyzer" { crate::run_config::rust::analyzer_on_path(&launch)? } else { find_executable(&launch.executable, launch.path()) };
+    if let Some(found) = found { return Ok(Program::At(found)) }
+    // Not on PATH and not named in the settings: the server an installed VS Code ships, run with `node`.
+    if let Some((script, version)) = provider.bundled.filter(|_| usual).and_then(|s| bundled_server(&VSCODE_EXTENSIONS, s)) {
+        return match find_executable(Path::new("node"), launch.path()) {
+            Some(node) => Ok(Program::Bundled { script, version, node }),
+            None => Err(format!("VS Code's built-in server ({}) needs Node.js, and `node` was not found on PATH (set `env.PATH` for it in providers.json if your shell adds it)", script.display())),
+        };
+    }
+    let path = launch.path().map_or_else(|| std::env::var_os("PATH").unwrap_or_default(), |p| p.to_owned());
+    let searched = std::env::split_paths(&path).count();
+    Err(format!("`{}` was not found on PATH ({searched} directories searched; the reader does not read shell startup files, so set `executable` or `env.PATH` for it in providers.json if your shell adds it)", launch.executable.display()))
+}
+
 /// How a server is launched, as settings make it: part of a server's identity, so a change starts another.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Launch {
@@ -1232,7 +1270,7 @@ pub struct ProviderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<PathBuf>,
     /// Java: Microsoft's java-debug, a jar that Eclipse JDT LS runs. JavaScript and TypeScript: js-debug's `dapDebugServer.js`.
-    /// Rust, C and C++: LLDB's `lldb-dap`, or GDB.
+    /// Go: Delve's `dlv`. Rust, C, C++ and Blood: LLDB's `lldb-dap`, or GDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debugger: Option<PathBuf>,
     /// `gdb`: Rust's, or C's and C++'s, programs are debugged by GDB in place of LLDB.
@@ -1279,7 +1317,7 @@ impl Settings {
         lenz_content::theme::read_bounded(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    /// Best effort, atomically: a failed save loses the setting, never a project file. Private (see [`write_private`]).
+    /// Writes the whole file, over what others wrote to it: for the files of tests. The user's is changed by [`Edit`].
     pub fn save(&self, file: &Path) -> bool {
         let Some(dir) = file.parent() else { return false };
         std::fs::create_dir_all(dir).is_ok() && serde_json::to_vec_pretty(self).is_ok_and(|json| write_private(file, &json, || Ok(())).is_ok())
@@ -1621,6 +1659,43 @@ pub fn reset_project(file: &Path, provider: &str, root: &Path) -> Result<(), Str
     })
 }
 
+/// What the user just chose about servers. Others may write the settings before it is written, so it is made again on
+/// what the file holds then.
+#[derive(Clone, Debug)]
+pub enum Edit {
+    /// `inner` keeps the answers for folders inside `folder`; else they are replaced.
+    Trust { folder: PathBuf, trusted: bool, inner: bool },
+    Enabled { provider: &'static str, browse: PathBuf, enabled: bool },
+    Root { provider: &'static str, browse: PathBuf, root: Option<PathBuf> },
+}
+
+impl Edit {
+    pub(super) fn apply(&self, settings: &mut Settings) {
+        match self {
+            Self::Trust { folder, trusted: false, inner: true } => settings.stay_restricted(folder.clone()),
+            Self::Trust { folder, trusted, .. } => settings.set_trust(folder.clone(), *trusted),
+            Self::Enabled { provider, browse, enabled } => {
+                let disabled = &mut settings.providers.entry((*provider).into()).or_default().disabled;
+                if *enabled { disabled.remove(browse); } else { disabled.insert(browse.clone()); }
+            }
+            Self::Root { provider, browse, root } => {
+                let roots = &mut settings.providers.entry((*provider).into()).or_default().roots;
+                match root { Some(root) => roots.insert(browse.clone(), root.clone()), None => roots.remove(browse) };
+            }
+        }
+    }
+
+    pub(crate) fn save(&self, file: &Path) -> Result<(), String> {
+        change_settings(file, "language server", |object| {
+            let mut settings: Settings = serde_json::from_value(Value::Object(object.clone())).map_err(|e| format!("Invalid provider settings: {e}"))?;
+            self.apply(&mut settings);
+            // shortcut: what only another version of Lenz knows is dropped, merge by key when there is such a field.
+            if let Ok(Value::Object(new)) = serde_json::to_value(settings) { *object = new }
+            Ok(())
+        })
+    }
+}
+
 /// Atomically change one provider while preserving unrelated and unknown settings.
 pub(super) fn update_settings(
     file: &Path,
@@ -1690,6 +1765,9 @@ fn object_in<'a>(parent: &'a mut serde_json::Map<String, Value>, key: &str, what
 /// Change the settings in `file`, all else in it left as it is; what `update` refuses, or another program changed
 /// meanwhile, is not written.
 fn change_settings(file: &Path, label: &str, update: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<(), String>) -> Result<(), String> {
+    /// Two changes in this process wait for each other; one in another process is noticed before the rename.
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let original = match std::fs::symlink_metadata(file) {
         Ok(_) => Some(
             lenz_content::theme::read_bounded(file)
@@ -2567,6 +2645,20 @@ mod tests {
     }
 
     #[test]
+    fn bloods_server_is_found_where_its_installer_puts_it() {
+        let d = tempfile::tempdir().unwrap();
+        let blood = PROVIDERS.iter().find(|p| p.id == "blood").unwrap();
+        let mut settings = Settings::default();
+        settings.providers.entry("blood".into()).or_default().env.extend([("PATH".into(), "/none".into()), ("HOME".into(), d.path().display().to_string())]);
+        let locate = blood.locate.expect("a lookup of its own");
+        assert!(locate(d.path(), &settings.launch(blood)).unwrap_err().contains("not on PATH"));
+        let own = d.path().join(".blood/bin/blood");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "").unwrap();
+        assert_eq!(locate(d.path(), &settings.launch(blood)), Ok(own));
+    }
+
+    #[test]
     fn launch_settings_and_configuration_come_from_the_user_settings() {
         let ra = &PROVIDERS[0];
         let s: Settings = serde_json::from_value(serde_json::json!({ "providers": { "rust-analyzer": {
@@ -2756,6 +2848,59 @@ mod tests {
         let settings = choosing(&s, json!({}), &[("shop", "go", "home/sdk/go1.26.0"), ("shop", "python", "shop/.venv")]);
         assert!(launched(&s, &settings, "gopls", "shop").lacks.unwrap().ends_with("is gone. Choose another with Run › Choose Tools for This Project…"));
         assert!(launched(&s, &settings, "pyright", "shop").lacks.is_some());
+    }
+
+    #[test]
+    fn a_toolchains_own_rust_analyzer_goes_before_the_copy_of_lenz() {
+        let mut s = Scratch::new();
+        let copy = s.path("config/servers/rust-analyzer/2026-12-28/rust-analyzer");
+        s.programs(&["home/.rustup/toolchains/1.90.0/bin/cargo", "home/.rustup/toolchains/1.90.0/bin/rust-analyzer", "home/.rustup/toolchains/1.80.0/bin/cargo", "elsewhere/bin/rust-analyzer",
+            "config/providers.json", "config/servers/rust-analyzer/2026-12-28/rust-analyzer"]);
+        s.set("PATH", "elsewhere/bin");
+        let of = |executable: &Path, toolchain: &str| {
+            let settings = choosing(&s, json!({ "providers": { "rust-analyzer": { "executable": executable } } }), &[("shop", "rust", toolchain)]);
+            let launch = launched(&s, &settings, "rust-analyzer", "shop");
+            assert_eq!(launch.lacks, None);
+            launch.executable
+        };
+        let (with, without) = ("home/.rustup/toolchains/1.90.0", "home/.rustup/toolchains/1.80.0");
+        assert_eq!(of(&copy, with), s.path(with).join("bin/rust-analyzer"));
+        assert_eq!(of(&copy, without), copy, "before any other on PATH");
+        for toolchain in [with, without] { assert_eq!(of(Path::new("/own/rust-analyzer"), toolchain), Path::new("/own/rust-analyzer")) }
+        // Deleted by hand: as if it had not been installed.
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(of(&copy, without), s.path("elsewhere/bin/rust-analyzer"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustups_stand_in_without_the_component_is_no_program() {
+        let s = Scratch::new();
+        s.programs(&["home/.cargo/bin/rustup", "home/.rustup/toolchains/1.90.0/bin/cargo"]);
+        s.link("home/.cargo/bin/rust-analyzer", "rustup");
+        let ra = by_id("rust-analyzer");
+        let launch = |path: &[&str]| Launch { env: vec![("PATH".into(), std::env::join_paths(path.iter().map(|p| s.path(p))).unwrap().into_string().unwrap()), ("RUSTUP_HOME".into(), s.path("home/.rustup").display().to_string())], ..Settings::default().launch(ra) };
+        assert_eq!(program(ra, &s.path("shop"), &launch(&["home/.cargo/bin"])), Err("`rust-analyzer` on PATH is rustup's, and no toolchain has it: run rustup component add rust-analyzer".into()));
+        s.programs(&["elsewhere/bin/rust-analyzer"]);
+        assert_eq!(program(ra, &s.path("shop"), &launch(&["home/.cargo/bin", "elsewhere/bin"])), Ok(Program::At(s.path("elsewhere/bin/rust-analyzer"))));
+        s.programs(&["home/.rustup/toolchains/1.90.0/bin/rust-analyzer"]);
+        assert_eq!(program(ra, &s.path("shop"), &launch(&["home/.cargo/bin", "elsewhere/bin"])), Ok(Program::At(s.path("home/.cargo/bin/rust-analyzer"))));
+    }
+
+    #[test]
+    fn a_program_that_the_settings_name_and_is_gone_is_looked_for() {
+        let s = Scratch::new();
+        s.programs(&["config/providers.json", "bin/gopls"]);
+        let gopls = by_id("gopls");
+        let launch = |executable: PathBuf, path: &str| Launch { executable, env: vec![("PATH".into(), s.path(path).display().to_string())], ..Settings::default().launch(gopls) };
+        let kept = s.path("config/servers/gopls/bin/gopls");
+        assert_eq!(program(gopls, &s.path("shop"), &launch(kept.clone(), "bin")), Ok(Program::At(s.path("bin/gopls"))));
+        assert!(program(gopls, &s.path("shop"), &launch(kept.clone(), "none")).unwrap_err().starts_with("`gopls` was not found on PATH (1 directories searched;"));
+        // One of the user's own is not replaced by another.
+        let own = s.path("own/gopls");
+        assert!(program(gopls, &s.path("shop"), &launch(own.clone(), "bin")).unwrap_err().starts_with(&format!("`{}` was not found", own.display())));
+        s.programs(&["config/servers/gopls/bin/gopls"]);
+        assert_eq!(program(gopls, &s.path("shop"), &launch(kept.clone(), "bin")), Ok(Program::At(kept)));
     }
 
     #[test]

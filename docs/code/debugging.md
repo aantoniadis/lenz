@@ -33,7 +33,7 @@ The top bar holds a **run widget**, as RubyMine's: the chosen configuration's na
 configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run** and
 **Debug**. While the chosen one's own program runs, a mark before the name says so, and the buttons are **Rerun**,
 **Debug** and **■ Stop**. The first configuration is chosen when a project opens, and whatever is started from anywhere
-becomes the choice; **Choose Run Configuration…**, **Run Selected Configuration** and **Debug Selected Configuration**
+becomes the choice; the last run of tests is in the list too, marked `last test run`; **Choose Run Configuration…**, **Run Selected Configuration** and **Debug Selected Configuration**
 are the same in the Run menu. It gives way first in a narrow window or terminal.
 
 **Run → Edit Run Configurations…** opens the Run/Debug Configurations dialog, laid out as RubyMine's: the project's
@@ -222,7 +222,7 @@ its project. When none are, it runs with the environment its language server's s
 TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; C's and C++'s: `providers.cpp`; Blood's: `providers.blood`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
-show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
+show [in that tab](testing.md#test-results) and beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
 beside programs.
 
 ### Several programs at once
@@ -480,14 +480,11 @@ names it.
 
 ### Delve
 
-Debugging uses [Delve](https://github.com/go-delve/delve) (`dlv`), Go's own debugger, which you install once:
+Debugging uses [Delve](https://github.com/go-delve/delve) (`dlv`), Go's own debugger. [Language Tools](providers.md#language-tools)
+installs it, 12 MB from its GitHub release; or install it yourself with `go install github.com/go-delve/delve/cmd/dlv@latest`.
 
-```sh
-go install github.com/go-delve/delve/cmd/dlv@latest
-```
-
-Lenz looks for it on that `PATH`, then where `go install` puts programs (`GOBIN`, `GOPATH/bin`, `~/go/bin`), and Debug
-says how to install it when there is none. Delve builds the program without optimizations, into Lenz's private folder,
+Lenz takes the one it installed (`debugger` under `providers.gopls`), else looks on that `PATH`, then where `go install` puts programs
+(`GOBIN`, `GOPATH/bin`, `~/go/bin`). When there is none, Debug says so and offers **Install Delve…**. Delve builds the program without optimizations, into Lenz's private folder,
 starts it and waits for Lenz; the build's messages and the program's output are in the Output tab. A first build can
 take minutes, and Stop ends it.
 
@@ -642,8 +639,8 @@ on can be another one: its newest versions need a newer Java than many projects.
 ### java-debug
 
 Debugging uses Microsoft's [java-debug](https://github.com/microsoft/java-debug) inside [Eclipse JDT
-LS](providers.md#eclipse-jdt-ls-java), Java's language server. **Install Language Server…** (F2 in a Java file)
-downloads it once, 3 MB from Maven Central, checks that it is the known file, and starts JDT LS again with it. Running
+LS](providers.md#eclipse-jdt-ls-java), Java's language server. [Language Tools](providers.md#language-tools)
+installs it, 3 MB from Maven Central, and starts JDT LS again with it; it installs JDT LS too. Running
 and testing need neither.
 
 JDT LS starts when a Java file of the project is open, or with the first Debug; until it is ready, Debug says what is
@@ -755,8 +752,8 @@ test = "Cart › adds prices"
 ### js-debug
 
 Programs in Node are debugged with Microsoft's [js-debug](https://github.com/microsoft/vscode-js-debug), the debugger of
-VS Code. **Install Debugger…** (F2 in a JavaScript or TypeScript file, and the command menus) downloads it once, 1.3 MB
-from its GitHub release, and checks that it is the known file. A copy you have can be [named by
+VS Code. [Language Tools](providers.md#language-tools) installs it, 1.3 MB
+from its GitHub release. A copy you have can be [named by
 hand](providers.md#debugging-javascript-and-typescript). It needs Node 20 or newer. Running and testing do not need it.
 
 - **Every process** that the program starts with Node is debugged with it, and so are its worker threads: `npm run dev`
@@ -849,7 +846,7 @@ Xcode's command line tools on macOS. Lenz takes `lldb-dap` on the `PATH`, else t
 - **Stop on Exceptions** stops at every panic, also one that is caught, at the project's own line. A failing `assert!` in a
   test is a panic too.
 - **Step Into** passes by the standard library, and not by other crates.
-- **A test** is debugged by its button or Debug Test at Caret. A configuration that would start several test programs asks
+- **A test** is debugged by a right-click on its button, or by Debug Test at Caret (Ctrl+Shift+F9). A configuration that would start several test programs asks
   you to choose a Target first: one is debugged at a time. Tests in documentation are not debugged.
 - With `--release`, or `debug = "line-tables-only"` in the profile, breakpoints stop but values are missing.
 - After you move or copy a project together with its `target` folder, run `cargo clean`: the built program still names the
@@ -924,7 +921,7 @@ newer when you [choose it](#lldb-or-gdb).
 - **Evaluate**, watches and conditions take C++ expressions, with calls (`cart.items.size()`, `name == "tea"`), and `x = 1`
   changes a value.
 - **Stop on Exceptions** stops at every `throw`, also of one that is caught, at the project's own line.
-- **A test** is debugged by its button or Debug Test at Caret. Of several test programs the debugger takes the first, and the
+- **A test** is debugged by a right-click on its button, or by Debug Test at Caret (Ctrl+Shift+F9). Of several test programs the debugger takes the first, and the
   tab says so: choose a Target. CTest configurations are not debugged, since CTest starts the programs itself.
 - With GDB, Ctrl+C in the tab ends the program, and the program is not told when the tab changes its size.
   It cannot open `/dev/tty`, which some password prompts need.
@@ -961,6 +958,8 @@ test = "adds"                    # a part of names
   own file names. A chosen toolchain runs as it is (Lenz sets `BLOOD_TOOLCHAIN=local`).
 
 ### Debugging Blood
+
+![Lenz Code debugging a Blood program: stopped at a breakpoint inside a loop, with the values its lines name after their text, and below it the call stack and the local variables](../images/code-blood.png)
 
 Blood is debugged with LLDB, which you install [as for Rust](#lldb); `debugger` under `providers.blood` names one by hand.
 Lenz builds the program with `blood build --dev --symbols` into a private folder, then starts it. `--release` among the Blood
@@ -1039,6 +1038,6 @@ args = ["--nocache_test_results"]
 - **Nothing is debugged.** Rattle's compiler writes the names of functions into a program, but no line numbers, so a debugger has
   no line to stop at.
 
-**Not tried with the real tool.** Rattle has no release to install, and its compiler was not built for this. All of the above
-follows its documentation at commit `3237c14` (2026-12-17) and was tested with a stand-in for `bazel`. Rattle itself runs on x86-64
-Linux only.
+Tested on Linux with Rattle at commit `3237c14` (2026-12-17) and Bazel 9.3.1: a program, tests that pass, fail and are ignored, and
+a proof that does not hold. Rattle has no official release; that compiler was a community build. Rattle runs on x86-64 Linux only. A
+crate needs what Rattle asks of it: a program that prints has `#[unconfined]` on its `main`, for example.

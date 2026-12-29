@@ -63,7 +63,7 @@ fn an_adapter_has_a_private_folder() {
     assert_eq!(said(&s), "js-debug needs Node 20 or newer, and this is Node 18.20.8");
     std::fs::remove_file(root.join("dapDebugServer.js")).unwrap();
     s.dispatch(Command::Launch { name: "main".into(), debug: true });
-    assert!(said(&s).contains("Install js-debug first: Install Debugger… on a JavaScript or TypeScript file"), "{}", said(&s));
+    assert_eq!(said(&s), "Debugging JavaScript needs js-debug");
     assert_eq!(std::fs::read_dir(all).unwrap().count(), 0);
 }
 

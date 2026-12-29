@@ -1,13 +1,13 @@
 //! GDB, by the adapter it has itself: the user's other choice for programs in C, C++ and Rust. It starts the program itself, on
 //! the terminal of the tab where the program waits for it.
 
-use std::path::Path;
+use std::{ffi::OsString, path::{Path, PathBuf}};
 
 use lenz_content::highlight::Language;
 use serde_json::json;
 
 use super::{Aid, Begin, Debugger, Way, cpp, debuggers::plain_names, rust};
-use crate::{semantics::provider::find_executable, session::{PaneRow, VarSource}, test_run::Plan};
+use crate::{semantics::provider::{Settings, find_executable}, session::{PaneRow, VarSource}, test_run::Plan};
 
 const SCRIPT: &str = include_str!("../../lldb/lenz-gdb.sh");
 
@@ -87,16 +87,21 @@ fn whole(plan: &mut Plan) -> Result<(), String> {
     Ok(())
 }
 
+/// The `gdb` that the settings name, else the one on the `PATH` of `env`.
+pub(super) fn gdb(env: &[(OsString, OsString)], settings: &Settings, server: &str) -> Result<PathBuf, String> {
+    match settings.providers.get(server).and_then(|p| p.debugger.as_ref()) {
+        Some(own) if own.is_file() => Ok(own.clone()),
+        Some(own) => Err(format!("The debugger of {server} in providers.json is not there: {}", own.display())),
+        None => {
+            let path = env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var_os("PATH"));
+            find_executable(Path::new("gdb"), path.as_deref()).ok_or_else(|| "GDB is not on PATH: install GDB 14 or newer, or choose LLDB as Debugger under Tools".into())
+        }
+    }
+}
+
 /// GDB for a program that is not built yet: a script waits for nothing, as Lenz starts it once the program is there.
 fn begin(plan: &Plan, aid: &Aid, server: &str, language: &str) -> Result<Begin, String> {
-    let gdb = match aid.settings.providers.get(server).and_then(|p| p.debugger.as_ref()) {
-        Some(own) if own.is_file() => own.clone(),
-        Some(own) => return Err(format!("The debugger of {server} in providers.json is not there: {}", own.display())),
-        None => {
-            let path = plan.env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var_os("PATH"));
-            find_executable(Path::new("gdb"), path.as_deref()).ok_or("GDB is not on PATH: install GDB 14 or newer, or choose LLDB as Debugger under Tools")?
-        }
-    };
+    let gdb = gdb(&plan.env, aid.settings, server)?;
     let args = vec!["-c".into(), SCRIPT.into(), "lenz-gdb".into(), gdb.into(), aid.folder.into(), language.into()];
     Ok(Begin { program: Some("/bin/sh".into()), args, without: &[], launch: json!({"cwd": plan.cwd.to_string_lossy()}) })
 }
@@ -116,10 +121,9 @@ fn expression(rows: &[PaneRow], at: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use super::*;
     use super::super::{Configuration, Env, Value, chosen, for_kind, Found, javascript::fixture::programs};
-    use crate::semantics::provider::{ProviderSettings, Settings};
+    use crate::semantics::provider::ProviderSettings;
 
     fn settings(entry: &str, name: &str, debugger: Option<PathBuf>) -> Settings {
         let mut s = Settings::default();

@@ -2,7 +2,7 @@
 
 What each built-in provider is tested to do, populated from implementation tests only. A row without a tested
 version has not been exercised against the real server; the reader still runs an installed one, with an
-"untested version" notice. Servers are installed only through an explicit managed install or your own setup; nothing installs or upgrades automatically.
+"untested version" notice. Servers are installed by you, or by Lenz when you ask it to ([Language Tools](#language-tools)); nothing installs or upgrades automatically.
 
 Shared behaviour, for every provider:
 
@@ -79,7 +79,7 @@ or copying the source selection; terminal copying uses OSC 52. Arrows, Page Up/D
 the report. Reopen it to refresh the snapshot. **Copy Language Server Details** remains in Find Action/F10.
 
 - **Unavailable:** read the specific reason. A missing executable or runtime gets that provider's existing
-  installation guidance. Choose **Install Language Server…** for a command preview and an explicit managed install where supported, or install it yourself. Correct `executable`, `args` and `env` in
+  installation guidance. **Install Language Server…** opens it in [Language Tools](#language-tools), which can install most of them; or install it yourself. Correct `executable`, `args` and `env` in
   `$XDG_CONFIG_HOME/lenz-code/providers.json`, then choose **Restart Language Server**. No workspace gets
   **Set Workspace Root…** guidance instead. Large files explain why their server is not started.
 - **Stopped:** the full startup or exit error stays in the dialog. Check the named executable and its
@@ -194,65 +194,86 @@ programs. Trust a folder only if you also trust the configuration in the folders
 `python3` on `PATH`) run outside the project, so that a version manager's shim (rustup, mise, pyenv) does not read the
 project's toolchain files.
 
-## Explicit managed installation
+## Language Tools
 
-When a server or its runtime is missing, the footer offers **Install ‹server›…**.
-Click it to open setup directly, or press F2 and Enter for the selected install action.
-A missing workspace still opens Status so you can choose its root. Unsupported file
-kinds do not offer installation. The same controls are available in GUI and TUI.
+**Language Tools…** (F2, Find Action and the menus) lists the language servers and debuggers of the open project, says which are
+there, and installs the missing ones. **All languages** (`A` in the terminal) lists those of every language. Nothing is
+installed until you press **Install**, and nothing is upgraded by itself.
 
-The preview explains the destination and exact command. **Start Installation** (`S`
-or Enter) downloads and sets up the server only after you choose it. **Cancel
-Installation** (`C`) and Escape/Close stop its owned process group, including children.
-Progress and up to 32 KiB of sanitized output appear in the dialog. **Server Details…**
-(`D`) retains the original diagnosis; Ctrl-C copies the preview/output. After failure,
-**Install Language Server…** (`S` or Enter) opens a fresh preview for retry.
+![The Language Tools page of a project in Go, Java and Rust](../images/code-language-tools.png)
 
-Node-based installers can use **Choose Language Server Runtime…** (`R` when setup
-needs a runtime). Pick an existing Node installation, including discovered nvm/mise
-versions, or enter its path. The server need not be installed beside Node. Save the
-runtime, close its chooser, and the install preview refreshes with it. This works for
-Python, JavaScript/TypeScript, YAML, Shell, HTML and CSS. No shell startup files are read.
-Node and npm must already be installed; the dialog explains missing prerequisites.
+Other ways lead to the same page, on the row in question:
 
-| Provider | Managed package / existing toolchain |
+- **Install gopls…** and the like in the status bar, when the server of the open file is missing. A missing workspace still opens
+  the status, where you can choose its root.
+- **Install Delve…** beside the message, when Debug stops because a debugger is missing. Press Debug again after the install.
+- **Install Language Server…** and **Install Debugger…**, for the open file.
+
+A row says what Lenz would start:
+
+| A row says | It means |
 | --- | --- |
-| Shell | `bash-language-server@5.8.1` / Node and npm |
-| Python | `pyright@1.1.414` / Node and npm |
-| YAML | `yaml-language-server@2.0.0` / Node and npm |
-| TypeScript / JavaScript | `typescript-language-server@6.0.1` plus TypeScript 6 / Node and npm |
-| HTML, CSS | `vscode-langservers-extracted@4.10.0` / Node and npm |
-| Ruby | `ruby-lsp` 0.26.11 / Ruby and RubyGems |
-| Go | `golang.org/x/tools/gopls@v0.24.0` / a compatible Go toolchain |
-| Java | Microsoft's java-debug 0.53.1 for an installed JDT LS / `curl` |
+| Missing | Not there. **Install** gets it, or **How to install** says how you can, where Lenz does not |
+| Installed by Lenz | The version of the table below |
+| Update to … | Lenz installed it, and this Lenz comes with a newer one; the old one works until you press **Update** |
+| Found: *folder* | Yours, from your `PATH` or where that tool is looked for |
+| Your own: *path* | The path you set in `providers.json`. When no such file is there, the text below names the entry to correct or remove |
+| From the chosen … | It comes with the Ruby or Rust [chosen](debugging.md#choosing-the-tools) for the project |
+| … It does not run | It is there, and its start failed with the words below the rows. **Install** gets Lenz's own copy, where there is one: for rust-analyzer, when `rustup` has it for another toolchain only |
+| Needs … | What it lacks to be installed or to run, such as Node.js or Java 21 |
 
-**Install Debugger…**, in the same menus, downloads Microsoft's js-debug 1.151.0 for [JavaScript and
-TypeScript](#debugging-javascript-and-typescript) with `curl` and unpacks it, and java-debug for Java.
+Below the rows are all that the row says, the exact command or address, where it goes, and the output of an install. Installs run one after the other,
+also with the page closed: the status bar names the one that runs. Only **Cancel** and quitting stop one. After a failure its
+reason stays there, with **Retry**.
 
-Each provider installs below `servers/<provider-id>/` beside `providers.json`, outside
-projects. npm runs with the selected Node explicitly, with lifecycle scripts disabled
-and a private cache; npm must be its JavaScript CLI, not a shell-wrapper shim. Ruby
-installs into a private gem home with the selected Ruby on PATH. Go uses private binary,
-module and build-cache directories, with implicit toolchain downloads disabled. Ruby
-and Go dependencies may compile native code. Neither action uses sudo, installs system
-packages or edits a project manifest. Use your project's intended runtime/toolchain.
-For Java, Lenz installs only the [debugger](#debugging-java): one file from Maven Central, kept when its SHA-256 is the known one.
-ShellCheck, shfmt and the Ruby Rails add-on remain separate optional tools. Rust, Blood, Java's server,
-Kotlin and TypeScript 7 retain manual installation guidance; Lenz does not install
-system runtimes. Top-level server versions are pinned; package managers resolve their
-dependencies normally. Network and runtime failures remain visible.
+| Tool | Version | From | Needs |
+| --- | --- | --- | --- |
+| Pyright (Python) | 1.1.414 | npm | Node.js and npm |
+| typescript-language-server (JavaScript, TypeScript) | 6.0.1, with TypeScript 6.0.3 | npm | Node.js and npm |
+| bash-language-server (shell scripts) | 5.8.1 | npm | Node.js and npm |
+| VS Code's servers for HTML and CSS | 4.10.0 | npm | Node.js and npm |
+| yaml-language-server | 2.0.0 | npm | Node.js and npm |
+| Ruby LSP | 0.26.11 | RubyGems | Ruby and `gem` |
+| gopls (Go) | 0.24.0 | Go's module proxy, built on your computer | Go |
+| rust-analyzer | 2026-12-28 | GitHub, 15 MiB | `curl` |
+| Eclipse JDT LS (Java) | 1.61.0 | eclipse.org, 49 MiB | `curl`; Java 21 and Python 3 to run |
+| Delve (debugs Go) | 1.28.0 | GitHub, 12 MiB | `curl`; Go to run |
+| java-debug (debugs Java and Kotlin) | 0.53.1 | Maven Central, 3 MiB | `curl`; Eclipse JDT LS to run |
+| js-debug (debugs JavaScript and TypeScript) | 1.151.0 | GitHub, 1.2 MiB | `curl`; Node.js 20 to run |
 
-After installation, Lenz verifies the executable stays inside its managed directory
-and validates package identity/version using the selected toolchain. Only then does it
-atomically save the executable and required runtime environment, preserving arguments,
-settings, unknown fields and unrelated providers. A changed target-provider configuration
-refuses that save. Only the installed provider reloads; switching tabs never retargets
-an install, and a changed active file before Start requires reopening the preview.
-Cancellation before persistence keeps the previous configuration; partial downloads
-may remain. Another install waits for a cancelled worker to finish. A filesystem lock
-also excludes independent windows/processes through validation and settings persistence.
-Native macOS installation and live registry behavior are recorded separately from
-fake-manager subprocess, cancellation and GUI/TUI workflow tests.
+There are builds of rust-analyzer and Delve for Linux (x86_64 and ARM64) and macOS on Apple Silicon. Lenz installs nothing on Windows
+yet.
+
+**What Lenz does not install**, and says how to instead: LLDB and GDB, which are packages of your system; Blood, whose server comes with
+the language; Kotlin LSP, a download of 362 MiB that unpacks to 1.2 GiB; and TypeScript 7, whose server is the project's own. debugpy and Ruby's
+`debug` belong in the project's environment and are not on the page. Lenz never installs a language or a system package,
+never uses `sudo`, and changes no file of a project.
+
+**Where it goes.** Each tool has a folder below `servers/` beside `providers.json` (`~/.config/lenz-code/servers/delve/`), outside your
+projects. To remove one, delete its folder and, in `providers.json`, its `executable` (of a debugger: `debugger`). An install
+from npm, RubyGems or Go also sets `PATH` in the server's `env` there, with `GEM_HOME` and `GEM_PATH` for Ruby and `node` for
+Pyright: remove these as well, unless they are yours.
+
+**How it is checked.**
+
+- A download comes over HTTPS and is kept only when it is the exact file, by its SHA-256, that this version of Lenz knows. An archive with
+  a link, or with a path that leads out of its folder, is refused.
+- npm runs with the selected Node.js, without the packages' install scripts, and with a cache of its own. Ruby installs into a gem folder
+  of its own, and Go builds with folders of its own and downloads no other Go. Both may compile native code.
+- The caches of npm and Go are deleted after an install. Those of one that failed or was cancelled stay in the tool's folder
+  until the next one succeeds.
+- The packages that a tool from npm, RubyGems or Go needs are of the versions these choose.
+
+**Choose Runtime** picks another Node.js for a server from npm, or another Java for Eclipse JDT LS: one of those that Lenz finds, nvm's and
+mise's too, or any path. The server need not be installed beside it. No shell startup file is read.
+
+Lenz writes a tool's path, and the environment that it needs to run, into `providers.json` only when the tool is complete and has
+the version it should; everything else in that file stays as it is. If you changed the tool's entry during the install, yours is kept
+and the row says so. A cancelled or failed install changes nothing there, and a newer download replaces the old one only when it is
+complete. Two Lenz windows cannot install the same tool at once. Only the server that was installed starts again.
+
+Tried on Linux x86_64: gopls, Delve, rust-analyzer, Eclipse JDT LS and java-debug, each installed and used in a project. Not tried:
+macOS and Linux on ARM64.
 
 ## Project language server settings
 
@@ -385,7 +406,7 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 
 | | |
 | --- | --- |
-| Tested version | **rust-analyzer f8996691e9 (2026-08-30)** (Arch `rust-analyzer 20260831-1`; it reports `rust-analyzer 1 (f8996691e9 2026-08-30)`), Rust 1.98.1 with `rust-src`, Linux, 2026-10-13. Fixtures: `real_rust` in `crates/code-core/tests/providers.rs` (a two-crate Cargo workspace with lockfile, a CRLF file with a non-BMP character, non-ASCII names, a crate excluded from the workspace), `real_rust_analyzer` in `crates/code-core/tests/semantics.rs`, and `real_rust_analyzer_through_the_window` in the GUI tests. |
+| Tested version | **rust-analyzer 2026-12-28** (0.3.3170, the one that [Language Tools](#language-tools) installs) and f8996691e9 (2026-08-30) (Arch `rust-analyzer 20260831-1`; it reports `rust-analyzer 1 (f8996691e9 2026-08-30)`), Rust 1.98.1 with `rust-src`, Linux, 2026-10-13. Fixtures: `real_rust` in `crates/code-core/tests/providers.rs` (a two-crate Cargo workspace with lockfile, a CRLF file with a non-BMP character, non-ASCII names, a crate excluded from the workspace), `real_rust_analyzer` in `crates/code-core/tests/semantics.rs`, and `real_rust_analyzer_through_the_window` in the GUI tests. |
 | Launch | `rust-analyzer` from `PATH`; in `$XDG_CONFIG_HOME/lenz-code/providers.json` under `providers.rust-analyzer`: `executable`, `args`, `env` (added to the reader's environment; `env.PATH` is also where the executable is looked up). Shell startup files are never read. Working directory the workspace root; own process group. `--version` must succeed first. `CARGO_TARGET_DIR` is set to a folder of the workspace's own in the reader's cache, so build-script and proc-macro builds never write the project's `target/`; a `CARGO_TARGET_DIR` in the reader's own environment or in `env` wins, and a `cargo.targetDir` in its `settings` bypasses it (`true` builds into the project's `target/rust-analyzer`). These folders (one per workspace; build output can reach gigabytes) are never cleaned up by the reader. A different launch is a different server. |
 | Initialization | `checkOnSave: false`, with `providers.rust-analyzer.settings` merged over it; `workspace/configuration` for `rust-analyzer[.…]` answers from those settings (null without). Client capabilities: UTF-8 and UTF-16 positions, definition links, references, workspace symbols, work-done progress, `experimental.serverStatusNotification`; `applyEdit: false`. |
 | Workspace root | Never above the opened folder (with none open, the file's own folder, or the trusted folder holding it): a workspace above it, or one `package.workspace` names there, is not followed, and the package is its own root. Within it, as Cargo resolves it: the nearest `rust-project.json` above any manifest; else the nearest `Cargo.toml` and its workspace (`package.workspace`, else the first enclosing `[workspace]` whose `members` globs include it and `exclude` does not); a package no workspace claims is its own root. A manifest change re-resolves roots. An explicit root per browsing root (`providers.rust-analyzer.roots`) overrides it. No manifest: no server, with a prompt to set a root. |
@@ -439,7 +460,7 @@ programs and tests (its `PATH` chooses `cmake`, the compiler and the debugger), 
 | | |
 | --- | --- |
 | Tested version | **yaml-language-server 2.0.0** (npm `yaml-language-server`, Red Hat), Node.js 22.22.0, Linux, 2026-10-26. Fixtures written at test time: `real_yaml_schema_editing`, `real_yaml_downloads_a_remote_schema_only_when_allowed` and `a_missing_yaml_language_server_says_how_to_install_it_and_editing_goes_on` in `crates/code-core/tests/providers.rs`; `real_yaml_schema_assistance_matches_in_both_adapters` and `yaml_enter_and_tab_indent_alike_in_both_adapters` in `crates/code-tui/src/parity_tests.rs`. |
-| Launch | `yaml-language-server --stdio` from PATH (`executable`/`args`/`env` under `providers.yaml-language-server`); version from its npm `package.json` (it names itself `unknown` otherwise), read, never run. It needs Node.js 22.13 or newer. Explicit managed installation is available above; upgrades never happen automatically. |
+| Launch | `yaml-language-server --stdio` from PATH (`executable`/`args`/`env` under `providers.yaml-language-server`); version from its npm `package.json` (it names itself `unknown` otherwise), read, never run. It needs Node.js 22.13 or newer. [Language Tools](#language-tools) can install it; upgrades never happen automatically. |
 | Workspace root | No project model: the browsing root the file is in, else its folder. Relative paths in `schemas` are resolved from it. |
 | Schemas | Only explicit or project-resolved ones: `schemas` in the provider's `settings` (schema path → glob or list of globs, as yaml-language-server's `yaml.schemas`), globally or per project under `projects.<workspace root>`; a top-level `$schema` key or a `# yaml-language-server: $schema=…` modeline in the file, relative to the file. A schema may be JSON or YAML. Without one, only YAML syntax is checked. |
 | Privacy | **By default nothing is downloaded.** Lenz turns off the SchemaStore catalog (`schemaStore.enable: false`) and the Kubernetes CRD store (`kubernetesCRDStore.enable: false`), and asks the server to request remote schemas from Lenz (`yaml/registerContentRequest`), which refuses every one: an `http(s)` schema (a modeline, a mapping, the `kubernetes` keyword, a `$ref`) becomes the file's problem "Unable to load schema from '…': Lenz does not download schemas; use a local schema file, or set `remoteSchemas` to true in this provider's settings." `"remoteSchemas": true` in its `settings` lets the server download remote schemas itself; `"schemaStore": { "enable": true }` turns SchemaStore on and allows downloads too (its schemas are remote). Either takes effect on Restart Language Server. Server Details says which: "Schemas: local files only (… schema mappings in providers.json, `$schema` keys and modelines in files); remote schemas and the SchemaStore catalog are not downloaded …" (settings only; no file contents or environment values). A schema path in a file may name any local file the server can read; it is read only as a schema. No YAML content runs a command: the server's only command (Jump to Schema) is not run (Lenz runs server commands only from its allowlist, and does not offer the window capability that enables it). Verified: the server's HTTP proxy (set in its `env`, recorded by the test) hears nothing while a remote modeline is refused, and hears exactly the one GET when `remoteSchemas` is on. |
@@ -504,7 +525,7 @@ programs and tests (its `PATH` chooses `cmake`, the compiler and the debugger), 
 ### Debugging JavaScript and TypeScript
 
 Programs in Node are debugged with [js-debug](debugging.md#js-debug), which needs no language server. `debugger` under
-`providers.typescript-language-server` names its `dapDebugServer.js`: Install Debugger… writes it there, and a copy you
+`providers.typescript-language-server` names its `dapDebugServer.js`: [Language Tools](#language-tools) writes it there, and a copy you
 have can be named by hand (version 1.151.0 is tested):
 
 ```json
@@ -552,7 +573,7 @@ The `env` there is what programs and tests run with too, whichever TypeScript se
 ### Debugging Java
 
 JDT LS also runs the [debugger](debugging.md#java-debug), Microsoft's java-debug. `debugger` under `providers.jdtls` names its jar:
-Install Language Server… writes it there, and a copy you have can be named by hand (version 0.53.1 is tested):
+[Language Tools](#language-tools) writes it there, and a copy you have can be named by hand (version 0.53.1 is tested):
 
 ```json
 { "providers": { "jdtls": { "debugger": "/opt/java-debug/com.microsoft.java.debug.plugin-0.53.1.jar" } } }
@@ -702,11 +723,11 @@ Ticket 57: the routing seam templates are served through. The table records tick
 
 | | |
 | --- | --- |
-| Tested version | **Blood 0.0.25** (the released archive for Linux x64), Linux, 2026-12-27. Fixture: `the_installed_blood_answers_the_editor` in `crates/code-core/src/session/tests/blood_tests.rs` (a workspace with one package), run only with `LENZ_BLOOD_TESTS` naming a `blood`. |
-| Launch | `blood lsp`, the compiler's own server, with `blood` from `PATH`, or `executable` under `providers.blood`. |
+| Tested version | **Blood 0.0.25** (the released archive for Linux x64), Linux, 2026-12-28. Fixture: `the_installed_blood_answers_the_editor` in `crates/code-core/src/session/tests/blood_tests.rs` (a workspace with one package), run only with `LENZ_BLOOD_TESTS` naming a `blood`. |
+| Launch | `blood lsp`, the compiler's own server, with `blood` from `PATH`, else from `~/.blood/bin`, where its installer puts it; or `executable` under `providers.blood`. |
 | Installation | By hand, as [Blood's own guide](https://github.com/anomalyco/blood) says. Lenz does not install it. |
 | Workspace root | The nearest `workspace.blood`, else the nearest `package.blood`, never above the opened folder; else the opened folder. It starts only in a folder you trust ([folder trust](#project-tools-and-folder-trust)). |
-| Operations | Verified: definition in another file of the package. Offered by the server and not exercised: hover, file and workspace symbols, problems. |
+| Operations | Verified: definition in another file of the package, documentation of a declaration (its signature; 0.0.25 has none for a local variable), the file's symbols, and problems as you type. Offered by the server and not exercised: workspace symbols. |
 | Not provided | Usages, completion, rename, formatting, call hierarchy: Blood's server has none yet, and the commands say so. |
 | Debugger | [LLDB](debugging.md#debugging-blood), found on the `PATH` of this `env`, or named by `debugger` here. |
 | Platforms | Linux; macOS and Windows unverified. |

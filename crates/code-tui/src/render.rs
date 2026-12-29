@@ -1,7 +1,8 @@
 //! Terminal presentation. Coordinates here are cells; every source hit keeps its UTF-8 byte.
 mod forms;
 mod run_dialog;
-mod debug_pane;
+mod tools;
+pub(crate) mod debug_pane;
 mod evaluate;
 mod activity;
 mod bars;
@@ -75,8 +76,10 @@ pub(crate) struct Geometry {
     pub form_buttons: Option<[Rect; 2]>,
     pub form_checkbox: Rect,
     pub run_dialog: crate::run_dialog::RunGeometry,
+    pub tools: crate::tools_page::ToolsGeometry,
     pub debug_pane: crate::debug_panel::DebugPaneGeometry,
     pub evaluate: crate::evaluate_window::EvaluateGeometry,
+    pub test_panel: crate::test_panel::TestPanelGeometry,
     /// The debug view's frames list, where it is not the panel's list area (one column: below the tabs, or none).
     pub debug_list: Option<Rect>,
     /// Where the Debug window's Output tab shows the program's terminal.
@@ -378,7 +381,7 @@ fn draw_about_logo(buf: &mut Buffer, area: Rect, bg: u32) {
 pub(crate) fn color(rgb: u32) -> Color {
     Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
-fn style(fg: u32, bg: u32) -> Style {
+pub(crate) fn style(fg: u32, bg: u32) -> Style {
     Style::default().fg(color(fg)).bg(color(bg))
 }
 fn line(buf: &mut Buffer, area: Rect, text: &str, st: Style) {
@@ -394,7 +397,7 @@ fn row(area: Rect, offset: u16) -> Rect {
         u16::from(offset < area.height),
     )
 }
-fn fill(buf: &mut Buffer, area: Rect, st: Style) {
+pub(crate) fn fill(buf: &mut Buffer, area: Rect, st: Style) {
     buf.set_style(area, st);
 }
 fn inner(area: Rect) -> Rect {
@@ -589,6 +592,7 @@ impl App {
     pub fn draw(&mut self, frame: &mut ratatui::Frame) {
         self.show_documentation();
         self.say_debug_keys();
+        self.test_panel.clock = self.session.state().test_clock_runs().then(|| std::time::Instant::now() + crate::test_panel::CLOCK);
         // The Evaluate window follows the core's, also once a menu over it closed.
         self.sync_evaluate_window();
         for pane in 0..2 { self.session.dispatch(Command::SetNativeContext { pane, context: 1 }); }
@@ -911,7 +915,11 @@ impl App {
     /// columns or more), half unless its line was dragged; else all of it.
     fn results_list_width(&self, width: u16) -> u16 {
         let beside = width >= 64 && self.session.state().results().is_some_and(|r| r.preview().is_some() || r.is_debug());
-        if !beside { return width; }
+        if beside { self.list_share(width) } else { width }
+    }
+
+    /// The columns of a list beside what it is of, in a window `width` wide: a half, or where its line was dragged to.
+    pub(crate) fn list_share(&self, width: u16) -> u16 {
         let share = self.results_list_drag.or(self.session.state().layout().results_list_permille).map_or(500, |k| k.clamp(150, 850));
         (u32::from(width) * share / 1000) as u16
     }
@@ -1031,6 +1039,12 @@ impl App {
                         geometry.run_hosted = Some(body);
                         if let Some(resized) = self.draw_terminal(frame, geometry, code_core::terminal::Panel::Run, body, false, p) { self.session.dispatch(Command::Terminal(resized)); }
                     }
+                    geometry.debug_list = Some(Rect::new(body.x, body.y, body.width, 0));
+                    return;
+                }
+                (_, DebugTab::Tests | DebugTab::TestDetails) => {
+                    self.draw_debug_pane(frame, geometry, Rect::new(body.x, body.y, 0, 0), narrow, tab_row, tabs, p);
+                    self.draw_tests(frame, geometry, body, true, p);
                     geometry.debug_list = Some(Rect::new(body.x, body.y, body.width, 0));
                     return;
                 }
@@ -1402,6 +1416,10 @@ impl App {
     fn draw_modal(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
         if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { .. })) {
             self.draw_run_dialog(frame, geometry, p);
+            return;
+        }
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Tools { .. })) {
+            self.draw_tools(frame, geometry, p);
             return;
         }
         if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {

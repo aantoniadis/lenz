@@ -40,8 +40,9 @@ mod xml_format;
 pub use format_work::{FormatKind, ToolResult};
 #[path = "session/server_command.rs"]
 mod server_command;
-#[path = "session/server_install.rs"]
-mod server_install_work;
+#[path = "session/tools.rs"]
+mod tools_work;
+pub use tools_work::{ServerControl, ToolsCommand, ToolsPage};
 #[path = "session/code_action.rs"]
 mod code_action;
 pub use code_action::{CodeAction, CodeActions};
@@ -69,7 +70,9 @@ mod hierarchy_marks;
 pub use hierarchy_marks::TabMarks;
 #[path = "session/test_runs.rs"]
 mod test_runs;
+mod test_view;
 pub use test_runs::RunScope;
+pub use test_view::{Detail, DetailLine, TestCommand, TestTab, detail_lines};
 #[path = "session/held.rs"]
 mod held;
 #[path = "session/run_debug.rs"]
@@ -705,6 +708,8 @@ pub enum Command {
     RerunTests { failed: bool },
     StopTestRun,
     ShowTestResults,
+    /// What the list of the last test run's results does.
+    Tests(TestCommand),
     /// Open the next (or previous) failure of the last test run.
     StepTestFailure { forward: bool },
     /// Run the tests of the files changed in the worktree (and, with `branch`, on the branch).
@@ -753,6 +758,8 @@ pub enum Command {
     ImportRunConfigurations,
     /// A step of the Run/Debug Configurations dialog.
     RunDialog(DialogCommand),
+    /// A step of the Language Tools page.
+    Tools(ToolsCommand),
     /// Attach the debugger to a program serving the debug gem on `socket`.
     Attach { socket: PathBuf },
     /// A message from the adapter (a launch it could not start), shown with the core's own.
@@ -785,12 +792,6 @@ pub enum Command {
     /// Move the folder-trust dialog's focus; Enter takes the focused choice, Stay Restricted unless Tab moved the focus
     /// just before (any other input to the dialog moves it back).
     TrustFocus(FocusMove),
-    OpenServerInstall,
-    /// The same dialog for the debugger of the file's language.
-    OpenDebuggerInstall,
-    StartServerInstall,
-    CancelServerInstall,
-    CloseServerInstall,
     OpenServerRuntime,
     CloseServerRuntime,
     /// Turn the AI Features setting on or off. Off, Claude Code is told nothing and what it showed goes.
@@ -1233,6 +1234,12 @@ pub enum CommandId {
     RunCurrentFile,
     DebugCurrentFile,
     DebugTestAtCaret,
+    RunSelectedTest,
+    DebugSelectedTest,
+    GoToSelectedTest,
+    GoToSelectedFailure,
+    CopyTestFailure,
+    ShowFailedTestsOnly,
     Relaunch,
     ChooseRunConfiguration,
     RunSelectedConfiguration,
@@ -1240,6 +1247,9 @@ pub enum CommandId {
     StopLaunch,
     EditRunConfigurations,
     ChooseTools,
+    LanguageTools,
+    /// The tool that Debug just missed ([`State::tool_offer`]); hidden without one.
+    InstallMissing,
     OpenRunConfigurationFile,
     ImportRunConfigurations,
     ToggleBreakpoint,
@@ -1289,8 +1299,6 @@ pub enum CommandId {
     CopyServerDetails,
     InstallServer,
     InstallDebugger,
-    StartServerInstall,
-    CancelServerInstall,
     ServerRuntime,
     MavenProfiles,
     IncludeInBuild,
@@ -1431,7 +1439,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 382] = [
+    pub const ALL: [CommandId; 388] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1560,6 +1568,12 @@ impl CommandId {
         Self::RunCurrentFile,
         Self::DebugCurrentFile,
         Self::DebugTestAtCaret,
+        Self::RunSelectedTest,
+        Self::DebugSelectedTest,
+        Self::GoToSelectedTest,
+        Self::GoToSelectedFailure,
+        Self::CopyTestFailure,
+        Self::ShowFailedTestsOnly,
         Self::Relaunch,
         Self::ChooseRunConfiguration,
         Self::RunSelectedConfiguration,
@@ -1567,6 +1581,8 @@ impl CommandId {
         Self::StopLaunch,
         Self::EditRunConfigurations,
         Self::ChooseTools,
+        Self::LanguageTools,
+        Self::InstallMissing,
         Self::OpenRunConfigurationFile,
         Self::ImportRunConfigurations,
         Self::ToggleBreakpoint,
@@ -1701,8 +1717,6 @@ impl CommandId {
         Self::CopyServerDetails,
         Self::InstallServer,
         Self::InstallDebugger,
-        Self::StartServerInstall,
-        Self::CancelServerInstall,
         Self::ServerRuntime,
         Self::MavenProfiles,
         Self::IncludeInBuild,
@@ -1790,6 +1804,27 @@ impl CommandId {
             Self::StartClaudeCode => Some((lenz_content::file_icons::CLAUDE_CODE, "Claude Code")),
             Self::StartPi => Some((lenz_content::file_icons::PI, "pi")),
             _ => None,
+        }
+    }
+
+    /// What VS Code or IntelliJ call it, where the label says it in other words: the palette finds it by these too.
+    pub(crate) fn other_names(self) -> &'static [&'static str] {
+        match self {
+            Self::SearchProject => &["Find in Files"],
+            Self::ProjectReplace => &["Replace in Files"],
+            Self::FindFile => &["Go to File"],
+            Self::FindSymbol => &["Go to Symbol"],
+            Self::Usages => &["Find All References"],
+            Self::StopLaunch => &["Stop Debugging", "Stop Program"],
+            Self::Resume => &["Continue"],
+            Self::OrganizeImports => &["Optimize Imports"],
+            Self::FormatDocument => &["Reformat Code"],
+            Self::SoftWrap => &["Word Wrap"],
+            Self::Keymap => &["Keyboard Shortcuts"],
+            Self::ChooseTheme => &["Color Theme"],
+            Self::ExtendSelection => &["Expand Selection"],
+            Self::QuitAll => &["Exit"],
+            _ => &[],
         }
     }
 
@@ -2084,6 +2119,12 @@ impl CommandId {
             Self::RunCurrentFile => "Run Current File",
             Self::DebugCurrentFile => "Debug Current File",
             Self::DebugTestAtCaret => "Debug Test at Caret",
+            Self::RunSelectedTest => "Run Selected Test",
+            Self::DebugSelectedTest => "Debug Selected Test",
+            Self::GoToSelectedTest => "Go to Selected Test",
+            Self::GoToSelectedFailure => "Go to Failure",
+            Self::CopyTestFailure => "Copy Failure",
+            Self::ShowFailedTestsOnly => "Show Failed Tests Only",
             Self::Relaunch => "Rerun Program",
             Self::ChooseRunConfiguration => "Choose Run Configuration…",
             Self::RunSelectedConfiguration => "Run Selected Configuration",
@@ -2091,6 +2132,8 @@ impl CommandId {
             Self::StopLaunch => "Stop Run or Debug",
             Self::EditRunConfigurations => "Edit Run Configurations…",
             Self::ChooseTools => "Choose Tools for This Project…",
+            Self::LanguageTools => "Language Tools…",
+            Self::InstallMissing => "Install the Missing Tool…",
             Self::OpenRunConfigurationFile => "Open Run Configuration File",
             Self::ImportRunConfigurations => "Import RubyMine Run Configurations",
             Self::ToggleBreakpoint => "Toggle Breakpoint",
@@ -2138,8 +2181,6 @@ impl CommandId {
             Self::CopyServerDetails => "Copy Language Server Details",
             Self::InstallServer => "Install Language Server…",
             Self::InstallDebugger => "Install Debugger…",
-            Self::StartServerInstall => "Start Installation",
-            Self::CancelServerInstall => "Cancel Installation",
             Self::ServerRuntime => "Choose Language Server Runtime…",
             Self::MavenProfiles => "Maven Profiles…",
             Self::IncludeInBuild => "Activate the Maven Profile That Adds This File",
@@ -2324,6 +2365,8 @@ pub enum Completion {
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
     /// With the name of a remembered base that is gone (forgotten), for a notice.
     ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<(Vec<String>, Option<String>), String> },
+    /// The tests of `file`, which test run `run` listed, as it is on disk.
+    TestsRead { run: u64, file: PathBuf, tests: Option<crate::test_items::TabTests> },
     /// The first `copied` entries of the paste are done; `result` says why it stopped there, if it did.
     ExplorerCopied { request: u64, copied: usize, result: Result<(), String> },
     FileClipboard { request: u64, result: Result<(), String> },
@@ -2342,8 +2385,13 @@ pub enum Completion {
     LaidOut(Box<crate::layout::Finished>),
     LibraryRead { generation: u64, read: crate::libraries::Read },
     Navigation { request: u64, files: usize, indexed: usize, found: Option<(Vec<crate::navigation::Row>, usize)> },
-    ServerInstallOutput { request: u64, text: String },
-    ServerInstalled { request: u64, result: Result<(), String> },
+    /// The rows of the Language Tools page.
+    ToolRows { ask: u64, rows: Vec<crate::tools::Row> },
+    ToolOutput { job: u64, text: String },
+    /// How much of a download is there.
+    ToolBytes { job: u64, bytes: u64 },
+    /// An install ended; the note is what the tool still lacks to run.
+    ToolDone { job: u64, result: Result<Option<String>, String> },
     ServerRuntimes { request: u64, paths: Vec<PathBuf> },
     /// The versions installed, for a list of the Run/Debug Configurations dialog.
     ToolsSeen { request: u64, seen: run_dialog::Seen },
@@ -2352,7 +2400,7 @@ pub enum Completion {
     Sql(Box<sql_work::Reply>),
     SqlMetadata { request: u64, result: Result<crate::sql_metadata::Catalog, String> },
     ServerRuntimeSaved { request: u64, kind: semantics::runtime::Kind, result: Result<Option<PathBuf>, String> },
-    ProviderSettingsSaved { ok: bool },
+    ProviderSettingsSaved { result: Result<(), String> },
     ProjectProviderSaved { provider: usize, root: PathBuf, reset: bool, result: Result<(), String> },
     /// Maven profiles saved for JDT LS's import of `root` (or why not).
     MavenProfilesSaved { root: PathBuf, profiles: Vec<String>, result: Result<(), String> },
@@ -2556,8 +2604,10 @@ impl Input {
                 Completion::IndexReset { .. } => "index reset",
                 Completion::Moved { .. } => "moved",
                 Completion::Semantic(_) => "semantic",
-                Completion::ServerInstallOutput { .. } => "server installer output",
-                Completion::ServerInstalled { .. } => "server installed",
+                Completion::ToolRows { .. } => "tool rows",
+                Completion::ToolOutput { .. } => "tool output",
+                Completion::ToolBytes { .. } => "tool bytes",
+                Completion::ToolDone { .. } => "tool done",
                 Completion::ServerRuntimes { .. } => "Server runtimes",
                 Completion::ToolsSeen { .. } => "tools seen",
                 Completion::ProjectFormatted { .. } => "project formatted",
@@ -2577,6 +2627,7 @@ impl Input {
                 Completion::Repo { .. } => "repository",
                 Completion::GitStatus { .. } => "file status",
                 Completion::ChangedFiles { .. } => "changed-tests",
+                Completion::TestsRead { .. } => "tests of a listed file",
                 Completion::CheckedOut { .. } => "checked out",
                 Completion::Head { .. } => "head",
                 Completion::Branches { .. } => "branches",
@@ -2653,6 +2704,7 @@ pub struct State {
     recent_branches: std::collections::HashMap<PathBuf, String>,
     terminal: crate::terminal::State,
     test_results: crate::test_results::TestResults,
+    tests_view: test_view::TestView,
     /// The debug sessions, in the order they started: those that run, and those that ended since the last Debug.
     debug: Vec<DebugSession>,
     /// The one the Debug window shows.
@@ -2716,7 +2768,8 @@ pub struct State {
     navigation: Option<crate::navigation::Search>,
     index: DeclIndex,
     semantics: Semantics,
-    server_install: Option<semantics::installer::Install>,
+    tools: Option<ToolsPage>,
+    offer: Option<tools_work::Offer>,
     server_runtime: Option<semantics::runtime::Runtime>,
     /// What Claude Code in the terminal drew, the one used last at the end.
     #[cfg(feature = "ai")]
@@ -3383,6 +3436,7 @@ impl State {
     pub fn hidden(&self, id: CommandId) -> bool {
         (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !AI) || self.host.as_ref().is_some_and(|h| h.hides(id))
             || self.host.as_ref().is_some_and(|h| h.has_agents()) && self.no_terminal_for(id)
+            || (id == CommandId::LanguageTools && self.plain()) || (id == CommandId::InstallMissing && self.tool_offer().is_none())
             || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
     }
     /// Whether a host with agents hides a terminal command: it has their panel and no shells of the user's. An agent that
@@ -3762,7 +3816,6 @@ impl State {
         let open = self.current_source().is_some() || self.active().is_some_and(Tab::is_file);
         self.provider().map_or_else(|| if open { "LSP unsupported" } else { "LSP no file" }.to_owned(), |v| v.status_label())
     }
-    pub fn server_install(&self) -> Option<&semantics::installer::Install> { self.server_install.as_ref() }
     pub fn server_runtime(&self) -> Option<&semantics::runtime::Runtime> { self.server_runtime.as_ref() }
     /// Tab `tab`'s path in the project, with `/` separators.
     #[cfg(feature = "ai")]
@@ -3866,7 +3919,8 @@ impl State {
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
             CommandId::NameLetterSearch => Some(self.settings.name_letter_search),
-            CommandId::OpenDiffOnMismatch => Some(self.settings.open_diff_on_mismatch),
+            CommandId::OpenDiffOnMismatch => Some(self.settings.open_test_difference),
+            CommandId::ShowFailedTestsOnly => Some(self.failed_tests_only()),
             CommandId::StopOnExceptions => Some(self.settings.debug_exceptions),
             CommandId::InlineValues => Some(self.settings.inline_values),
             CommandId::FocusOnBreakpoint => Some(self.settings.focus_on_breakpoint),
@@ -4252,8 +4306,7 @@ pub struct Session {
     settings_seq: u64,
     /// The preset and overrides resolved once: labels and key dispatch share it.
     keymap: Keymap,
-    install_request: u64,
-    install_running: Option<(u64, &'static str, Arc<std::sync::atomic::AtomicBool>)>,
+    installs: tools_work::Installs,
     runtime_request: u64,
     /// Numbers what a list of versions asked for; only the last one's answer is taken.
     tools_request: u64,
@@ -4496,6 +4549,7 @@ impl Session {
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
                 test_results: Default::default(),
+                tests_view: Default::default(),
                 debug: Vec::new(),
                 debug_shown: None,
                 run_dialog: None,
@@ -4532,7 +4586,7 @@ impl Session {
                 settings,
                 vim: Default::default(),
                 text_size: [(0, 0); 2],
-                server_install: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
+                tools: None, offer: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
                 #[cfg(feature = "ai")]
                 drawn: Vec::new(),
                 #[cfg(feature = "ai")]
@@ -4639,8 +4693,7 @@ impl Session {
             settings_saves: Arc::default(),
             settings_seq: 0,
             keymap,
-            install_request: 0,
-            install_running: None,
+            installs: Default::default(),
             runtime_request: 0,
             tools_request: 0,
             restore_workspace: false,
@@ -4899,11 +4952,11 @@ impl Session {
         if self.state.active().is_some_and(|tab| tab.csv.is_some()) && matches!(id,
             CommandId::Cut | CommandId::Paste | CommandId::Delete | CommandId::SelectAll | CommandId::ExtendSelection | CommandId::ShrinkSelection | CommandId::AddCursorBelow | CommandId::AddCursorAbove | CommandId::SelectNextOccurrence | CommandId::CollapseSelections | CommandId::IndentSelection | CommandId::OutdentSelection | CommandId::ToggleComment | CommandId::MoveLinesUp | CommandId::MoveLinesDown | CommandId::DuplicateLinesUp | CommandId::DuplicateLinesDown | CommandId::DeleteLine | CommandId::Completion | CommandId::FormatDocument | CommandId::FormatSelection | CommandId::OrganizeImports | CommandId::QuickFix | CommandId::ReplaceMatch | CommandId::ReplaceAll) { return Some("Use CSV cell editing or switch to Source"); }
         if self.csv_pending() && id.project_action().is_none() && !matches!(id, CommandId::ChooseTheme | CommandId::About | CommandId::StatusDetails | CommandId::NewWindow | CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails | CommandId::Copy) { return Some(csv_work::PENDING_FIELD); }
-        if (self.state.runtime_saving.is_some() || self.state.provider_saves > 0 || self.install_running.is_some()) && matches!(id,
-            CommandId::InstallServer | CommandId::InstallDebugger | CommandId::StartServerInstall | CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
+        if (self.state.runtime_saving.is_some() || self.state.provider_saves > 0) && matches!(id,
+            CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
             | CommandId::TrustProjectTools | CommandId::UntrustProjectTools | CommandId::FolderTrust
             | CommandId::RestartServer | CommandId::RebuildIndex | CommandId::ExcludeRubyTooling | CommandId::ResetProjectServerSettings) {
-            return Some(if self.install_running.is_some() { "Waiting for the current installation to finish or stop" } else { "Waiting for language server settings to finish saving" });
+            return Some("Waiting for language server settings to finish saving");
         }
 
         let current = self.state.current();
@@ -5097,6 +5150,7 @@ impl Session {
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
+            CommandId::RunSelectedTest | CommandId::DebugSelectedTest | CommandId::GoToSelectedTest | CommandId::GoToSelectedFailure | CommandId::CopyTestFailure | CommandId::ShowFailedTestsOnly => self.test_view_disabled(id),
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
             | CommandId::Relaunch | CommandId::ChooseRunConfiguration | CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration
             | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ChooseTools | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
@@ -5192,17 +5246,9 @@ impl Session {
                 None => Some("No folder is open"),
                 Some(p) => self.state.semantics.symbols_unavailable(Some(p.root())),
             },
-            CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails => None,
-            CommandId::InstallServer => self.state.current_source().and_then(|d| d.language()).and_then(semantics::provider::for_language).is_none().then_some("No language server for this file"),
-            CommandId::InstallDebugger => self.debugger_provider().is_none().then_some("Open a JavaScript, TypeScript or Java file: other debuggers come with their language's tools"),
-            CommandId::StartServerInstall => match self.state.server_install.as_ref() {
-                None => Some("Open Install Language Server first"),
-                Some(m) if m.running => Some("Installation is running"),
-                Some(m) if m.finished => Some("Close and reopen Install to retry"),
-                Some(m) if m.preview.disabled.is_some() => Some("Follow the setup action shown in Install Language Server"),
-                Some(_) => None,
-            },
-            CommandId::CancelServerInstall => (!self.state.server_install.as_ref().is_some_and(|m| m.running)).then_some("No installation is running"),
+            CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails | CommandId::LanguageTools | CommandId::InstallMissing => None,
+            CommandId::InstallServer => self.state.tool_of_file(crate::tools::Role::Server).is_none().then_some("No language server for this file"),
+            CommandId::InstallDebugger => self.state.tool_of_file(crate::tools::Role::Debugger).is_none().then_some("Lenz has no debugger for this file"),
             CommandId::ExcludeRubyTooling | CommandId::ResetProjectServerSettings => match self.state.project_provider() {
                 None => Some("Open a source file and wait for its language server workspace"),
                 Some((p, _)) if id == CommandId::ExcludeRubyTooling && semantics::provider::PROVIDERS[p].id != "ruby-lsp" => Some("Open a Ruby source file to configure Ruby indexing"),
@@ -5216,7 +5262,8 @@ impl Session {
                 Ok(project) if project.available.is_empty() => Some("This project's pom.xml declares no profiles"),
                 Ok(_) => None,
             },
-            CommandId::ServerRuntime => if self.state.provider_saves > 0 { Some("Waiting for provider settings to finish saving") }
+            CommandId::ServerRuntime => if self.runtime_kind().is_some_and(|kind| self.installs.provider() == Some(kind.provider())) { Some("Waiting for the current installation to finish or stop") }
+                else if self.state.provider_saves > 0 { Some("Waiting for provider settings to finish saving") }
                 else if self.runtime_kind().is_none() { Some("Open a Java or Node-based language source file to choose its server runtime") } else { None },
             CommandId::RestartServer => match self.state.provider() {
                 None => Some("No language server for this file"),
@@ -5333,7 +5380,9 @@ impl Session {
         }
     }
 
+    /// Of the Language Tools page's row while that is open, else of the open file.
     fn runtime_kind(&self) -> Option<semantics::runtime::Kind> {
+        if let Some(page) = &self.state.tools { return page.runtime() }
         match self.state.current()?.language()? {
             highlight::Language::Java => Some(semantics::runtime::Kind::Java),
             _ => self.install_provider().filter(|p| semantics::installer::node_package(p.id).is_some()).map(|p| semantics::runtime::Kind::Node(p.id)),
@@ -5348,6 +5397,7 @@ impl Session {
         for id in [
             CommandId::ServerDetails,
             CommandId::InstallServer,
+            CommandId::LanguageTools,
             CommandId::RestartServer,
             if view
                 .as_ref()
@@ -5371,8 +5421,8 @@ impl Session {
         ] {
             rows.push((crate::chrome::toggle_text(id.label(), self.on(id)), Some(id)));
         }
-        // Only for a language whose debugger Lenz downloads.
-        if self.debugger_provider().is_some() {
+        // Only for a language that has one.
+        if self.state.tool_of_file(crate::tools::Role::Debugger).is_some() {
             rows.insert(2.min(rows.len()), (CommandId::InstallDebugger.label().to_owned(), Some(CommandId::InstallDebugger)));
         }
         // The file is outside the build and a Maven profile adds its folder: the fix, right below Server Details.
@@ -5723,7 +5773,7 @@ impl Session {
         // Running tests leads the menu for a Ruby test (the one clicked: the click moved the caret) or source file.
         if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
             let mut run = Vec::new();
-            if tab.and_then(Tab::runnable_tests).is_some() { run.push(C(CommandId::RunTestAtCaret)); }
+            if tab.and_then(Tab::runnable_tests).is_some() { run.extend([C(CommandId::RunTestAtCaret), C(CommandId::DebugTestAtCaret)]); }
             run.extend(self.run_file_entries());
             entries.splice(0..0, run);
         }
@@ -6141,8 +6191,7 @@ impl Session {
         if self.closed {
             self.file_clipboard.cancel();
             self.cancel_explorer_copy();
-            self.state.server_install = None;
-            if let Some((_, _, cancel)) = &self.install_running { cancel.store(true, Ordering::Relaxed); }
+            self.installs.stop();
         }
         if arranged { self.checkpoint_workspace(); }
         if std::mem::take(&mut self.signature_due) { effect.repaint |= self.signature_at_caret(false).repaint; }
@@ -6212,6 +6261,7 @@ impl Session {
             }
         }
         effect.repaint |= self.follow_programs();
+        effect.repaint |= self.sync_test_view();
         if !self.state.debug.is_empty() { effect.repaint |= self.after_debug_input(); }
         // Documentation whose tab is no longer shown as it was is closed, not kept for its return.
         if self.state.documentation.is_some() && self.state.documentation().is_none() {
@@ -6716,7 +6766,7 @@ impl Session {
                 None => Effect::default(),
             },
             Command::ColourResults(wanted) => {
-                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Debug)) { return Effect::default(); }
+                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Debug)) { return Effect::default(); }
                 let Some(r) = self.state.results.as_mut() else { return Effect::default() };
                 if r.spans_asked.len() > search::SPANS_KEPT {
                     r.spans.clear();
@@ -6920,7 +6970,6 @@ impl Session {
             }
             Command::RerunSearch => match self.state.results.as_ref().map(|r| (r.kind, r.query.clone(), r.scope.clone())) {
                 Some((ResultsKind::Problems, _, _)) => self.show_problems(),
-                Some((ResultsKind::Tests, _, _)) => self.show_test_results(),
                 Some((ResultsKind::Debug, _, _)) => self.show_debug_view(),
                 Some((ResultsKind::Counterparts, _, _)) => Effect::default(),
                 Some((ResultsKind::ProjectSyntax, _, _)) => self.check_project_syntax(),
@@ -7588,14 +7637,16 @@ impl Session {
             Command::OpenRunConfigurationFile => self.edit_run_configurations(),
             Command::ImportRunConfigurations => self.import_run_configurations(),
             Command::RunDialog(c) => self.run_dialog_command(c),
+            Command::Tools(c) => self.tools(c),
             Command::Attach { socket } => self.attach_debugger(socket),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
             Command::ShowTestResults => self.show_test_results(),
+            Command::Tests(c) => self.test_view_command(c),
             Command::StepTestFailure { forward } => self.step_failure(forward),
             Command::RunChangedTests { branch } => self.run_changed_tests(branch),
             Command::SetOpenDiffOnMismatch(on) => {
-                self.state.settings.open_diff_on_mismatch = on;
+                self.state.settings.open_test_difference = on;
                 self.save_settings();
                 Effect { repaint: true, ..Effect::default() }
             }
@@ -7860,11 +7911,6 @@ impl Session {
                 None => Effect::default(),
             },
             Command::Symbols(query) => self.symbols(query),
-            Command::OpenServerInstall => self.open_server_install(false),
-            Command::OpenDebuggerInstall => self.open_server_install(true),
-            Command::StartServerInstall => self.start_server_install(),
-            Command::CancelServerInstall => self.cancel_server_install(),
-            Command::CloseServerInstall => { self.state.server_install = None; repaint }
             Command::OpenServerRuntime => {
                 if self.disabled(CommandId::ServerRuntime).is_some() { return Effect::default(); }
                 self.runtime_request += 1;
@@ -7922,8 +7968,8 @@ impl Session {
                 let Some((provider, _)) = doc.language().and_then(semantics::provider::for_language) else { return Effect::default() };
                 self.state.asking = None;
                 self.cancel_semantic_analysis();
-                let settings = self.state.semantics.set_enabled(provider, browse, enabled);
-                self.save_provider_settings(settings);
+                let choice = self.state.semantics.set_enabled(provider, browse, enabled);
+                self.save_provider_settings(choice);
                 self.synced = 0;
                 repaint
             }
@@ -7952,9 +7998,9 @@ impl Session {
                 self.state.asking = None;
                 let root = root.map(|r| normalized(&r));
                 self.cancel_semantic_analysis();
-                let settings = self.state.semantics.set_root(provider, browse, root);
+                let choice = self.state.semantics.set_root(provider, browse, root);
                 self.synced = 0;
-                self.save_provider_settings(settings);
+                self.save_provider_settings(choice);
                 repaint
             }
             Command::ExcludeRubyTooling => self.save_project_provider(Some(true)),
@@ -8529,10 +8575,10 @@ impl Session {
 
     /// Bring language servers in line with the documents tabs hold; roots resolve off the UI thread. Nothing
     /// happens when the tabs' documents are as they were at the last synchronization.
-    fn save_provider_settings(&mut self, settings: semantics::provider::Settings) {
+    fn save_provider_settings(&mut self, choice: semantics::provider::Edit) {
         self.state.provider_saves += 1;
         let (file, tx) = (self.state.semantics.settings_file().to_owned(), self.tx.clone());
-        self.jobs.submit(Priority::Background, move || { let ok = settings.save(&file); let _ = tx.send_blocking(Completion::ProviderSettingsSaved { ok }); });
+        self.jobs.submit(Priority::Background, move || { let result = choice.save(&file); let _ = tx.send_blocking(Completion::ProviderSettingsSaved { result }); });
     }
 
 /// The active file's Maven project for JDT LS: its root, the profiles its pom.xml declares, and those Lenz activates
@@ -9009,6 +9055,7 @@ impl Session {
             Completion::Debug { id, message } => self.debug_message(id, message),
             Completion::DebugConnected { id, result } => self.debug_connected(id, result),
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
+            Completion::TestsRead { run, file, tests } => self.tests_read(run, file, tests),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
                 self.own_exit(id);
@@ -9065,9 +9112,10 @@ impl Session {
             Completion::Projected(done) => {
                 Effect { repaint: self.projections.finish(done, |r| projection_current(&self.state, r)), copy: None, ..Effect::default() }
             }
-            Completion::ProviderSettingsSaved { ok } => {
+            Completion::ProviderSettingsSaved { result } => {
                 self.state.provider_saves = self.state.provider_saves.saturating_sub(1);
-                if !ok { self.state.messages.push("Could not save language server settings".into()); }
+                self.state.semantics.written();
+                if let Err(why) = result { self.state.messages.push(format!("Language server settings were not saved: {why}")); }
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::ThisClass { request, tab, version, class } => {
@@ -9119,8 +9167,10 @@ impl Session {
                 }
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
-            Completion::ServerInstallOutput { request, text } => self.server_install_output(request, &text),
-            Completion::ServerInstalled { request, result } => self.server_installed(request, result),
+            Completion::ToolRows { ask, rows } => self.tool_rows(ask, rows),
+            Completion::ToolOutput { job, text } => self.tool_output(job, &text),
+            Completion::ToolBytes { job, bytes } => self.tool_bytes(job, bytes),
+            Completion::ToolDone { job, result } => self.tool_done(job, result),
             Completion::ToolsSeen { request, seen } => self.tools_seen(request, seen),
             Completion::ServerRuntimes { request, paths } => {
                 if request != self.runtime_request { return Effect::default(); }
@@ -9149,7 +9199,7 @@ impl Session {
                         self.state.semantics.reload_runtime(kind.provider());
                         self.synced = 0;
                         if let Some(model) = &mut self.state.server_runtime { model.configured = path; }
-                        self.refresh_install_runtime(kind.provider());
+                        self.tool_runtime_chosen(kind.provider());
                         format!("{} runtime saved. Enabled {} language servers are restarting.", kind.label(), kind.provider())
                     }
                     Err(why) => format!("{} runtime was not changed: {why}", kind.label()),
@@ -9630,6 +9680,7 @@ impl Session {
                 if done {
                     self.rewatch(); // folders the walk found
                     self.find_run_configurations();
+                    self.ask_tools();
                     self.rescanning = false;
                     if std::mem::take(&mut self.rescan_again) {
                         self.rescan();
@@ -11278,14 +11329,7 @@ impl Session {
         let (list, file) = (list.clone(), self.recent_alone_file.clone());
         self.recent_alone_seq += 1;
         let (seq, saves) = (self.recent_alone_seq, self.recent_alone_saves.clone());
-        self.jobs.submit(Priority::Background, move || {
-            // Two quick opens save from two workers: the newer list wins.
-            let mut written = saves.lock().unwrap_or_else(|e| e.into_inner());
-            if *written < seq {
-                save_json(&file, &list);
-                *written = seq;
-            }
-        });
+        self.jobs.submit(Priority::Background, move || save_recent(&file, &list, seq, &saves));
     }
 
     fn open_root(&mut self, root: PathBuf) {
@@ -11367,13 +11411,7 @@ impl Session {
         let asked = self.launches.asked;
         // Discovery is background work: loads of files the user is waiting for go first.
         self.jobs.submit(Priority::Background, move || {
-            // Two quick root changes save from two workers: the newer list wins.
-            let mut written = saves.lock().unwrap_or_else(|e| e.into_inner());
-            if *written < seq {
-                save_json(&file, &recent);
-                *written = seq;
-            }
-            drop(written);
+            save_recent(&file, &recent, seq, &saves);
             let _ = saved.recv();
             let (file, from) = crate::places::files_for(&places_dir, &root);
             let result = crate::places::read(&from, &root);
@@ -11490,8 +11528,12 @@ impl Session {
         let undebugged: Vec<_> = configurations.configurations.iter().map(|c| (scope == navigation::Scope::Debug).then(|| crate::run_config::undebuggable(c, &configurations, &self.state.found)).flatten()).collect();
         // Those that can run, each with its command, then the file's entries Lenz cannot use, each with its reason.
         let unusable = configurations.broken.into_iter().map(|b| (b.name, b.why));
+        // The last tests that ran are first: run again as a configuration is.
+        let tests = self.test_runs.listed.as_ref().filter(|_| matches!(scope, navigation::Scope::Run | navigation::Scope::Debug | navigation::Scope::Configurations));
+        let chosen = |name: &str| scope == navigation::Scope::Configurations && self.state.run_selected.as_deref() == Some(name);
         let snapshot = Snapshot {
-            runs: configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) })
+            runs: tests.map(|t| navigation::RunRow { icon: t.icon(), disabled: (scope == navigation::Scope::Debug).then(|| t.undebugged(&self.state.found)).flatten(), running: self.running(&t.name) }).into_iter()
+                .chain(configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) }))
                 .chain(unusable.clone().map(|(name, _)| navigation::RunRow { icon: None, disabled: cannot_run, running: self.running(&name) })).collect(),
             sessions: if scope == navigation::Scope::Sessions { self.state.debug_sessions() } else { Vec::new() },
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
@@ -11501,12 +11543,12 @@ impl Session {
             actions: if matches!(scope, navigation::Scope::All | navigation::Scope::Actions) { self.actions() } else { Vec::new() },
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
-            choices: match scope {
+            choices: tests.map(|t| (t.name.clone(), if chosen(&t.name) { "selected · last test run".into() } else { "last test run".into() })).into_iter().chain(match scope {
                 navigation::Scope::Run | navigation::Scope::Debug => configurations.configurations.into_iter().map(|c| { let d = c.detail(); (c.name, d) }).chain(unusable).collect(),
                 // The chosen one says so; the current file's script is Run Current File's, not a choice here.
                 navigation::Scope::Configurations => configurations.configurations.into_iter().map(|c| {
                     let d = c.detail();
-                    let detail = if self.state.run_selected.as_deref() == Some(c.name.as_str()) { format!("selected · {d}") } else { d };
+                    let detail = if chosen(&c.name) { format!("selected · {d}") } else { d };
                     (c.name, detail)
                 }).chain(unusable).collect(),
                 navigation::Scope::Condition => self.caret_breakpoint_texts(navigation::BreakpointField::Condition),
@@ -11519,7 +11561,7 @@ impl Session {
                 navigation::Scope::Attach => crate::run_config::debuggable().into_iter().map(|d| (format!("Ruby {}: {}", d.pid, d.what), d.socket.to_string_lossy().into_owned())).collect(),
                 navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),
                 _ => Vec::new(),
-            },
+            }).collect(),
         };
         // Recent files and actions are few, and so are a standalone scope's choices: listed at once, so that a name typed
         // and Enter right after it runs.
@@ -13294,6 +13336,9 @@ impl Session {
             }
         }
         self.checkpoint_workspace();
+        // Their jobs may still wait for a worker, and are not run any more.
+        save_recent(&self.recent_file, &self.state.recent, self.recent_seq, &self.recent_saves);
+        save_recent(&self.recent_alone_file, &self.state.recent_alone, self.recent_alone_seq, &self.recent_alone_saves);
         // The shown file is left at exit; the saver (a field) drops after this body and writes it.
         if let Some(id) = self.state.active {
             self.release(id);
@@ -13306,8 +13351,7 @@ impl Drop for Session {
         self.terminal_release_all();
         self.cancel_explorer_copy();
         self.file_clipboard.cancel();
-        self.state.server_install = None;
-        if let Some((_, _, cancel)) = &self.install_running { cancel.store(true, Ordering::Relaxed); }
+        self.installs.stop();
         if !self.interrupted { self.save_at_exit(); }
         // Before the job pool joins its workers: a worker blocked sending into a full channel returns, and running
         // scans and rankings stop.
@@ -13429,8 +13473,9 @@ struct Settings {
     name_letter_search: bool,
     /// Search Everywhere ranks files near the open and recent ones higher.
     rank_nearby_files: bool,
-    /// A test run opens Lenz Diff by itself for its first value mismatch.
-    open_diff_on_mismatch: bool,
+    /// A test run opens Lenz Diff by itself for its first value mismatch. (`open_diff_on_mismatch` was on unless turned off:
+    /// what a file says of it is no choice.)
+    open_test_difference: bool,
     /// The debugger stops on every exception raised.
     debug_exceptions: bool,
     /// While stopped, the frame's values show beside the lines that name them.
@@ -13480,7 +13525,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, tool_window_bar: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_test_difference: false, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, tool_window_bar: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 
@@ -13507,6 +13552,15 @@ fn read_settings(file: &Path) -> Settings {
 pub fn extend_path() {
     let settings = read_settings(&code_folder(&xdg_config()).join("settings.json"));
     lenz_content::launch_path::extend(&settings.path.iter().map(|dir| crate::open_path::expand(dir, Path::new(""))).collect::<Vec<_>>());
+}
+
+/// Saves the recent list `seq`, unless that or a newer one is saved: two quick changes save from two workers.
+fn save_recent(file: &Path, list: &[PathBuf], seq: u64, saves: &std::sync::Mutex<u64>) {
+    let mut written = saves.lock().unwrap_or_else(|e| e.into_inner());
+    if *written < seq {
+        save_json(file, &list);
+        *written = seq;
+    }
 }
 
 /// Best effort, atomically: a failed save loses history or a setting, never a project file.

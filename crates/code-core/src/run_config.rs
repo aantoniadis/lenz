@@ -36,7 +36,7 @@ pub mod rust;
 pub mod shell;
 mod starts;
 
-pub use debuggers::{Aid, Begin, Debugger, Way, GDB, LLDB, always_stops, both, built, chosen, debugged, for_file, for_kind, undebuggable, unused};
+pub use debuggers::{Aid, Begin, Debugger, Way, GDB, LLDB, always_stops, both, built, chosen, debugged, for_file, for_kind, program_of, undebuggable, undebugged_tests, unused};
 pub use find::{Found, Project, SUBPROJECTS, find};
 pub(crate) use frameworks::{group_of, same_group};
 pub use frameworks::{Asked, COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, Made, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};

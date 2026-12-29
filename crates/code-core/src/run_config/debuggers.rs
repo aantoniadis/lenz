@@ -47,8 +47,8 @@ pub enum Way {
     Server {
         /// How long the socket may take to appear, while its program runs.
         wait: Duration,
-        /// A plan under it, waiting for Lenz on the socket (last), in the opened folder.
-        start: fn(Plan, &Path, &Path) -> Result<Plan, String>,
+        /// A plan under it, waiting for Lenz on the socket, in the opened folder.
+        start: fn(Plan, &Path, &Path, &Settings) -> Result<Plan, String>,
     },
     /// Lenz starts the debugger's adapter, which asks for the program's tab.
     Adapter {
@@ -174,6 +174,23 @@ pub fn chosen(with: &'static Debugger, settings: &Settings) -> &'static Debugger
     TWO.iter().find(|(first, entry, _)| *first == with && cfg!(target_os = "linux") && gdb(entry)).map_or(with, |(_, _, second)| second)
 }
 
+/// The program of `with` that a session with this environment starts, or why there is none. `None`: it is the project's own
+/// (debugpy, Ruby's debug gem, Bun).
+pub fn program_of(with: &'static Debugger, env: &[(OsString, OsString)], settings: &Settings) -> Option<Result<PathBuf, String>> {
+    use super::{gdb, go, rust::debug::lldb};
+    Some(match with.adapter.id {
+        "go" => go::delve(env, settings),
+        "lldb-dap" => lldb(env, settings, ["rust-analyzer", "Rust"]),
+        "lldb-c" => lldb(env, settings, ["cpp", "C and C++"]),
+        "lldb-dap-blood" => lldb(env, settings, ["blood", "Blood"]),
+        "gdb-c" => gdb::gdb(env, settings, "cpp"),
+        "gdb-rust" => gdb::gdb(env, settings, "rust-analyzer"),
+        "js-debug" => super::javascript::debug::server(settings),
+        "java" => crate::semantics::java_debug::jar(settings),
+        _ => return None,
+    })
+}
+
 /// The names `text` reads: not a field or a call on something (`.count`), nor words in strings, which open and close with
 /// one of `quotes`, or after `comment`. Whether each is a variable, the stopped frame says.
 pub(crate) fn plain_names<'a>(text: &'a str, comment: &str, quotes: &str) -> Vec<(Range<usize>, &'a str)> {
@@ -221,9 +238,15 @@ pub fn built(socket: &Path) -> PathBuf {
     path.into()
 }
 
+/// Why the tests that `kind` runs cannot be debugged, whatever is installed.
+pub fn undebugged_tests(kind: Kind, found: &Found) -> Option<&'static str> {
+    if kind == &super::blood::BLOOD_TEST { return Some(super::blood::UNDEBUGGED_TESTS) }
+    for_kind(kind, found).err()
+}
+
 /// Why `c` cannot be debugged; `all` holds the configurations a compound lists.
 pub fn undebuggable(c: &Configuration, all: &Contents, found: &Found) -> Option<&'static str> {
-    if c.kind != &COMPOUND { return for_kind(c.kind, found).err() }
+    if c.kind != &COMPOUND { return undebugged_tests(c.kind, found) }
     let one = |m: &Configuration| m.origin == Origin::File && m.starts_alone() && for_kind(m.kind, found).is_ok() && c.members().contains(&m.name);
     if all.configurations.iter().any(one) { None } else { Some("None of its configurations has a debugger") }
 }
@@ -232,7 +255,7 @@ pub fn undebuggable(c: &Configuration, all: &Contents, found: &Found) -> Option<
 #[cfg(test)]
 pub(super) fn under_server(d: &Debugger, plan: Plan, root: &Path, socket: &Path) -> Result<Plan, String> {
     let Way::Server { start, .. } = d.way else { panic!("{} serves on no socket", d.adapter.name) };
-    start(plan, root, socket)
+    start(plan, root, socket, &Settings::default())
 }
 
 #[cfg(test)]
@@ -251,6 +274,18 @@ mod tests {
         for p in ["a.js", "a.ts", "a.tsx"] { assert_eq!(named(p), Ok("js-debug"), "{p}") }
         assert_eq!(named("a.rs"), Ok("lldb-dap"));
         for p in ["README.md", "notes.txt", "bin/worker"] { assert_eq!(named(p), Err("Lenz has no debugger for this kind of file"), "{p}") }
+    }
+
+    #[test]
+    fn a_debuggers_program_is_lenz_s_to_find_or_the_projects() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("gdb"), "").unwrap();
+        let env = [("PATH".into(), d.path().into()), ("HOME".into(), d.path().into()), ("GOBIN".into(), d.path().into()), ("GOPATH".into(), d.path().into())];
+        let of = |with| program_of(with, &env, &Settings::default());
+        for own in all().filter(|d| ["debugpy", "rdbg", "bun"].contains(&d.adapter.id)) { assert_eq!(of(own), None) }
+        for with in all().chain([&super::super::gdb::RUST]).filter(|d| !["debugpy", "rdbg", "bun"].contains(&d.adapter.id)) { assert!(of(with).is_some(), "{with:?}") }
+        assert_eq!(of(&go::DLV).unwrap(), Err("Debugging Go needs Delve".into()));
+        assert_eq!(of(&super::super::gdb::RUST).unwrap(), Ok(d.path().join("gdb")));
     }
 
     #[test]

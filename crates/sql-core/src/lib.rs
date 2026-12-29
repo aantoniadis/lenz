@@ -109,7 +109,8 @@ pub fn host() -> code_core::host::Host {
             CommandId::CompareSelected, CommandId::FoldersFirst, CommandId::AlwaysSelectOpenedFile, CommandId::AllByName, CommandId::RunExplorerTests],
         plain: true,
         panel: true,
-        ..Default::default()
+        #[cfg(all(feature = "ai", unix))]
+        agents: None,
     };
     #[cfg(all(feature = "ai", unix))]
     {

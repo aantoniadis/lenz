@@ -421,15 +421,18 @@ pub enum DebugTab {
     Variables,
     Console,
     Breakpoints,
+    /// The results of the test run that is debugged, and where the window is too narrow for both the details of one.
+    Tests,
+    TestDetails,
     /// The program's own output (its Run tab), as RubyMine's server log tab.
     Output,
 }
 
 impl DebugTab {
-    pub const ALL: [Self; 5] = [Self::Frames, Self::Variables, Self::Console, Self::Breakpoints, Self::Output];
+    pub const ALL: [Self; 7] = [Self::Frames, Self::Variables, Self::Console, Self::Breakpoints, Self::Tests, Self::TestDetails, Self::Output];
 
     pub fn label(self) -> &'static str {
-        match self { Self::Frames => "Frames", Self::Variables => "Threads & Variables", Self::Console => "Console", Self::Breakpoints => "Breakpoints", Self::Output => "Output" }
+        match self { Self::Frames => "Frames", Self::Variables => "Threads & Variables", Self::Console => "Console", Self::Breakpoints => "Breakpoints", Self::Tests => "Tests", Self::TestDetails => "Details", Self::Output => "Output" }
     }
 }
 
@@ -478,7 +481,14 @@ impl State {
     /// only for a program Lenz started (not one it attached to).
     pub fn debug_tabs(&self, two_columns: bool) -> Vec<DebugTab> {
         let output = self.debug().is_some_and(|d| d.program.is_some());
-        DebugTab::ALL.into_iter().filter(|t| match t { DebugTab::Frames => !two_columns, DebugTab::Output => output, _ => true }).collect()
+        let tests = self.debugs_tests();
+        DebugTab::ALL.into_iter().filter(|t| match t {
+            DebugTab::Frames => !two_columns,
+            DebugTab::Tests => tests,
+            DebugTab::TestDetails => tests && !two_columns,
+            DebugTab::Output => output,
+            DebugTab::Variables | DebugTab::Console | DebugTab::Breakpoints => true,
+        }).collect()
     }
 
     /// The right-click menu of a variable's row (the debug view's, the Evaluate window's), as RubyMine's.
@@ -594,8 +604,8 @@ impl State {
         let root = self.project.as_ref().map(|p| p.root().to_path_buf());
         let shown = |p: &Path| root.as_deref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().into_owned();
         match (tab, self.debug()) {
-            // The program's output is its terminal tab, drawn by each adapter's terminal.
-            (DebugTab::Output, Some(_)) => Vec::new(),
+            // The program's output is its terminal tab, drawn by each adapter's terminal; its tests are [`State::test_rows`].
+            (DebugTab::Output | DebugTab::Tests | DebugTab::TestDetails, Some(_)) => Vec::new(),
             (DebugTab::Breakpoints, _) | (_, None) => {
                 let rows: Vec<PaneRow> = self.breakpoints.all().iter().enumerate().map(|(index, b)| {
                     let mut text = match (&b.log_message, &b.condition) {
@@ -825,14 +835,18 @@ impl State {
     }
 }
 
+/// Whether programs run and are debugged on this system, and what is said where they are not.
+pub(super) const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+pub(super) const UNSUPPORTED: &str = "Run and Debug are currently supported on Linux and macOS";
+
 impl Session {
     pub(super) fn launch_disabled(&self, id: CommandId) -> Option<&'static str> {
         let project = self.state.project.as_ref().map(|p| p.root());
         let debug = self.state.debug().map(|d| d.debugger.status());
         let connected = self.state.debug().is_some_and(|d| d.connection.is_some());
         let stopped = connected && debug == Some(&debug_core::Status::Stopped);
-        if !cfg!(any(target_os = "linux", target_os = "macos")) && !matches!(id, CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations) {
-            return Some("Run and Debug are currently supported on Linux and macOS");
+        if !SUPPORTED && !matches!(id, CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations) {
+            return Some(UNSUPPORTED);
         }
         match id {
             CommandId::RunConfiguration | CommandId::DebugConfiguration => project.is_none().then_some("Open a project folder first"),
@@ -848,7 +862,7 @@ impl Session {
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
                 Some(t) => run_config::unopened(&t.source, &self.state.head(t)),
             },
-            CommandId::DebugTestAtCaret => self.test_disabled(CommandId::RunTestAtCaret),
+            CommandId::DebugTestAtCaret => self.test_disabled(CommandId::RunTestAtCaret).or_else(|| self.state.debug_test_disabled(self.state.active()?.id)),
             CommandId::Relaunch => self.to_rerun(&On::Focus).err(),
             CommandId::ChooseRunConfiguration => project.is_none().then_some("Open a project folder first"),
             CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration => match () {
@@ -857,7 +871,7 @@ impl Session {
                 _ if self.state.run_selected.as_deref().is_some_and(|n| self.all_run(n)) => Some("It is already running"),
                 // An entry Lenz cannot use says its own reason when it is run.
                 _ if id == CommandId::DebugSelectedConfiguration => self.state.runs.configurations.iter().find(|c| Some(&c.name) == self.state.run_selected.as_ref())
-                    .and_then(|c| run_config::undebuggable(c, &self.state.runs, &self.state.found)),
+                    .map_or_else(|| self.test_runs.listed(self.state.run_selected.as_deref()?)?.undebugged(&self.state.found), |c| run_config::undebuggable(c, &self.state.runs, &self.state.found)),
                 _ => None,
             },
             CommandId::StopLaunch => self.to_stop(&On::Focus).err(),
@@ -1038,13 +1052,17 @@ impl Session {
     /// The private folder of program `id`'s debugger.
     pub(super) fn folder_of(&self, id: u64) -> Option<PathBuf> { self.socket_of(id).map(|s| adapters(&s)) }
 
-    /// Put `plan` under `with` for debug session `id`: how its debugger is reached.
+    /// Put `plan` under `with` for debug session `id`: how its debugger is reached. A tool that this lacks is offered.
     pub(super) fn reach(&mut self, with: &'static run_config::Debugger, id: u64, plan: &mut crate::test_run::Plan, site: Site) -> Result<Reach, String> {
+        self.reached(with, id, plan, site).inspect_err(|why| self.offer_tool(with, why))
+    }
+
+    fn reached(&mut self, with: &'static run_config::Debugger, id: u64, plan: &mut crate::test_run::Plan, site: Site) -> Result<Reach, String> {
         let Site { root, own, key, at } = site;
         match with.way {
             Way::Server { wait, start } => {
                 let socket = self.socket_path(id)?;
-                *plan = start(plan.clone(), root, &socket)?;
+                *plan = start(plan.clone(), root, &socket, self.state.semantics.settings())?;
                 Ok(Reach::Socket(socket, wait))
             }
             Way::Adapter { begin, .. } | Way::Held { begin, .. } => {

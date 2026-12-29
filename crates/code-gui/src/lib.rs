@@ -44,6 +44,7 @@ mod canvas;
 #[cfg(feature = "ai")]
 mod result;
 mod terminal;
+mod test_panel;
 mod source;
 mod inline_diagnostics;
 mod close;
@@ -54,6 +55,7 @@ mod recovery;
 mod reconcile;
 mod projects;
 mod run_dialog;
+mod tools_page;
 mod debug_panel;
 mod evaluate_window;
 #[cfg(feature = "ai")]
@@ -96,7 +98,7 @@ fn paint_run_mark(window: &mut Window, x: f32, y: f32, line_h: f32, mark: code_c
         Mark::Ended(Outcome::Passed) => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.95, 0.05)); p.line_to(at(-0.3, 0.7)); p.line_to(at(0.95, -0.75)); p }
         Mark::Ended(Outcome::Failed | Outcome::Error) => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.75, -0.75)); p.line_to(at(0.75, 0.75)); p.move_to(at(0.75, -0.75)); p.line_to(at(-0.75, 0.75)); p }
         Mark::Running => return circle(window, r * 1.5, color, px(0.0)),
-        Mark::Ended(Outcome::Skipped) => return circle(window, r * 1.7, gpui::transparent_black(), stroke),
+        Mark::Ended(Outcome::Skipped | Outcome::Stopped) => return circle(window, r * 1.7, gpui::transparent_black(), stroke),
     };
     if let Ok(path) = path.build() { window.paint_path(path, color); }
 }
@@ -197,6 +199,8 @@ pub enum Modal {
     /// Maven Profiles…: the active profiles, typed as a list.
     MavenProfiles { path: String },
     ServerRuntime { path: String, at: usize },
+    /// The Language Tools page: the first row and the first line of its text shown, where they were scrolled.
+    Tools { top: Option<usize>, line: usize },
     /// The text's context menu, opened at a point: its entries and the highlighted one.
     Context { entries: Vec<MenuEntry>, at: usize, x: f32, y: f32, scroll: f32 },
     /// Go to line: what is typed so far (`line` or `line:column`), and why the last Enter was refused.
@@ -239,7 +243,6 @@ pub enum Modal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Details {
     Workspace,
-    Install,
     Terminal { ticket: u64 },
     Text,
     Sql,
@@ -459,6 +462,7 @@ pub struct ReaderView {
     /// Popup viewport and fractional wheel steps, independent of the highlighted option.
     modal_scroll: std::cell::Cell<usize>,
     modal_wheel: std::cell::Cell<f32>,
+    tools_lines: std::cell::RefCell<Option<tools_page::CutText>>,
     /// Fractional trackpad movement belongs to its pane and tab.
     wheel: [gpui::Point<f32>; 2],
     wheel_tab: [Option<(TabId, u64)>; 2],
@@ -528,6 +532,7 @@ pub struct ReaderView {
     evaluate_scroll: (usize, Option<usize>, f32),
     /// Where the Debug window's Output tab shows the program's terminal, as last laid out.
     debug_output_area: Option<Bounds<Pixels>>,
+    test_panel: test_panel::TestPanel,
     /// The Evaluate window's caret and focus while a row's right-click menu stands over it.
     evaluate_under: Option<(lenz_content::field_edit::Cursor, bool)>,
     debug_pane_drawn: Option<debug_panel::DebugPaneLayout>,
@@ -1043,7 +1048,7 @@ impl ReaderView {
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
         let ui = lenz_gpui::ui::Ui::new(cx);
-        let mut view = Self { session, ui, bar_hover: false, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, under: 0.0, dock: None, stripe: 0.0, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_revealed: None, debug_pane_wheel: 0.0, evaluate_scroll: (0, None, 0.0), debug_output_area: None, evaluate_under: None, debug_pane_drawn: None, attention_seen: 0, #[cfg(feature = "test-support")] raised_for_test: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, breakpoint_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
+        let mut view = Self { session, ui, test_panel: Default::default(), bar_hover: false, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, under: 0.0, dock: None, stripe: 0.0, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_revealed: None, debug_pane_wheel: 0.0, evaluate_scroll: (0, None, 0.0), debug_output_area: None, evaluate_under: None, debug_pane_drawn: None, attention_seen: 0, #[cfg(feature = "test-support")] raised_for_test: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), tools_lines: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, breakpoint_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -1230,9 +1235,9 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Terminal { ticket }, .. }) => self.dispatch(Command::Terminal(code_core::terminal::Command::Confirm { ticket, accept: false }), cx),
             Some(Modal::Navigation { .. }) => { self.navigation_drawn = None; self.dispatch(Command::CloseSearchEverywhere, cx); },
             Some(Modal::ServerRuntime { .. }) => self.dispatch(Command::CloseServerRuntime, cx),
-            Some(Modal::StatusDetails { kind: Details::Install, .. }) => self.dispatch(Command::CloseServerInstall, cx),
             Some(Modal::Themes { .. }) => self.dispatch(Command::PreviewTheme(None), cx),
             Some(Modal::RunDialog { .. }) => self.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel)), cx),
+            Some(Modal::Tools { .. }) => self.dispatch(Command::Tools(code_core::session::ToolsCommand::Close), cx),
             Some(Modal::Evaluate { .. }) => self.dispatch(Command::Debug(code_core::session::DebugCommand::CloseEvaluate), cx),
             Some(Modal::StatusDetails { kind: Details::External, .. }) => self.choose_external(code_core::external::Choice::Cancel,cx),
             Some(Modal::StatusDetails { kind: Details::Reconcile, .. }) => self.choose_reconcile(code_core::reconcile::Choice::KeepDraft,cx),
@@ -1249,7 +1254,6 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Trust, .. }) => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted), cx),
             _ => {}
         }
-        self.sync_install_prompt();
         cx.notify();
     }
 
@@ -1337,20 +1341,8 @@ impl ReaderView {
 
     /// Follow the core's decision prompts. Any core dispatch can open or settle one (each finishes by accounting
     /// completed saves), a render-time layout command included, so rendering calls this after its own dispatches.
-    fn sync_install_prompt(&mut self) {
-        match (self.session.state().server_install().map(|m|(m.title(),m.text())), &mut self.modal) {
-            (Some((_,text)),Some(Modal::StatusDetails {kind:Details::Install,text:body,..})) => *body=text,
-            (Some((title,text)),None) => {
-                self.modal_scroll.set(0);
-                self.modal=Some(Modal::StatusDetails {title,text,logo:None,kind:Details::Install});
-            }
-            (None,Some(Modal::StatusDetails {kind:Details::Install,..})) => self.modal=None,
-            _=>{}
-        }
-    }
     fn sync_prompts(&mut self) {
         self.sync_open_project_prompt();
-        self.sync_install_prompt();
         self.sync_close_prompt();
         self.sync_external_prompt();
         self.sync_replace_prompt();
@@ -1562,6 +1554,7 @@ impl ReaderView {
         // The core's commit popup opens, follows and closes its dialog.
         // The core's Run/Debug Configurations dialog opens and closes this one.
         self.sync_run_dialog();
+        self.sync_tools_page();
         self.sync_evaluate_window();
         // The core's Git Branches popup opens and closes its list.
         match (self.session.state().branches().is_some(), &self.modal) {
@@ -2379,6 +2372,7 @@ impl ReaderView {
         if key == "escape" && !ctrl && !k.modifiers.alt && self.session.workspace_busy() {
             self.dispatch(Command::CancelWorkspaceEdit, cx); cx.stop_propagation(); return;
         }
+        if self.test_panel_key(ev, window, cx) { return; }
         if self.terminal_key(ev, window, cx) { return; }
         if self.activity_key(ev, window, cx) { return; }
         #[cfg(feature = "ai")]
@@ -2716,7 +2710,7 @@ impl ReaderView {
                     None => self.modal = Some(Modal::Places { list, query, at }),
                 }
             }
-            m @ Some(Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Mnemonic | Modal::Keymap { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. }) => self.modal = m,
+            m @ Some(Modal::Tools { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Mnemonic | Modal::Keymap { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. }) => self.modal = m,
             None => {}
         }
     }
@@ -2746,7 +2740,7 @@ impl ReaderView {
                 Some(i) if i < self.session.keymap().rows().len() => *at = i,
                 _ => return,
             },
-            Some(Modal::RunDialog { .. } | Modal::Evaluate { .. }) => return,
+            Some(Modal::RunDialog { .. } | Modal::Evaluate { .. } | Modal::Tools { .. }) => return,
             Some(Modal::ServerRuntime { at, .. } | Modal::Siblings { at, .. } | Modal::Places { at, .. } | Modal::Branches { at, .. } | Modal::NewScratch { at, .. } | Modal::ScratchFiles { at, .. } | Modal::Recent { at, .. }) => match row.checked_sub(FINDER_HEADER_ROWS) {
                 Some(i) => *at = i,
                 None => return,
@@ -2768,7 +2762,7 @@ impl ReaderView {
         if self.popup_field_key() != before { self.popup_fields.clear(); }
     }
     fn modal_key_inner(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run_dialog_key(ev, cx) { return; }
+        if self.run_dialog_key(ev, cx) || self.tools_key(ev, cx) { return; }
         if self.open_path_key(ev, cx) { return; }
         if let Some(Modal::StatusDetails { kind: Details::Terminal { ticket }, .. }) = self.modal {
             match ev.keystroke.key.as_str() {
@@ -2928,15 +2922,6 @@ impl ReaderView {
         }
         if matches!(self.modal,Some(Modal::StatusDetails {kind:Details::Change,..})) && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt {
             match key { "d" => return self.run(CommandId::ShowChangeDiff,window,cx), "r" => return self.run(CommandId::RevertChange,window,cx), _=>{} }
-        }
-        if matches!(self.modal, Some(Modal::StatusDetails { kind: Details::Install, .. })) && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt {
-            match key {
-                "s" | "enter" => { self.run(self.session.server_install_start_action(),window,cx); return; }
-                "r" if self.session.server_install_actions().contains(&CommandId::ServerRuntime) => { self.run(CommandId::ServerRuntime,window,cx); return; }
-                "c" => { self.run(CommandId::CancelServerInstall,window,cx); return; }
-                "d" => { self.run(CommandId::ServerDetails,window,cx); return; }
-                _ => {}
-            }
         }
         if let Some(Modal::StatusDetails { text, kind, .. }) = &self.modal {
             if *kind == Details::Sql && key == "m" && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt {
@@ -3524,7 +3509,7 @@ impl ReaderView {
         }
         let len = match &self.modal {
             // Handled above.
-            Some(Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. }) => 0,
+            Some(Modal::Tools { .. } | Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. }) => 0,
             Some(Modal::ServerRuntime { .. }) => self.modal_rows().len().saturating_sub(FINDER_HEADER_ROWS),
             Some(Modal::LanguageServer { .. }) => self.server_rows().len(),
             Some(Modal::Commands { .. }) => self.session.command_menu().len(),
@@ -3928,7 +3913,7 @@ impl ReaderView {
             self.clamp_context();
             return cx.notify();
         }
-        if self.evaluate_wheel(ev, cx) || self.run_dialog_wheel(ev, cx) { return; }
+        if self.evaluate_wheel(ev, cx) || self.run_dialog_wheel(ev, cx) || self.tools_wheel(ev, cx) { return; }
         if self.modal.is_some() {
             if let Some(layout) = self.form_layout() {
                 let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(l) => -l.y * 3.0 };
@@ -3939,7 +3924,7 @@ impl ReaderView {
             }
             return cx.notify();
         }
-        if self.terminal_wheel(ev, cx) { return; }
+        if self.test_panel_wheel(ev, cx) || self.terminal_wheel(ev, cx) { return; }
         if self.debug_pane_wheel(ev, cx) { return; }
         if self.csv_wheel(ev, cx) { return; }
         self.link = None; // the text moves under the pointer; the next move finds it again
@@ -4134,7 +4119,6 @@ impl ReaderView {
     pub(crate) fn details_labels(&self, kind: Details) -> Vec<&'static str> {
         match kind {
             Details::Workspace => vec!["Previous (P)", "Next (N)", "Include/exclude", "Apply (A)", "Cancel"],
-            Details::Install => self.session.server_install_actions().into_iter().map(CommandId::label).chain(std::iter::once("Close")).collect(),
             Details::Checkout => self.session.checkout_choices().into_iter().map(|c| c.0).collect(),
             Details::Trust => self.session.trust_choices().into_iter().map(|(_, c)| match c {
                 code_core::session::TrustChoice::StayRestricted => "Stay Restricted (Esc)",
@@ -4655,7 +4639,7 @@ impl ReaderView {
             return cx.notify();
         }
         if self.form_click(ev.position, window, cx) { return; }
-        if self.run_dialog_click(ev.position, window, cx) { return; }
+        if self.run_dialog_click(ev.position, window, cx) || self.tools_click(ev.position, cx) { return; }
         if self.evaluate_click(ev, cx) { return; }
         // A click on a modal's row picks it (see `modal_click`); on its header, input or padding it does nothing; one
         // outside dismisses the modal. Go to Line has no rows: any click dismisses it, as before.
@@ -4668,10 +4652,6 @@ impl ReaderView {
                         let hit = l.details_buttons(self.pop_w(), &self.details_labels(kind)).iter().position(|b| b.contains(&ev.position));
                         match (kind, hit) {
                             (Details::Terminal { ticket }, Some(i)) => self.dispatch(Command::Terminal(code_core::terminal::Command::Confirm { ticket, accept: i == 0 }), cx),
-                            (Details::Install, Some(i)) => {
-                                if let Some(id) = self.session.server_install_actions().get(i).copied() { self.run(id,window,cx); }
-                                else { self.close_modal(cx); }
-                            }
                             (Details::External,Some(i)) => {if let Some(choice)=code_core::external::Choice::ALL.get(i) {self.choose_external(*choice,cx);}}
                             (Details::Reconcile,Some(i)) => {if let Some(choice)=code_core::reconcile::Choice::ALL.get(i) {self.choose_reconcile(*choice,cx);}}
                             (Details::Replace,Some(i)) => {if let Some(choice)=code_core::save::ReplaceChoice::ALL.get(i) {self.choose_replace(*choice,cx);}}
@@ -4710,7 +4690,7 @@ impl ReaderView {
             }
             return;
         }
-        if self.terminal_click(ev, window, cx) { return; }
+        if self.test_panel_click(ev, window, cx) || self.terminal_click(ev, window, cx) { return; }
         #[cfg(feature = "ai")]
         if self.walk_down(ev.position, cx) { return; }
         self.blur_terminal(cx);
@@ -5104,7 +5084,7 @@ impl ReaderView {
             return;
         }
         window.focus(&self.focus, cx);
-        if self.terminal_click(ev, window, cx) { return; }
+        if self.test_panel_click(ev, window, cx) || self.terminal_click(ev, window, cx) { return; }
         // A variable's row in the debug view: selected, with its menu.
         if self.modal.is_none() && self.debug_pane_right_click(ev, cx) { return; }
         self.blur_terminal(cx);
@@ -5151,8 +5131,9 @@ impl ReaderView {
             self.modal = Some(Modal::Context { entries, at: 0, x, y, scroll: 0.0 });
             return cx.notify();
         }
-        // On the blame column: the caret goes to that line, so the commit commands act on it.
-        if let Some((pane, tab, line)) = self.annotation_at(ev.position) {
+        // On a test's run control or the blame column: the caret goes to that line, so the menu's commands act on it.
+        let mark = self.run_control_at(ev.position).and_then(|(pane, c)| Some((pane, self.session.state().shown(pane)?.id(), c.line)));
+        if let Some((pane, tab, line)) = mark.or_else(|| self.annotation_at(ev.position)) {
             if pane != self.session.state().focused_pane() {
                 self.dispatch(Command::FocusPane(pane), cx);
             }
@@ -5160,7 +5141,8 @@ impl ReaderView {
             if let Some(start) = start {
                 self.dispatch(Command::Select(Selection { anchor: start, head: start }), cx);
             }
-            let entries = self.session.context_menu();
+            let entries = if mark.is_some() { self.session.test_mark_menu() } else { self.session.context_menu() };
+            if entries.is_empty() { return; }
             let at = entries.iter().position(|e| *e != MenuEntry::Separator).unwrap_or(0);
             self.modal = Some(Modal::Context { entries, at, x, y, scroll: 0.0 });
             return cx.notify();
@@ -5264,7 +5246,7 @@ impl ReaderView {
             Some(Drag::Explorer | Drag::ResultsList | Drag::Agents { .. } | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split) if self.session.state().split() == Some(Split::Columns) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split | Drag::Results | Drag::Terminal) => Some(gpui::CursorStyle::ResizeUpDown),
-            None if self.link.is_some() || self.run_hovered().is_some() || self.breakpoint_hover.is_some() && self.modal.is_none() || self.mark_hovered().is_some() || self.value_hover && self.modal.is_none() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover || self.agent_hover.is_some() => Some(gpui::CursorStyle::PointingHand),
+            None if self.test_link_hovered() || self.link.is_some() || self.run_hovered().is_some() || self.breakpoint_hover.is_some() && self.modal.is_none() || self.mark_hovered().is_some() || self.value_hover && self.modal.is_none() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover || self.agent_hover.is_some() => Some(gpui::CursorStyle::PointingHand),
             None if self.text_hover && self.modal.is_none() => Some(gpui::CursorStyle::IBeam),
             _ => None,
         }
@@ -5350,8 +5332,9 @@ impl ReaderView {
             .chain(self.explorer_buttons().into_iter().filter(|_| (self.bar_h()..self.body_y()).contains(&y))).find(|b| (b.0..b.1).contains(&x)).map(|b| b.2)).flatten().or_else(|| {
                 if self.modal.is_some() { None }
                 else if y >= self.height - self.status_h() && self.status_h() > 0.0 { self.status_action_at(ev.position) }
-                else { self.tab_button_at(x, y).and_then(Result::ok).or_else(|| self.results_buttons().into_iter().find(|(b, ..)| b.contains(&ev.position)).map(|(_, id, _)| id)) }
+                else { self.tab_button_at(x, y).and_then(Result::ok).or_else(|| self.results_buttons().into_iter().find(|(b, ..)| b.contains(&ev.position)).map(|(_, id, _)| id)).or_else(|| self.test_button_at(ev.position)) }
             });
+        self.test_panel_hover(ev.position, cx);
         let more_hover = self.modal.is_none() && matches!(self.tab_button_at(x, y), Some(Err(_)));
         let tab_hover = self.modal.is_none().then(|| self.panes.iter().find(|g| (g.bar.2..g.bar.2 + tabs_h()).contains(&y) && (g.bar.0..self.tabs_end(g)).contains(&x))).flatten()
             .and_then(|g| self.tab_hits.iter().find(|(a, b, id)| (*a..*b).contains(&x) && self.session.state().pane_tabs(g.pane).any(|t| t.id() == *id))).map(|h| h.2);
@@ -5514,6 +5497,7 @@ impl ReaderView {
         if self.panel_top < f32::MAX && near(y, self.panel_top) {
             return Some(Drag::Results);
         }
+        if self.on_test_split(gpui::point(px(x), px(y))) { return Some(Drag::ResultsList); }
         if self.panel_list_w < self.width && near(x, self.panel_list_w) && y >= self.panel_list_y - if self.debug_panel_shown() { debug_panel::list_head() } else { 0.0 } && y < self.body_bottom() {
             return Some(Drag::ResultsList);
         }
@@ -5549,7 +5533,7 @@ impl ReaderView {
                 let bottom = self.body_bottom();
                 self.layout.results_permille = permille(((bottom - y) / (bottom - top).max(1.0)).clamp(0.05, 0.95));
             }
-            Drag::ResultsList => self.layout.results_list_permille = permille((x / self.width.max(1.0)).clamp(0.15, 0.85)),
+            Drag::ResultsList => self.layout.results_list_permille = permille(self.test_split_share(x).unwrap_or(x / self.width.max(1.0)).clamp(0.15, 0.85)),
             Drag::Terminal => {
                 if self.terminal_height() == 0.0 { self.drag = None; return; }
                 let (bottom, available) = self.terminal_room();
@@ -6696,7 +6680,7 @@ impl ReaderView {
     /// The open modal's box and wrapped lines. Paint and hit testing share the independent viewport.
     fn modal_layout(&self) -> Option<ModalLayout> {
         if self.modal.as_ref().is_some_and(Modal::is_form) { return None; }
-        let at = self.modal.as_ref().filter(|m| !matches!(m, Modal::Context { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. }))?.at();
+        let at = self.modal.as_ref().filter(|m| !matches!(m, Modal::Context { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::RunDialog { .. } | Modal::Evaluate { .. } | Modal::Tools { .. }))?.at();
         let mut lines = self.modal_lines();
         let at = at.min(lines.last().map_or(0, |r| r.0));
         let mw = self.modal_width();
@@ -6926,7 +6910,7 @@ impl ReaderView {
                 }));
                 rows
             }
-            Some(Modal::RunDialog { .. } | Modal::Evaluate { .. }) => Vec::new(),
+            Some(Modal::RunDialog { .. } | Modal::Evaluate { .. } | Modal::Tools { .. }) => Vec::new(),
             Some(Modal::Keymap { capture, .. }) => {
                 let hint = if *capture {
                     "Press the new shortcut (Esc cancels); its command keeps its menu entry either way".to_string()
@@ -7427,7 +7411,7 @@ impl Render for ReaderView {
         let window_tabs = if debug_window { debug_panel::window_tabs_h() } else { 0.0 };
         let window_body = (panel_h - tabs_h - window_tabs).max(0.0);
         let (debug_list, debug_pane_on) = match (side, debug_tab) {
-            (_, code_core::session::DebugTab::Output) => (false, false),
+            (_, code_core::session::DebugTab::Output | code_core::session::DebugTab::Tests | code_core::session::DebugTab::TestDetails) => (false, false),
             (true, code_core::session::DebugTab::Variables | code_core::session::DebugTab::Frames) => (true, true),
             (false, code_core::session::DebugTab::Frames) => (true, false),
             _ => (false, true),
@@ -7469,6 +7453,10 @@ impl Render for ReaderView {
         // Output: the program's terminal in the window's body (the Run panel's tab, which the core keeps off the bottom).
         self.debug_output_area = (debug_window && debug_tab == code_core::session::DebugTab::Output && self.session.state().run_hosted())
             .then(|| Bounds { origin: gpui::point(px(0.0), px(window_y)), size: gpui::size(px(self.width), px(window_body)) });
+        // So are the tests of a debugged run.
+        self.test_panel.area = (debug_window && matches!(debug_tab, code_core::session::DebugTab::Tests | code_core::session::DebugTab::TestDetails))
+            .then(|| Bounds { origin: gpui::point(px(0.0), px(window_y)), size: gpui::size(px(self.width), px(window_body)) });
+        self.sync_test_panel(cx);
         if let Some(l) = &debug_pane { (self.debug_pane_scroll, self.debug_pane_revealed) = (l.first, l.at); }
         self.debug_pane_drawn = debug_pane.clone();
         #[cfg(feature = "ai")]
@@ -7737,6 +7725,7 @@ impl Render for ReaderView {
         let navigation = self.navigation_frame();
         let form = self.form_layout();
         let run_dialog = self.run_dialog_layout();
+        let tools = self.tools_layout();
         let evaluate = self.evaluate_layout();
         if let Some(l) = &evaluate { (self.evaluate_scroll.0, self.evaluate_scroll.1) = (l.first, l.at); }
         let search = self.search_layout();
@@ -7848,7 +7837,6 @@ impl Render for ReaderView {
             _ => Vec::new(),
         };
         let details_disabled = match &self.modal {
-            Some(Modal::StatusDetails { kind: Details::Install, .. }) => Some(self.session.server_install_actions().into_iter().map(|id| self.session.disabled(id).is_some()).chain(std::iter::once(false)).collect::<Vec<_>>()),
             Some(Modal::StatusDetails { kind: Details::External, .. }) => self.session.external_prompt()
                 .map(|prompt| code_core::external::Choice::ALL.map(|choice| prompt.disabled(choice).is_some()).to_vec()),
             Some(Modal::StatusDetails { kind: Details::Reconcile, .. }) => self.reconcile_disabled(),
@@ -7905,12 +7893,13 @@ impl Render for ReaderView {
         let terminal_height = self.terminal_height();
         self.resize_terminal(cx);
         let terminals = code_core::terminal::Panel::ALL.map(|panel| self.terminal_paint(panel));
+        let test_paint = self.test_panel_paint();
         let terminal_drop = cx.weak_entity();
         let (beside, own_width, under) = (self.stripe - self.span().0, self.width, self.under);
         let stripe = self.stripe_paint();
         let text_input = {
             self.input_state.registered.set(false);
-            ((self.field_target().is_some() || !self.log_focus && (self.terminal_active() || self.draft_target().is_some() || self.csv_field().is_some())) && self.focus.is_focused(window)).then(|| (self.focus.clone(), cx.entity().clone(), self.input_state.registered.clone()))
+            ((self.field_target().is_some() || !self.log_focus && (self.terminal_active() && !self.session.test_view_has_keys() || self.draft_target().is_some() || self.csv_field().is_some())) && self.focus.is_focused(window)).then(|| (self.focus.clone(), cx.entity().clone(), self.input_state.registered.clone()))
         };
         #[cfg(feature = "test-support")]
         let painted_problem_bounds = { self.painted_problem_bounds.borrow_mut().clear(); self.painted_problem_bounds.clone() };
@@ -8174,6 +8163,7 @@ impl Render for ReaderView {
                             });
                         }
                         for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos, &bars_paint); }
+                        if let Some(t) = &test_paint { t.paint(window, cx, m, &palette, x0, y0, &bars_paint); }
                         // The tool window stripe at the window's left edge.
                         if let Some(s) = &stripe { s.paint(window, cx, x0, y0); }
                         if let Some((tx, ty, tw, label)) = &run_tip {
@@ -8188,10 +8178,11 @@ impl Render for ReaderView {
                             dialog.paint(window, cx, ui, &palette, x0, y0);
                         }
                         // A dialog that must be answered shades the window behind it.
-                        if form.is_some() || run_dialog.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, full); }
+                        if form.is_some() || run_dialog.is_some() || tools.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, full); }
                         if let Some(e) = &evaluate { e.paint(window, cx, ui, m, &palette, x0, y0); }
                         if let Some(form) = &form { form.paint(window, cx, ui, &palette, x0, y0); }
                         if let Some(d) = &run_dialog { d.paint(window, cx, ui, m, &palette, x0, y0, icon_font.as_ref(), &logos); }
+                        if let Some(l) = &tools { l.paint(window, cx, ui, &palette, x0, y0); }
                         if let Some(l) = &modal {
                             let (mx, my) = (x0 + f32::from(l.bounds.origin.x), y0 + f32::from(l.bounds.origin.y));
                             let (mw, mh) = (f32::from(l.bounds.size.width), f32::from(l.bounds.size.height));
@@ -9200,7 +9191,7 @@ impl Modal {
             Modal::Branches { at, .. } => *at + FINDER_HEADER_ROWS,
             Modal::BranchMenu { at, .. } => *at + 1,
             Modal::Keymap { at, .. } => *at + 1,
-            Modal::RunDialog { .. } | Modal::Evaluate { .. } => 0,
+            Modal::RunDialog { .. } | Modal::Evaluate { .. } | Modal::Tools { .. } => 0,
         }
     }
 }

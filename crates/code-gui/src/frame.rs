@@ -314,13 +314,12 @@ impl ReaderView {
             // A host's warning about the active file (Lenz SQL's Production connections) colours it.
             right.push(item(Slot::Sql, None, sql, if state.host_warns_active() { Tone::Attention } else { Tone::Quiet }, action, FITS));
         }
-        let (server, action) = self.session.language_server_control();
+        let code_core::session::ServerControl { label: server, action, attention } = self.session.language_server_control();
         if !server.is_empty() {
             use code_core::semantics::Status;
             // What it indexes changes all the time: cut to the item's room, whole in the server's dialog.
             let indexing = state.provider().is_some_and(|v| matches!(v.status, Status::Indexing(_)));
             let server = if indexing { self.ui.fit(&server, small(), false, self.server_room()).into_owned() } else { server };
-            let attention = state.provider().is_some_and(|v| matches!(v.status, Status::Missing(_) | Status::Failed(_)));
             right.push(item(Slot::Server, None, server, if attention { Tone::Attention } else { Tone::Quiet }, (!state.hidden(action)).then_some(action), FITS));
         }
         let position = position_label(&self.session.status_position());
@@ -512,6 +511,7 @@ impl ReaderView {
         if self.debug_panel_shown() && let Some((_, id, _)) = self.results_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
             return Some(self.session.tooltip_on(id, &On::Session));
         }
+        if let Some(id) = self.test_button_at(at) { return Some(self.session.find_tooltip(id)); }
         // A switch cut to its icon keeps its name here.
         self.status_items().into_iter().find(|i| i.label.is_empty() && i.bounds.contains(&at)).and_then(|i| i.action).map(|id| self.session.find_tooltip(id))
     }

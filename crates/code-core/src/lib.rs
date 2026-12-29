@@ -15,6 +15,7 @@ pub mod save;
 pub mod close;
 pub mod create;
 pub mod relocate;
+pub mod tools;
 pub mod trash;
 pub mod external;
 pub mod host;
@@ -67,6 +68,7 @@ pub use debug_core as debug;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_profile;
 pub mod test_results;
+pub mod test_view;
 pub mod tabs;
 pub mod template;
 pub mod watch;

@@ -207,7 +207,9 @@ pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, cur
     if matches!(scope, Scope::All | Scope::Actions) {
         for action in snapshot.actions {
             let score = lenz_content::fuzzy::score(query, action.label).or_else(|| lenz_content::fuzzy::score(query, &format!("{} {}", action.id.group().label(), action.label)));
-            if let Some(score) = score.filter(|_| loose(query, action.label) || loose(query, &format!("{} {}", action.id.group().label(), action.label))) {
+            let score = score.filter(|_| loose(query, action.label) || loose(query, &format!("{} {}", action.id.group().label(), action.label)));
+            let elsewhere = action.id.other_names().iter().filter(|name| loose(query, name)).filter_map(|name| lenz_content::fuzzy::score(query, name)).max();
+            if let Some(score) = score.max(elsewhere) {
                 matched += 1;
                 ranked.push((score, Row {label: action.label.into(), detail: action.id.group().label().into(), kind: Kind::Action, disabled: action.disabled, on: action.on, shortcut: action.shortcut.clone(), run: None, running: None, target: Target::Action(action.id)}));
             }
@@ -390,6 +392,22 @@ mod tests {
         assert_eq!((rows.len(), count), (2, 2));
         assert_eq!(rank(snapshot(), Scope::Files, "etw", || true).unwrap().0.len(), 2);
         assert!(rank(snapshot(), Scope::All, "etw", || true).unwrap().0.is_empty());
+    }
+    #[test]
+    fn a_command_is_found_by_the_name_other_editors_give_it() {
+        for (asked, wanted) in [
+            ("find in files", CommandId::SearchProject), ("replace in files", CommandId::ProjectReplace), ("go to file", CommandId::FindFile),
+            ("go to symbol", CommandId::FindSymbol), ("find all references", CommandId::Usages), ("stop debugging", CommandId::StopLaunch),
+            ("stop program", CommandId::StopLaunch), ("continue", CommandId::Resume), ("optimize imports", CommandId::OrganizeImports),
+            ("reformat code", CommandId::FormatDocument), ("word wrap", CommandId::SoftWrap), ("keyboard shortcuts", CommandId::Keymap),
+            ("color theme", CommandId::ChooseTheme), ("expand selection", CommandId::ExtendSelection), ("exit", CommandId::QuitAll),
+        ] {
+            for scope in [Scope::Actions, Scope::All] {
+                let actions = CommandId::ALL.iter().map(|&id| Action {id, label: id.label(), disabled: None, on: None, shortcut: None}).collect();
+                let (rows, _) = rank(Snapshot {files: Vec::new(), recent: Vec::new(), actions, ..snapshot()}, scope, asked, || true).unwrap();
+                assert_eq!(rows.first().and_then(Row::action), Some(wanted), "{asked} in {scope:?}");
+            }
+        }
     }
     #[test]
     fn everywhere_finds_files_by_letters_in_order_in_their_name_when_that_is_on() {

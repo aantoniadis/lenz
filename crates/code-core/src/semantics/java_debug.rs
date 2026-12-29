@@ -23,6 +23,11 @@ pub(super) fn set(provider: &Provider, settings: &Settings) -> Option<PathBuf> {
     settings.providers.get(provider.id)?.debugger.clone().filter(|jar| provider.id == "jdtls" && jar.is_file())
 }
 
+/// The java-debug that JDT LS loads, or how to get it.
+pub(crate) fn jar(settings: &Settings) -> Result<PathBuf, String> {
+    PROVIDERS.iter().find(|p| p.id == "jdtls").and_then(|jdtls| set(jdtls, settings)).ok_or_else(|| NEEDED.into())
+}
+
 /// Adds java-debug (`jar`) and Lenz's plugin to the bundles that JDT LS loads, after the user's own.
 pub(super) fn add_bundles(options: &mut Value, jar: &Path, cache: &Path) {
     if options.is_null() { *options = json!({}) }
@@ -49,7 +54,11 @@ pub struct DebuggerPort {
     pub project: String,
 }
 
-const NEEDED: &str = "Debugging Java or Kotlin needs Microsoft's java-debug: Install Language Server… gets it, in a Java file";
+const NEEDED: &str = "Debugging Java or Kotlin needs java-debug";
+const NO_SERVER: &str = "Java and Kotlin are debugged through Eclipse JDT LS, which is not installed";
+
+/// Whether an install mends `why`, an answer of [`Semantics::open_debugger`].
+pub fn lacks_tool(why: &str) -> bool { [NEEDED, NO_SERVER].contains(&why) }
 
 /// The answer to [`Semantics::open_debugger`].
 pub fn port(answer: Result<Value, String>) -> Result<DebuggerPort, String> {
@@ -77,7 +86,7 @@ impl Semantics {
             .ok_or("Java and Kotlin are debugged through Eclipse JDT LS: open a Java file to start it")?;
         match &server.status {
             Status::Restricted(_) => return Err("Java and Kotlin are debugged through Eclipse JDT LS, which runs only in a folder you trust"),
-            Status::Missing(_) => return Err("Java and Kotlin are debugged through Eclipse JDT LS, which is not installed: Install Language Server… says how to get it, in a Java file"),
+            Status::Missing(_) => return Err(NO_SERVER),
             Status::Failed(_) => return Err("Java and Kotlin are debugged through Eclipse JDT LS, which stopped: use Restart Language Server"),
             _ if !set => return Err(NEEDED),
             Status::Ready => {}
@@ -221,7 +230,7 @@ mod tests {
         assert_eq!(why(Status::Ready, "/project/a/A.java"), Ok(()));
         assert_eq!(why(Status::Ready, "/other/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS: open a Java file to start it"));
         assert_eq!(why(Status::Restricted("x"), "/project/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS, which runs only in a folder you trust"));
-        assert_eq!(why(missing, "/project/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS, which is not installed: Install Language Server… says how to get it, in a Java file"));
+        assert_eq!(why(missing, "/project/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS, which is not installed"));
         assert_eq!(why(Status::Failed("x".into()), "/project/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS, which stopped: use Restart Language Server"));
         for status in [Status::Queued, Status::Starting, Status::Indexing("loading the workspace".into())] {
             assert_eq!(why(status, "/project/A.java"), Err("Eclipse JDT LS is still starting: debug again when it is ready"));
@@ -241,7 +250,7 @@ mod tests {
         assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Err("Java and Kotlin are debugged through Eclipse JDT LS: use Enable Language Server for This Folder first"));
         std::fs::write(dir.path().join("providers.json"), "{}").unwrap();
         semantics.reload();
-        assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Err("Debugging Java or Kotlin needs Microsoft's java-debug: Install Language Server… gets it, in a Java file"));
+        assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Err("Debugging Java or Kotlin needs java-debug"));
     }
 
     /// JDT LS stops when no Java file is open for ten minutes: not while it debugs a program.

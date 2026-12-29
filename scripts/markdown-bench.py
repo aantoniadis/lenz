@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 import time
 
-from perf_support import process_stats, isolate_user_state, read_display_number
+from perf_support import process_stats, isolate_user_state, private_display, read_display_number
 
 
 def load(name, filename):
@@ -311,7 +311,7 @@ class NativeGui:
         sig(self.t,'XTestFakeKeyEvent',I,P,C.c_uint,I,U)
         sig(self.t,'XTestFakeMotionEvent',I,P,I,I,I,U);sig(self.t,'XTestFakeButtonEvent',I,P,C.c_uint,I,U)
         r,w=os.pipe(); self.server_log=(output/'xvfb.log').open('w')
-        self.server=subprocess.Popen([str(xvfb),'-displayfd',str(w),'-screen','0','1600x1000x24','-nolisten','tcp','-noreset'],pass_fds=(w,),stdout=self.server_log,stderr=self.server_log,env=self.env)
+        self.server=subprocess.Popen([str(xvfb), private_display(), '-displayfd',str(w),'-screen','0','1600x1000x24','-nolisten','tcp','-noreset'],pass_fds=(w,),stdout=self.server_log,stderr=self.server_log,env=self.env)
         os.close(w)
         try:number=read_display_number(r)
         finally:os.close(r)

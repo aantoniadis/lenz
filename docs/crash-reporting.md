@@ -16,7 +16,7 @@ file paths. **Backtrace** captures the stack without requiring `RUST_BACKTRACE`.
 Ordinary operational errors omit the stack and show their next step instead.
 A disconnected document worker retains its original panic cause and backtrace.
 
-Reports are written atomically. The directory is `$LENZ_LOG_DIR` if set, else `[tools] crash_dir` from the [settings file](../README.md#settings-and-last-position), else the platform default:
+Reports are written atomically. The directory is `$LENZ_LOG_DIR` if set, else `[tools] crash_dir` from the [settings file](diff.md#settings-and-last-position), else the platform default:
 
 | Platform | Directory |
 | --- | --- |

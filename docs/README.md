@@ -2,15 +2,21 @@
 
 # Lenz documentation
 
-Start with the [project README](../README.md) for installation and usage. Screenshots live in [`images/`](images/) and are regenerated with `scripts/capture-screenshots.py`.
+Start with the [project README](../README.md) for what Lenz is and how to install it. Screenshots live in [`images/`](images/) and are regenerated with `scripts/capture-screenshots.py`.
 
 ## Guides
 
 | Document | Covers |
 |---|---|
-| [Code Reader](code/README.md) | Desktop code browsing, navigation, search, splits and language servers |
+| [Installing and building](install.md) | Packages, system libraries, terminal icons, building from source, macOS app bundles |
+| [Lenz Code](code/README.md) | The editor: navigation, search, editing, project tabs, splits and Markdown |
+| [Running and debugging](code/debugging.md) | Run configurations, debugging and tools, for each language |
+| [Tests](code/testing.md) | Running, debugging and creating tests, for each framework |
+| [Language servers](code/providers.md) | Which servers, their versions, set-up and limits |
+| [Terminal Lenz Code](code/tui.md) | Its controls and capability limits |
+| [Lenz Diff](diff.md) | Commands, settings, editing, merging, git difftool and mergetool |
 | [Lenz SQL](sql.md) | Connections, consoles, results, writes, schema compare and limits |
-| [Command-family trial](launcher-trial.md) | Building and using the Reader/desktop Diff/terminal Diff launcher |
+| [Command family](launcher-trial.md) | How `lenz` starts the other apps, and moving from 0.0.1's commands |
 | [AI features](ai.md) | Turning them on, Claude Code and pi in Lenz Code, what an agent hears, Walkthroughs and canvases |
 | [Terminal frontend](tui.md) | TUI controls, architecture, verification and capability limits |
 | [Markdown Preview](markdown.md) | Source, Inline and Side by side views, source fidelity and preparation limits |
@@ -24,7 +30,7 @@ Start with the [project README](../README.md) for installation and usage. Screen
 | Document | Covers |
 |---|---|
 | [Performance overview](performance.md) | Current GUI/TUI results, measurement boundaries, accepted costs and macOS status |
-| [Reader measurements](code/performance.md) | Reader startup and memory, raw samples, method and limits |
+| [Lenz Code measurements](code/performance.md) | Its startup and memory, raw samples, method and limits |
 | [Bottom commit panel](commit-panel-performance.md) | GUI/TUI layout verification, performance comparisons and limits |
 | [Benchmark guide](benchmarking.md) | Running, comparing and maintaining the performance suite |
 | [Optimization notebook](optimization-notebook.md) | Techniques kept, rejected, inconclusive and untried |

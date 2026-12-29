@@ -68,7 +68,7 @@ pub static JAVA_DEBUG: Debugger = Debugger {
         attach: || json!({}),
         lingers: false,
         name: "java-debug",
-        update: "install version 0.53.1 with Install Language Server…",
+        update: "install version 0.53.1 with Install Debugger…",
         threads: "it is running",
         terminal: false,
         no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::{On, Running};
+use crate::session::{On, RunWidget, Running};
 use crate::terminal::Panel;
 use crate::test_results::Mark;
 use crate::test_results::Outcome;
@@ -23,7 +23,7 @@ fn marks(s: &Session) -> Vec<(usize, char)> {
     s.state().test_controls(tab, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
 }
 
-fn caret_to(s: &mut Session, line: usize) {
+pub(super) fn caret_to(s: &mut Session, line: usize) {
     let at = s.state().current_source().unwrap().line_range(line).unwrap().start;
     s.dispatch(Command::Select(Selection { anchor: at, head: at }));
 }
@@ -91,12 +91,11 @@ fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
     assert_eq!(s.state().active().map(|t| t.source.clone()), Some(root.join("spec/api_spec.rb")));
     assert_eq!(s.caret_line(s.state().active().unwrap()), Some(4), "the backtrace's line in the test file");
     s.dispatch(Command::ShowTestResults);
-    let results = s.state().results().unwrap();
-    assert_eq!(results.results_kind(), ResultsKind::Tests);
-    let texts: Vec<&str> = results.hits().iter().map(|h| &*h.text).collect();
-    assert!(texts[0].starts_with("✗ Api matches — expected:"), "{texts:?}");
-    assert!(texts.iter().any(|t| t.starts_with("  ↳ 5 in block (2 levels)")), "{texts:?}");
-    assert!(texts.contains(&"✓ Api passes"), "{texts:?}");
+    let rows: Vec<String> = s.state().test_rows().iter().map(|r| format!("{} {}", r.mark.unwrap().glyph(), r.name)).collect();
+    assert_eq!(rows, ["✗ spec/api_spec.rb", "✗ Api", "✗ matches", "✓ passes"]);
+    let details = s.state().test_details();
+    assert!(details.iter().any(|d| matches!(d, crate::session::Detail::Message(m) if m.starts_with("expected:"))), "{details:?}");
+    assert!(details.iter().any(|d| matches!(d, crate::session::Detail::Frame { line: 5, text, .. } if text.contains("block (2 levels)"))), "{details:?}");
 
     // Rerun Failed runs exactly the failed test; the passing one keeps its mark.
     std::fs::remove_file(root.join("args")).unwrap();
@@ -121,8 +120,7 @@ fn the_setting_opens_lenz_diff_once_for_a_runs_first_mismatch() {
     std::fs::create_dir_all(&root).unwrap();
     fake_rspec(&root);
     let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
-    assert_eq!(s.state().setting(CommandId::OpenDiffOnMismatch), Some(true), "on by default");
-    s.dispatch(Command::SetOpenDiffOnMismatch(false));
+    assert_eq!(s.state().setting(CommandId::OpenDiffOnMismatch), Some(false), "off by default");
     s.dispatch(Command::RunTests(RunScope::File));
     settle(&mut s, |s| !s.state().test_results().running());
     assert!(!s.test_difference_pending(), "off: only Show Test Difference opens it");
@@ -230,7 +228,7 @@ fn local_changes_run_the_changed_tests_and_the_tests_of_changed_sources() {
 
 /// A stand-in `bin/{name}` that notes each start (with its arguments) and end in `order`, waits for the file `go` when
 /// `waits`, and reports `results`: file, line, test and whether it passed.
-fn stand_in_runner(root: &Path, name: &str, waits: bool, results: &[(&str, u32, &str, bool)]) {
+pub(super) fn stand_in_runner(root: &Path, name: &str, waits: bool, results: &[(&str, u32, &str, bool)]) {
     use std::os::unix::fs::PermissionsExt;
     let mut script = format!("#!/bin/sh\ncd \"$(dirname \"$0\")/..\"\necho \"start {name} $*\" >> order\necho \"{name} says hello\"\n");
     if waits { script.push_str("while [ ! -e go ]; do sleep 0.02; done\n") }
@@ -244,6 +242,122 @@ fn stand_in_runner(root: &Path, name: &str, waits: bool, results: &[(&str, u32, 
     std::fs::set_permissions(root.join("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A `bin/rspec` that reports `events` (without their `file`, which is the spec) and then runs `end`.
+fn reporting(root: &Path, events: &[&str], end: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let file = root.join("spec/api_spec.rb").display().to_string();
+    let mut script = "#!/bin/sh\n".to_owned();
+    for event in events { script.push_str(&format!("echo '{{\"file\":\"{file}\",{event}}}' >> \"$LENZ_TEST_REPORT\"\n")) }
+    script.push_str(&format!("echo \"$*\" >> ran\necho reported\n{end}\n"));
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), script).unwrap();
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The last run's results of the spec: each one's name, line and outcome.
+fn last_results(s: &Session, root: &Path) -> Vec<(String, u32, Outcome)> {
+    s.state().test_results().last_entries(&root.join("spec/api_spec.rb")).map(|e| (e.name.clone(), e.line, e.outcome)).collect()
+}
+
+/// A loop writes two tests on one line: the later one's pass does not hide the failure, for the mark and for Rerun Failed.
+#[test]
+fn examples_of_a_loop_keep_every_result() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let spec = "RSpec.describe \"Api\" do\n  [1, 2].each do |n|\n    # both\n    it \"adds #{n}\" do\n    end\n  end\nend\n";
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api adds 1","status":"failed","message":"no""#, r#""event":"example","line":4,"name":"Api adds 2","status":"passed""#], "exit 1");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", spec)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(last_results(&s, &root), [("Api adds 1".into(), 4, Outcome::Failed), ("Api adds 2".into(), 4, Outcome::Passed)]);
+    assert_eq!(marks(&s), [(0, '✗'), (3, '✗')]);
+    assert_eq!(s.state().test_results().failures().map(|(_, e)| e.name.as_str()).collect::<Vec<_>>(), ["Api adds 1"]);
+    // Both failed: their line runs both again, once.
+    reporting(&root, &[1, 2].map(|n| format!(r#""event":"example","line":4,"name":"Api adds {n}","status":"failed","message":"no""#)).each_ref().map(|e| e.as_str()), "exit 1");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(s.state().test_results().failures().count(), 2);
+    // Neither old result is left, and while it runs the mark says so.
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api adds 1","status":"passed""#], "exit 0");
+    std::fs::remove_file(root.join("ran")).unwrap();
+    s.dispatch(Command::RerunTests { failed: true });
+    assert_eq!(marks(&s), [(0, '●'), (3, '●')]);
+    settle(&mut s, |s| !s.state().test_results().running());
+    let ran = std::fs::read_to_string(root.join("ran")).unwrap();
+    assert!(ran.trim().ends_with("spec/api_spec.rb:4") && ran.matches("api_spec.rb").count() == 1, "{ran}");
+    assert_eq!(last_results(&s, &root), [("Api adds 1".into(), 4, Outcome::Passed)]);
+    assert_eq!(marks(&s), [(0, '✓'), (3, '✓')]);
+}
+
+#[test]
+fn two_examples_of_one_name_keep_both_results() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let spec = "RSpec.describe \"Api\" do\n\n\n  it \"works\" do\n  end\n\n\n  it \"works\" do\n  end\nend\n";
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api works","status":"failed","message":"no""#, r#""event":"example","line":8,"name":"Api works","status":"passed""#], "exit 1");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", spec)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(last_results(&s, &root), [("Api works".into(), 4, Outcome::Failed), ("Api works".into(), 8, Outcome::Passed)]);
+    assert_eq!(marks(&s), [(0, '✗'), (3, '✗'), (7, '✓')]);
+    assert_eq!(s.state().test_results().failures().map(|(_, e)| e.line).collect::<Vec<_>>(), [4]);
+}
+
+/// What Stop interrupted did not fail; what a crash interrupted did.
+#[test]
+fn a_stopped_test_is_no_failure() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let begins = [r#""event":"example","line":8,"name":"Api passes","status":"passed""#, r#""event":"begin","line":4,"name":"Api matches""#];
+    reporting(&root, &begins, "exec sleep 30");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    for stop in [Command::StopTestRun, Command::StopLaunch(On::Tab)] {
+        let _ = std::fs::remove_file(root.join("ran"));
+        s.dispatch(Command::RunTests(RunScope::File));
+        settle(&mut s, |s| root.join("ran").exists() && s.state().test_results().begun().len() == 1);
+        assert_eq!(s.state().test_results().begun()[0], (root.join("spec/api_spec.rb"), 4, "Api matches".into()));
+        s.dispatch(stop);
+        settle(&mut s, |s| !s.state().test_results().running());
+        assert_eq!(last_results(&s, &root), [("Api passes".into(), 8, Outcome::Passed), ("Api matches".into(), 4, Outcome::Stopped)]);
+        assert_eq!(s.state().test_results().failures().count(), 0);
+        assert_eq!(s.disabled(CommandId::RerunFailedTests), Some("No failed tests in the last run"));
+        assert_eq!(marks(&s), [(2, '✓'), (3, '▶'), (7, '✓')]);
+        assert_eq!(s.state().test_results().last_summary(), crate::test_results::Summary { passed: 1, failed: 0, skipped: 0 });
+    }
+}
+
+#[test]
+fn a_crashed_test_is_still_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    reporting(&root, &[r#""event":"begin","line":4,"name":"Api matches""#], "exit 1");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(last_results(&s, &root), [("Api matches".into(), 4, Outcome::Error)]);
+    let messages: Vec<_> = s.state().test_results().failures().map(|(_, e)| e.message.clone()).collect();
+    assert_eq!(messages, [Some("It did not finish".to_owned())]);
+    assert!(s.state().test_results().begun().is_empty());
+}
+
+/// The run's files stay known when it ends, also those that nothing was reported of.
+#[test]
+fn the_files_of_the_last_run_stay_when_it_ends() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    reporting(&root, &[r#""event":"example","line":4,"name":"Api matches","status":"passed""#], "while [ ! -e go ]; do sleep 0.02; done");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("spec/tax_spec.rb", SPEC)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::Directory));
+    let files = [root.join("spec/api_spec.rb"), root.join("spec/tax_spec.rb")];
+    settle(&mut s, |s| !last_results(s, &root).is_empty());
+    let results = s.state().test_results();
+    assert!(results.last_files().iter().eq(&files) && files.iter().all(|f| results.still_runs(f)), "{:?}", results.last_files());
+    std::fs::write(root.join("go"), "").unwrap();
+    settle(&mut s, |s| !s.state().test_results().running());
+    let results = s.state().test_results();
+    assert!(results.last_files().iter().eq(&files) && !files.iter().any(|f| results.still_runs(f)), "{:?}", results.last_files());
+}
+
 /// The runners' starts and ends, without what they ran.
 fn order(root: &Path) -> Vec<String> {
     std::fs::read_to_string(root.join("order")).unwrap_or_default().lines().map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect()
@@ -254,21 +368,21 @@ const RSPEC_RESULTS: [(&str, u32, &str, bool); 3] = [("spec/a_spec.rb", 4, "Api 
 const MINITEST_RESULTS: [(&str, u32, &str, bool); 2] = [("spec/c_test.rb", 2, "CTest#test_x", true), ("spec/c_test.rb", 5, "CTest#test_y", false)];
 
 /// A project whose folder `spec` holds two RSpec files and a Minitest one, that one open.
-fn project_with_two_frameworks(root: &Path) -> Session {
+pub(super) fn project_with_two_frameworks(root: &Path) -> Session {
     let mut s = project_with(root, &[("Gemfile", "\n"), ("spec/a_spec.rb", SPEC), ("spec/b_spec.rb", SPEC), ("spec/c_test.rb", C_TEST)], "spec/c_test.rb");
     s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("spec".into()), top: None }));
     s
 }
 
-fn test_run_over(s: &mut Session) {
+pub(super) fn test_run_over(s: &mut Session) {
     settle(s, |s| !s.state().test_results().running());
 }
 
-fn run_tabs(s: &Session) -> Vec<(crate::terminal::Id, String)> {
+pub(super) fn run_tabs(s: &Session) -> Vec<(crate::terminal::Id, String)> {
     s.state().terminal().view(Panel::Run).tabs().map(|t| (t.id(), t.label().to_owned())).collect()
 }
 
-fn screen(s: &Session, id: crate::terminal::Id) -> String {
+pub(super) fn screen(s: &Session, id: crate::terminal::Id) -> String {
     let tab = s.state().terminal().view(Panel::Run).tabs().find(|t| t.id() == id).unwrap();
     tab.frame().map(|f| f.cells.iter().map(|c| c.text.as_str()).collect()).unwrap_or_default()
 }
@@ -298,7 +412,7 @@ fn a_folder_with_two_frameworks_runs_both_in_turn_as_one_list() {
     test_run_over(&mut s);
     assert_eq!(run_tabs(&s), tabs);
     s.dispatch(Command::ShowTestResults);
-    assert!(s.state().results().unwrap().provider.as_deref().is_some_and(|p| p == "Tests (2 groups): 3 passed, 2 failed"), "{:?}", s.state().results().unwrap().provider);
+    assert!(s.state().test_heading().1.starts_with("2 failed · 3 passed · "), "{:?}", s.state().test_heading());
 }
 
 #[test]
@@ -475,7 +589,7 @@ fn the_next_group_does_not_take_the_screen() {
 
 /// A project whose `.lenz/run.toml` has the test configuration “Api” and the program “Wait”, with a stand-in
 /// `bin/rspec` and, for Debug, a stand-in `rdbg` that runs the command it is given.
-fn project_with_test_configuration(root: &Path) -> Session {
+pub(super) fn project_with_test_configuration(root: &Path) -> Session {
     use std::os::unix::fs::PermissionsExt;
     fake_rspec(root);
     std::fs::create_dir_all(root.join("tools")).unwrap();
@@ -842,7 +956,7 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     fake_rspec(&root);
     let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api\nend\n"), ("notes.txt", "x\n")], "spec/api_spec.rb");
     let menu = s.context_menu();
-    assert_eq!(menu[..4], [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
+    assert_eq!(menu[..5], [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::DebugTestAtCaret), MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
     assert_eq!(s.tab_menu()[..3], [MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
     caret_to(&mut s, 8);
     let crate::actions::CatalogAction::Command(command) = s.action(CommandId::RunTestAtCaret) else { panic!("disabled") };
@@ -872,6 +986,25 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInDirectory)));
 }
 
+/// Debug stands beside Run: in the text's menu, in the menu of a run mark, and in what the mark says when pointed at.
+#[test]
+fn debug_stands_beside_run_in_the_menus_and_the_tooltip() {
+    use MenuEntry::Command as C;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api\nend\n")], "spec/api_spec.rb");
+    caret_to(&mut s, 3);
+    assert_eq!(s.context_menu()[..3], [C(CommandId::RunTestAtCaret), C(CommandId::DebugTestAtCaret), C(CommandId::RunTestsInFile)]);
+    assert_eq!(s.test_mark_menu(), [C(CommandId::RunTestAtCaret), C(CommandId::DebugTestAtCaret)]);
+    assert_eq!(s.key_hint(CommandId::DebugTestAtCaret).as_deref(), Some("Ctrl+Shift+F9"));
+    assert_eq!(s.disabled(CommandId::DebugTestAtCaret), None);
+    assert_eq!(s.caret_test_tooltip().as_deref(), Some("Run “Api matches” · right-click to debug"));
+    open_and_settle(&mut s, &root.join("lib/api.rb"));
+    assert_eq!(s.test_mark_menu(), [], "no tests, no marks");
+}
+
 /// A stand-in program at `path`: it appends its own path, its arguments and the Ruby variables it was given to `log`.
 fn stand_in(path: &Path, log: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -881,7 +1014,7 @@ fn stand_in(path: &Path, log: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
+pub(super) fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
     provider_env(s, dir, "ruby-lsp", env);
 }
 
@@ -1040,4 +1173,122 @@ fn a_host_hiding_run_shows_no_test_controls_and_a_line_click_starts_nothing() {
     assert!(!s.state().test_results().running() && !s.state().terminal().view(Panel::Run).shown(), "no run starts");
     s.dispatch(Command::SetHost(None));
     assert!(s.state().has_test_controls(tab));
+}
+
+/// The rows of the list `scope`, each with what is said beside its name.
+fn listed(s: &mut Session, scope: crate::navigation::Scope) -> Vec<(String, String)> {
+    super::run_debug::choices(s, scope).into_iter().map(|r| (r.label, r.detail)).collect()
+}
+
+#[test]
+fn the_last_tests_are_chosen_in_the_run_widget_and_first_in_its_lists() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    let before = listed(&mut s, Scope::Configurations).len();
+    s.dispatch(Command::RunTests(RunScope::File));
+    let file = "RSpec: spec/api_spec.rb".to_owned();
+    assert_eq!(s.run_widget(), RunWidget { name: Some(file.clone()), running: Some(Running::Runs), buttons: vec![CommandId::Relaunch, CommandId::DebugSelectedConfiguration, CommandId::StopLaunch] });
+    assert_eq!(listed(&mut s, Scope::Configurations)[0], (file.clone(), "running · selected · last test run".into()));
+    test_run_over(&mut s);
+    assert_eq!(s.run_widget(), RunWidget { name: Some(file.clone()), running: None, buttons: vec![CommandId::RunSelectedConfiguration, CommandId::DebugSelectedConfiguration] });
+    let all = listed(&mut s, Scope::Configurations);
+    assert_eq!((all.len(), &all[0]), (before + 1, &(file.clone(), "selected · last test run".into())));
+    assert_eq!(listed(&mut s, Scope::Run)[0], (file.clone(), "last test run".into()));
+
+    // The next run takes its place.
+    caret_to(&mut s, 3);
+    s.dispatch(Command::RunTests(RunScope::Caret));
+    test_run_over(&mut s);
+    let caret = s.run_widget().name.unwrap();
+    let all = listed(&mut s, Scope::Configurations);
+    assert!(caret != file && all.len() == before + 1 && all[0].0 == caret, "{caret}: {all:?}");
+
+    // One of a configuration has its own entry: the tests before it keep theirs, and can be chosen again.
+    s.dispatch(Command::Launch { name: "Api".into(), debug: false });
+    test_run_over(&mut s);
+    assert_eq!(s.run_widget().name.as_deref(), Some("Api"));
+    let all = listed(&mut s, Scope::Configurations);
+    assert_eq!((all.len(), &all[0]), (before + 1, &(caret.clone(), "last test run".into())));
+    s.dispatch(Command::SelectRunConfiguration(caret.clone()));
+    s.reread_runs();
+    assert_eq!(s.run_widget().name, Some(caret), "also when the project's file is read again");
+}
+
+#[test]
+fn the_last_tests_run_debug_and_stop_from_the_run_widget() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
+    ruby_provider_env(&mut s, &root, serde_json::json!({"PATH": path}));
+    caret_to(&mut s, 3);
+    s.dispatch(Command::RunTests(RunScope::Caret));
+    test_run_over(&mut s);
+    let name = s.run_widget().name.unwrap();
+    let args = |root: &Path| std::fs::read_to_string(root.join("args")).unwrap_or_default();
+    let first = args(&root);
+    // Another program and another file's tests in front change nothing of it.
+    open(&mut s, Command::Open(root.join("spec/other_spec.rb")), "other_spec.rb");
+    for command in [Command::LaunchSelected { debug: false }, Command::Launch { name: name.clone(), debug: false }] {
+        std::fs::remove_file(root.join("args")).unwrap();
+        s.dispatch(command);
+        assert!(s.state().test_results().running(), "{:?}", s.state().messages);
+        test_run_over(&mut s);
+        assert_eq!(args(&root), first);
+    }
+    assert_eq!(super::run_debug::choices(&mut s, Scope::Debug)[0].disabled, None);
+    s.dispatch(Command::Launch { name: name.clone(), debug: true });
+    assert_eq!((s.running(&name), s.run_widget().name), (Some(Running::Debugged), Some(name.clone())), "{:?}", s.state().messages);
+    settle(&mut s, |s| !s.state().test_results().running() && s.disabled(CommandId::StopLaunch).is_some());
+    assert_eq!(s.running(&name), None);
+
+    std::fs::write(root.join("bin/rspec"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+    for debug in [false, true] {
+        s.dispatch(Command::Launch { name: name.clone(), debug });
+        assert_eq!(s.running(&name), Some(if debug { Running::Debugged } else { Running::Runs }), "{:?}", s.state().messages);
+        s.dispatch(Command::StopLaunch(On::Named(name.clone())));
+        settle(&mut s, |s| !s.state().test_results().running() && s.disabled(CommandId::StopLaunch).is_some());
+        assert_eq!(s.running(&name), None);
+    }
+}
+
+#[test]
+fn the_last_tests_leave_the_run_lists_with_their_folder() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    s.dispatch(Command::RunTests(RunScope::File));
+    test_run_over(&mut s);
+    let other = root.join("tools");
+    s.dispatch(Command::OpenRoot(other.clone()));
+    settle(&mut s, |s| s.state().project().is_some_and(|p| p.root() == other));
+    assert_eq!(s.run_widget().name, None);
+    assert!(listed(&mut s, Scope::Run).iter().all(|(name, _)| !name.starts_with("RSpec: ")));
+    s.dispatch(Command::Launch { name: "RSpec: spec/api_spec.rb".into(), debug: false });
+    assert!(!s.state().test_results().running());
+}
+
+#[test]
+fn tests_of_two_frameworks_say_why_they_are_not_debugged_together() {
+    use crate::navigation::Scope;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    stand_in_runner(&root, "rspec", false, &RSPEC_RESULTS);
+    stand_in_runner(&root, "rails", false, &MINITEST_RESULTS);
+    let mut s = project_with_two_frameworks(&root);
+    s.dispatch(Command::RunTests(RunScope::Explorer));
+    test_run_over(&mut s);
+    assert_eq!(s.run_widget().name.as_deref(), Some("Tests (2 groups)"));
+    let why = "They run in several programs: debug the tests of one";
+    assert_eq!(super::run_debug::choices(&mut s, Scope::Debug)[0].disabled, Some(why));
+    assert_eq!(s.disabled(CommandId::DebugSelectedConfiguration), Some(why));
+    s.dispatch(Command::Launch { name: "Tests (2 groups)".into(), debug: true });
+    assert!(!s.state().test_results().running() && s.state().messages.last().is_some_and(|m| m.contains(why)), "{:?}", s.state().messages);
+    s.dispatch(Command::LaunchSelected { debug: false });
+    test_run_over(&mut s);
+    assert_eq!(order(&root).len(), 8, "both ran again");
 }

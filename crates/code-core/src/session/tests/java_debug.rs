@@ -322,6 +322,30 @@ fn a_library_frame_opens_its_source() {
 }
 
 #[test]
+fn java_offers_the_server_first_then_the_debugger() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (mut s, _api, _jobs) = debug_project(&root, &[]);
+    let bin = root.join("bin");
+    super::go_debug::tool(&bin.join("curl"), "exit 1");
+    test_runs::provider_env(&mut s, &root, "jdtls", json!({"PATH": bin, "HOME": root, "JAVA_HOME": ""}));
+    test_runs::provider(&mut s, &root, "jdtls", "executable", Value::Null);
+    java_debug_set(&mut s, &root, Value::Null);
+    let offered = |s: &mut Session, status: Status| {
+        let _served = Jdtls::serve(s, &root.join("api"), status);
+        s.dispatch(Command::Launch { name: "Web".into(), debug: true });
+        (said(s).to_owned(), s.state().tool_offer().map(|(id, label)| format!("{id}: {label}")))
+    };
+    let missing = "Java and Kotlin are debugged through Eclipse JDT LS, which is not installed".to_owned();
+    assert_eq!(offered(&mut s, Status::Missing("no".into())), (missing, Some("jdtls: Install Eclipse JDT LS…".to_owned())));
+    super::go_debug::tool(&bin.join("jdtls"), "exit 1");
+    assert_eq!(offered(&mut s, Status::Ready), ("Debugging Java or Kotlin needs java-debug".to_owned(), Some("java-debug: Install java-debug…".to_owned())));
+    // What no install mends is not offered one.
+    assert_eq!(offered(&mut s, Status::Restricted("x")).1, None);
+    assert_eq!(offered(&mut s, Status::Failed("x".into())).1, None);
+}
+
+#[test]
 fn why_java_cannot_be_debugged_is_said() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();
@@ -339,7 +363,7 @@ fn why_java_cannot_be_debugged_is_said() {
     assert_eq!(refused(&mut s, Status::Starting), "Eclipse JDT LS is still starting: debug again when it is ready");
     assert_eq!(refused(&mut s, Status::Restricted("x")), "Java and Kotlin are debugged through Eclipse JDT LS, which runs only in a folder you trust");
     java_debug_set(&mut s, &root, Value::Null);
-    assert_eq!(refused(&mut s, Status::Ready), "Debugging Java or Kotlin needs Microsoft's java-debug: Install Language Server… gets it, in a Java file");
+    assert_eq!(refused(&mut s, Status::Ready), "Debugging Java or Kotlin needs java-debug");
     java_debug_set(&mut s, &root, json!("/java-debug.jar"));
     // Known only from the answer: still no tab.
     let api = Jdtls::serve(&mut s, &root.join("api"), Status::Ready);

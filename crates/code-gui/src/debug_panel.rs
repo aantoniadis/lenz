@@ -233,7 +233,7 @@ impl ReaderView {
             let tw = self.ui.width(t.label(), ui_size(), false) + 24.0 * k;
             let b = rect(tx, tab_y, tw, tab_h);
             tx += tw;
-            (b, t, t == current || (current == DebugTab::Frames && two_columns && t == DebugTab::Variables))
+            (b, t, t == current || two_columns && matches!((current, t), (DebugTab::Frames, DebugTab::Variables) | (DebugTab::TestDetails, DebugTab::Tests)))
         }).collect();
         let mut top = y + 6.0 * k;
         let lh = pane_row_h();
@@ -309,7 +309,7 @@ impl ReaderView {
         true
     }
 
-    fn debug_tab_keys(&mut self, key: &str, alt: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn debug_tab_keys(&mut self, key: &str, alt: bool, cx: &mut Context<Self>) -> bool {
         if !alt { return false }
         // As the window lays itself out: frames beside the variables from 520 px on.
         let tabs = self.session.state().debug_tabs(self.width >= 520.0);

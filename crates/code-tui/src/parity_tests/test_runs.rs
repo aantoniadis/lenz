@@ -21,6 +21,15 @@ fn marks(s: &Session) -> Vec<(usize, char, bool)> {
     s.state().test_controls(tab.id(), 0..100).iter().map(|c| (c.line, c.mark.glyph(), c.stale)).collect()
 }
 
+/// The list's rows, the counts without the time, and the details, with no word of where the project is.
+fn listed(s: &Session) -> (Vec<String>, String, Vec<String>, Option<usize>) {
+    let state = s.state();
+    let root = state.project().unwrap().root().display().to_string();
+    let rows = state.test_rows().iter().map(|r| format!("{} {} {:?} {:?} {}", r.depth, r.name, r.mark, r.open, r.note)).collect();
+    let heading = state.test_heading().1.rsplit_once(" · ").unwrap().0.to_owned();
+    (rows, heading, state.test_details().iter().map(|d| format!("{d:?}").replace(&root, "")).collect(), state.test_row())
+}
+
 fn args(root: &Path) -> String {
     std::fs::read_to_string(root.join("args")).unwrap_or_default()
 }
@@ -92,13 +101,34 @@ fn test_runs_from_the_run_menu_match_in_both_adapters(cx: &mut TestAppContext) {
     same(&visual, &tui);
     assert_eq!(args(&troot), "spec/api_spec.rb:2\n");
 
-    // The Test Results list holds the same rows in both.
+    // Show Test Results: the same rows, counts and details in both, and each draws all of them with the keys there.
     gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::ShowTestResults, cx));
     tui.run(CommandId::ShowTestResults);
-    let rows = |s: &Session| s.state().results().map(|r| r.hits().iter().map(|h| h.text.to_string()).collect::<Vec<_>>());
-    settle(&mut visual, &mut tui, &mut terminal, &|s| rows(s).is_some());
-    assert_eq!(gui.read_with(&visual, |v, _| rows(v.session())), rows(&tui.session));
-    assert!(rows(&tui.session).unwrap().iter().any(|t| t.starts_with("✗ Api matches")));
+    let alike = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, names: &[&str]| {
+        settle(visual, tui, terminal, &|s| s.test_view_has_keys() && s.state().test_rows().len() == names.len());
+        assert_eq!(gui.read_with(visual, |v, _| listed(v.session())), listed(&tui.session));
+        assert_eq!(tui.session.state().test_rows().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), names);
+        let drawn = gui.read_with(visual, |v, _| { let l = v.test_panel_layout().unwrap(); (l.rows.iter().map(|r| r.1).collect::<Vec<_>>(), l.details.iter().map(|d| d.1).collect::<std::collections::BTreeSet<_>>()) });
+        let g = &tui.layout.test_panel;
+        assert_eq!(drawn, (g.rows.iter().map(|r| r.1).collect(), g.details.iter().map(|d| d.1).collect()));
+        assert_eq!(drawn.0.len(), names.len());
+    };
+    // (The stand-in reports both tests whatever it is asked to run.)
+    let all = ["spec/api_spec.rb", "Api", "matches", "passes"];
+    alike(&mut visual, &mut tui, &mut terminal, &all);
+    assert!(listed(&tui.session).2.iter().any(|d| d.contains("expected: 2")));
+    // Folded with Left and opened with Right by each one's own keys, then only what failed.
+    let press = |visual: &mut VisualTestContext, tui: &mut App, key: &str, code: KeyCode| {
+        visual.simulate_keystrokes(key);
+        tui.handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    };
+    for _ in 0..2 { press(&mut visual, &mut tui, "left", KeyCode::Left); }
+    alike(&mut visual, &mut tui, &mut terminal, &all[..2]);
+    press(&mut visual, &mut tui, "right", KeyCode::Right);
+    alike(&mut visual, &mut tui, &mut terminal, &all);
+    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Tests(code_core::session::TestCommand::FailedOnly(true)), cx));
+    tui.run(CommandId::ShowFailedTestsOnly);
+    alike(&mut visual, &mut tui, &mut terminal, &all[..3]);
     for (root, original) in [(&groot, SPEC), (&troot, SPEC)] {
         assert_eq!(std::fs::read_to_string(root.join("spec/api_spec.rb")).unwrap(), original, "runs never write the file");
     }

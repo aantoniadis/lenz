@@ -32,8 +32,8 @@ fn hidden_commands_leave_both_menus_and_their_keys_while_lenz_code_keeps_all() {
     let (mut s, _) = consoles(d.path());
     let all = s.command_menu().len();
     // Every command but the AI ones, off until AI Features is on (the setting itself is absent in a build without AI),
-    // and those for Ruby alone, which this project has not.
-    let ruby = [CommandId::AttachToDebugger, CommandId::ImportRunConfigurations];
+    // those for Ruby alone, which this project has not, and the one that Debug offers.
+    let ruby = [CommandId::AttachToDebugger, CommandId::ImportRunConfigurations, CommandId::InstallMissing];
     let every = CommandId::ALL.iter().filter(|id| !id.is_ai() && !ruby.contains(id) && (cfg!(all(feature = "ai", unix)) || **id != CommandId::AiFeatures)).count();
     assert_eq!(s.actions().len(), every, "Lenz Code lists every command");
     s.dispatch(Command::SetHost(Some(sql_host())));
@@ -82,13 +82,27 @@ fn a_host_files_sql_context_follows_its_path_and_code_settings_stay_untouched() 
 }
 
 #[test]
+fn no_page_under_a_host() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _) = consoles(d.path());
+    assert!(s.disabled(CommandId::LanguageTools).is_none() && !s.state().hidden(CommandId::LanguageTools));
+    s.dispatch(Command::SetHost(Some(Host { hidden_groups: vec![], hidden: vec![], plain: true, panel: false, #[cfg(all(feature = "ai", unix))] agents: None })));
+    for id in [CommandId::LanguageTools, CommandId::InstallMissing] {
+        assert!(s.state().hidden(id) && s.disabled(id).is_some());
+        assert!(matches!(s.action(id), crate::actions::CatalogAction::Disabled(_)));
+    }
+    s.dispatch(Command::Tools(ToolsCommand::Open(None)));
+    assert!(s.state().tools().is_none());
+}
+
+#[test]
 fn the_host_mark_and_status_show_while_code_status_items_hide() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, root) = consoles(d.path());
-    assert!(!s.language_server_control().0.is_empty());
+    assert!(!s.language_server_control().label.is_empty());
     assert!(!s.welcome_tip().is_empty());
     s.dispatch(Command::SetHost(Some(sql_host())));
-    assert_eq!(s.language_server_control().0, "", "no Lenz Code language server item");
+    assert_eq!(s.language_server_control().label, "", "no Lenz Code language server item");
     assert_eq!(s.sql_dialect_label(), None, "nothing while the host's status is empty");
     assert_eq!(s.welcome_tip(), "");
     assert!(s.dispatch(Command::SetHostStatus("local · connected".into())).repaint);

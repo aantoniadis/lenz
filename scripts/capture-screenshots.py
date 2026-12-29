@@ -6,7 +6,7 @@ private Xvfb, and writes PNGs to docs/images/. Never touches the user's desktop 
 """
 import argparse, json, os, shutil, sqlite3, subprocess, tempfile, time
 from pathlib import Path
-from perf_support import read_display_number
+from perf_support import private_display, read_display_number
 from PIL import Image
 from Xlib import display, X, XK
 from Xlib.ext import xtest
@@ -249,7 +249,7 @@ def sql_console(scratch):
 class Display:
     def __init__(self, scratch):
         r, w = os.pipe()
-        self.server = subprocess.Popen([opt.xvfb, '-displayfd', str(w), '-screen', '0', '1920x1200x24', '-nolisten', 'tcp', '-noreset'],
+        self.server = subprocess.Popen([opt.xvfb, private_display(), '-displayfd', str(w), '-screen', '0', '1920x1200x24', '-nolisten', 'tcp', '-noreset'],
                                        pass_fds=(w,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(w)
         try:

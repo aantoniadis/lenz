@@ -66,6 +66,69 @@ runs of each build in alternation, 15 plots a case, the median of the three medi
   thread as before, where bars over distinct labels took 90 ms. Kept there: a worker would need its own copy of the rows or a lock
   on them.
 - **Not measured:** painting, the whole window's start and memory, a GPU, native macOS.
+## Language Tools — 2026-12-29
+
+The page that lists and installs language servers and debuggers must cost nothing until it opens. The branch against `main`,
+five rounds each in alternation; medians, and in brackets the lowest and highest median of a round. One Linux machine,
+software rendering, under a heavy load of other programs (load 40–100), so only the two figures of one row compare. Raw
+samples in the ignored `perf-results/`.
+
+| Workload | `main` | With the page |
+| --- | ---: | ---: |
+| Lenz Code, warm launch to readable | 267 ms (225–392) | 264 ms (205–409) |
+| the same, first launch | 270 ms (222–353) | 255 ms (213–335) |
+| Ten tabs and an inventory, settled | 219.9 MiB (216.6–220.7) | 221.7 MiB (218.8–223.5) |
+| the same, peak | 248.2 MiB (244.9–250.0) | 246.3 MiB (244.7–255.0) |
+| Terminal editor, first text of 100,000 lines | 53.7 ms (34.8–78.5) | 53.0 ms (37.7–139.9) |
+| Terminal editor, key to first output | 0.92 ms (0.8–1.1) | 1.01 ms (0.9–1.5) |
+| Terminal editor, settled memory | 60.0 MiB (58.0–70.3) | 60.7 MiB (59.3–69.4) |
+
+- **No reproducible change in time.** The terminal editor's first feedback read 13.6 ms and 23.9 in these rounds, with one
+  sample a round. Sixty alternating starts of each build then gave 6.8 and 7.3 ms to the first output, and 17.2 ms to the first
+  text for both.
+- **Memory:** the 1.7 MiB of the ten tabs are under 1 % and within the rounds' spread; part of it may be the larger program.
+  Opening and closing the page 20 times goes from 181.1 to 181.7 MiB in the desktop editor and from 24.9 to 25.1 in the terminal
+  one, and stays there.
+- **The programs grow** by 0.36 MB to 110.4 MB (desktop) and by 0.30 MB to 80.1 MB (terminal), stripped. `lenz` holds none of it.
+- **Rows are looked for in the background,** when the page opens and after an install. What Debug misses is looked up on the
+  interface's own thread: a few file checks, once per failed start.
+- **Found by use: Go's caches.** An install of gopls left 576 MB in its folder, 43 MB after npm's and Go's caches are deleted. Go
+  makes its module cache read-only, so the install asks for one that can be deleted (`GOFLAGS=-modcacherw`).
+- **Measured before the fixes of the review,** which change what rows say and how a choice is written to `providers.json`, and
+  nothing at launch. Not measured: a GPU, native macOS, Linux on ARM64, Windows.
+
+## Test results as a tree — 2026-12-28
+
+The Run and Debug windows list the last run's tests. The list must cost nothing until it shows, and keep up with a runner that
+reports quickly. The branch against `main` before it, five rounds each in alternation; medians, and in brackets the lowest and
+highest median of a round. One Linux machine, software rendering, loaded by other programs all the while (load 10–30), so
+only the two figures of one row compare. Raw samples in the ignored `perf-results/`.
+
+| Workload | `main` | With the list |
+| --- | ---: | ---: |
+| Lenz Code, warm launch to readable | 217 ms (208–299) | 194 ms (163–296) |
+| the same, first launch | 222 ms (200–236) | 191 ms (162–252) |
+| Ten tabs and an inventory, settled | 206.7 MiB (198.9–208.0) | 207.9 MiB (205.4–210.1) |
+| A typed character shown, 2.9 MB file | 12.9 ms (9.8–15.0) | 13.9 ms (10.2–15.9) |
+| Save, the same file | 7.5 ms (7.3–8.0) | 7.3 ms (7.2–9.8) |
+| Terminal editor, first text of 100,000 lines | 29.3 ms (27.0–35.5) | 31.1 ms (25.0–40.0) |
+| Terminal editor, key to first output | 0.75 ms (0.7–0.8) | 0.74 ms (0.6–0.8) |
+| Terminal editor, settled memory | 59.8 MiB (57.1–63.0) | 63.0 MiB (49.3–67.0) |
+
+- **No reproducible change.** Every difference is smaller than the spread of the rounds of one build. Neither the faster launch
+  nor the 3 MiB of the terminal editor is a result.
+- **10,000 results in 200 files** (`core_test_view`, medians and 95th percentiles): one more result costs 0.99 and 1.9 ms with
+  some files open (1,613 rows), 6.5 and 7.8 ms with all open (10,400 rows), and 0.009 ms while the list is hidden. The target
+  was 8 ms; the slowest single one with all open was 8.5. The first 10,000 results show 36 ms after they are reported.
+- **Drawing goes by what is visible** (`test_panel_perf`, 10,000 open rows): 0.40 ms in the desktop editor and 0.31 in the
+  terminal one, 0.51 and 0.47 at the 95th percentile.
+- **Memory does not grow with runs:** 47.7 MiB after the first run of 10,000 results, 44.3 after ten more.
+- **Kept simple:** all rows are made again for each batch of results. Changing only the rows of the file that reported would
+  save most of the 6.5 ms, for a second way to build the list that must agree with the first.
+- **Discarded: the first measurement of a run started again.** It showed 0.1 ms: the file had unsaved text, so the run was refused.
+  The probe now saves and checks that tests run; a run started again takes 31–53 ms to show.
+- **Measured before the last fixes** of the review, which change what a row opens and not how the list is made. Not measured: a
+  GPU, native macOS, Windows.
 
 ## Running and debugging in eleven languages — 2026-12-27
 

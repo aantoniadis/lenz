@@ -141,6 +141,12 @@ impl fmt::Debug for Index {
     }
 }
 
+/// The file in `bytes`, one gzip file and not an archive, unpacked within `limits`.
+pub fn gunzip(bytes: &[u8], limits: Limits, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, Error> {
+    if bytes.len() as u64 > limits.max_archive { return Err(Error::Limit("stored bytes")); }
+    Ok(codecs::decode(Compression::Gzip, bytes, limits, cancel)?.bytes)
+}
+
 impl Index {
     pub fn open(kind: Kind, bytes: Arc<[u8]>, limits: Limits, cancel: &dyn Fn() -> bool) -> Result<Self, Error> {
         check(cancel)?;

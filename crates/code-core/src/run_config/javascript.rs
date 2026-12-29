@@ -11,7 +11,7 @@ use crate::{semantics::provider::{Settings, find_executable, path_in}, test_run:
 use lenz_content::highlight::TestStyle;
 
 mod create;
-mod debug;
+pub(super) mod debug;
 pub mod package;
 pub mod tests;
 

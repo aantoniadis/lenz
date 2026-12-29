@@ -441,6 +441,10 @@ Language Servers menu, F10 and Find Action open it again; **Trust Project Tools 
 Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
+**Language Tools** ([guide](code/providers.md#language-tools)) is in both adapters with the same rows, states, buttons and offers, all
+from the core; there is no gap. The terminal has keys where the GUI has tabs and buttons (`A` for all languages, `R` for the runtime),
+and takes clicks on both; under 50 columns or 14 lines the page fills the screen.
+
 ## AI features
 
 To turn them on and start, see [AI features](ai.md); this is the reference for both adapters.
@@ -837,7 +841,7 @@ Images draw as colored half-block cells. An SVG adds **Source** to the header's 
 
 ### Archives
 
-A changed zip or tarball appears in Files as a folder (`bundle.zip/src`) of its changed files, collapsed at first with its file count. They are read-only, and Show file history follows the archive. The GUI behaves the same way; the [README](../README.md#editing-and-saving) lists the formats and limits.
+A changed zip or tarball appears in Files as a folder (`bundle.zip/src`) of its changed files, collapsed at first with its file count. They are read-only, and Show file history follows the archive. The GUI behaves the same way; the [README](diff.md#editing-and-saving) lists the formats and limits.
 
 Folder headings in Files collapse and expand: click the ▾/▸ arrow (the heading's first two cells), or use the keys. Up/Down walk files and headings; on a heading the **Folder Summary** shows in the diff area, Left collapses it, Right expands it and Enter toggles it; Left on a file moves to its folder's heading. A click on a heading's name shows its summary too. Click the summary, or Esc out of Files, to give it the keyboard: Up/Down select a file, Enter or a click opens it, Left/Right collapse or expand the folder, and Esc returns to the file behind it. The palette lists the same folder commands as the GUI.
 
@@ -927,6 +931,9 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   edge, clicked as in the window (or Ctrl+Shift+F2 on the highlighted row). The Debug window's program picker is the first
   cell of its heading, cut with `…` in a narrow terminal; **Choose Debugged Program…** in the menu opens the same list.
   A Compound's configurations are ticked as `[x]`, without their frameworks' icons.
+- Lenz Code's [test results](code/testing.md#test-results) show the details beside the list from 64 columns on, and as the tab
+  **Details** below that. A narrow heading leaves out the tabs' Alt+1 hints first, then Failed only, then Rerun Failed; both
+  are in the Run menu. Lenz Diff's terminal app covers the editor while Show Difference is open.
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.

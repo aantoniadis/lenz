@@ -22,6 +22,74 @@ remain unverified.
 Lenz Code is the editor in the Lenz command family; [the launcher guide](../launcher-trial.md)
 explains how to launch it as `lenz [file-or-folder]`.
 
+## What it does
+
+- **Explore code** with a project tree, file finder, tabs, independent split panes,
+  breadcrumbs, outline, folding and sticky declarations.
+- **Edit archive members** by opening a ZIP or tarball, including nested archives. Open a member,
+  edit it normally and Save to update the archive while preserving its other members.
+- **Navigate** with bookmarks, recent files and locations, and back/forward history.
+  Installed language servers add definitions, usages, documentation, call/type
+  hierarchies, semantic colours and inlay hints; availability depends on the provider.
+  Dependency definitions reveal a lazy **Libraries** section for browsing their source files.
+  F2 offers [project-scoped LSP settings](providers.md#project-language-server-settings),
+  including a reversible Ruby tooling-gem exclusion toggle and a reset to inherited settings.
+- **Run and debug** from [Run Configurations](debugging.md), in both the desktop and the terminal editor: any
+  command, and the programs and tests of Ruby, Go, Python, Java and Kotlin (Maven, Gradle), JavaScript and TypeScript
+  (Node, Bun), Rust, C and C++ (CMake), Blood, Rattle and shell scripts. Each project in the opened folder has its own: a
+  Rails server, a Go module's programs, a package's `dev` script or a CMake target is found by itself. All but Rattle and
+  shell scripts debug: breakpoints with conditions, log messages and hit counts, stepping, threads, the call stack,
+  variables, watches, evaluation, and values on hover and beside the lines. For Ruby the debugger also attaches to a
+  server started elsewhere (`bin/dev`).
+- **Choose the tools** of each project: [the installed version](debugging.md#choosing-the-tools) of its language
+  (from mise, asdf, rbenv, nvm, SDKMAN, rustup, conda, Poetry and more), which its programs, tests, debugger and language
+  server then use; [what runs its tests](testing.md#choosing-the-runner) (pytest, unittest or Django; Vitest, Jest,
+  Node or Bun) and what that command starts with (`uv run pytest`); and for Rust, C and C++ on Linux,
+  [LLDB or GDB](debugging.md#lldb-or-gdb).
+- **Replace across a project** with a preview of each affected file, inclusion controls and undoable draft edits.
+  **Rename Symbol…** uses the language server and the same preview before applying changes. See the
+  [replacement and rename guide](#project-replacement-and-symbol-rename) and
+  [Linux validation results](../research/project-replace-rename-validation.md).
+- **Find and replace** within a file — the replace row takes the next match or every match, each replace one undo
+  step on the draft — or search across the project, with case, whole-word and regular-expression
+  options. Go straight to a file and line with `Ctrl+P`, or a line with `Ctrl+G`.
+- **Edit structure** with the file's conventions: Tab / Shift+Tab indent and outdent selected lines (EditorConfig,
+  then the project's choice), Ctrl+/ toggles comments, Ctrl+Shift+Down/Up move lines (VS Code keymap: Alt+Down/Up)
+  and Alt+Shift+Down/Up duplicate them—each action one Undo step, with line endings kept exactly. Typing a bracket or
+  quote wraps a selection or opens the pair, and the closer already there is stepped over.
+- **Complete and expand snippets**: the language server's completion popup opens as you type or on Ctrl+Space, Tab
+  or Enter accepts and Esc dismisses. A snippet suggestion expands with the file's indentation, and Tab then visits
+  its placeholders (`$1`, `$2`, …, `$0` last; a placeholder written twice is selected in both places at once) until
+  Escape, a caret move, another tab or Undo ends it; the status bar names the placeholder and the keys. Bodies with
+  snippet variables, transforms or nested placeholders are refused with their reason instead of inserting half.
+- **Keep your keys** with IntelliJ chords by default, a **VS Code** preset and per-command overrides in
+  **Keymap…**; menus, palette labels and dispatch come from one keymap in both the window and the
+  terminal. A shortcut a terminal cannot deliver leaves its command in the command menu.
+- **Declare an SQL dialect** per project or file in the **SQL** menu: PostgreSQL, DuckDB and SQLite are distinct, an
+  unset dialect stays visibly unset (Lenz never assumes PostgreSQL), and the status bar shows which one applies.
+  Choosing one writes only Lenz Code settings, never a document or a database connection.
+- **Reconcile an external change**: when a file changes on disk while you have unsaved text, the status bar says so
+  at once and Save opens **Resolve External Change…** (also in the File menu) instead of overwriting it. It reads
+  the file and shows the version on
+  disk, your draft and the confirmed baseline it was edited from, then offers **Compare Disk, Draft and Baseline…**,
+  **Take Disk Version** (one undoable edit), **Save Draft over Disk** (written only after one more identity and
+  content check) or **Keep Draft**, which changes nothing and adopts no new baseline. Each choice is the same command
+  with the same label and disabled reason in the window and the terminal.
+- **Read** syntax-highlighted text, images and rendered Markdown. Toggle source/preview
+  with `Ctrl+Shift+V`, soft wrap with `Alt+Z`, and search with `Ctrl+F`.
+- **See how code works, shown by Claude Code or pi**, off until you turn on **AI Features** in the application menu: run your own
+  Claude Code or pi in a panel at the left, the right or the bottom of the window, ask "how does checkout work? show me", and the steps appear in your files, with a note beside
+  each, or as a canvas in a tab of its own, which you can save as a file and open again. Ask for a plan before a change, and the canvas switches between the code now and after it. Where several things travel through the code, such as an order and its money, the canvas is a map with a line for each. A way between two steps is solid where Lenz finds it in the code, thin where it
+  stays in one function, and hollow where no call is found. Values stand at the end of their lines; a press opens a long list or map with a line for each entry. The agent hears what you select, the errors and which files have unsaved edits. See the
+  [AI features guide](../ai.md) to turn them on and start, and the [reference](../tui.md#ai-features), which covers both apps.
+- **Share appearance** with Diff: theme selection, custom themes and desktop font
+  preferences. Each app keeps its own documents and navigation state.
+
+Lenz Code edits stay in shared drafts until Save or Save As writes the file. Checkouts and branch operations
+change repository state explicitly. Both apps browse archives; Code also saves member edits back into them.
+See the [Lenz Code guide](#editing-archives) for controls and limits,
+and [language-server compatibility](providers.md) for setup and provider side effects.
+
 ## Editing archives
 
 Open an archive with `lenz sources.zip`, Open File…, or the explorer. The explorer shows its
@@ -187,10 +255,10 @@ In the GUI, a Ruby, Go or Python test file's gutter gains a narrow column left o
 one run control per line that starts a test or group: `▶` not run, `●` running, `✓` passed (green), `✗` failed or
 errored (the error colour), `○` skipped, dimmed once the file changed on disk after its result. Only the visible rows
 are drawn, in either split pane and beside sticky lines. Other files get no column, so their text never moves; a
-pane too narrow to keep 40 px of text drops it. A click runs that test or group (focusing its pane first); the
+pane too narrow to keep 40 px of text drops it. A click runs that test or group (focusing its pane first), a right-click offers Run and Debug; the
 pointer shows the control's tooltip (`Run “saves” (failed)`); an open dialog takes the click instead. The **Run**
-commands (Run Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show Test Difference, Show Test Results,
-Next/Previous Test Failure) are in the command menu and Find Action, with Ctrl+Shift+F10, Shift+F10 and Ctrl+F2 in
+commands (Run Test at Caret, Debug Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show Test Difference, Show Test Results and those of its selected test,
+Next/Previous Test Failure) are in the command menu and Find Action, with Ctrl+Shift+F10, Ctrl+Shift+F9, Shift+F10 and Ctrl+F2 in
 the IntelliJ preset. Runners, results and limits are described in [Running tests](testing.md).
 
 ### Running and debugging
