@@ -115,7 +115,6 @@ pub(crate) enum Prompt {
 pub(crate) enum Details {
     Workspace,
     Terminal(u64),
-    Install,
     Sql,
     Change,
     Text,
@@ -1431,7 +1430,6 @@ impl App {
                 Prompt::Navigation => self.dispatch(Command::CloseSearchEverywhere),
                 Prompt::ServerRuntime => self.dispatch(Command::CloseServerRuntime),
                 Prompt::Details { kind: Details::Terminal(ticket), .. } => self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: false }),
-                Prompt::Details { kind: Details::Install, .. } => self.dispatch(Command::CloseServerInstall),
                 Prompt::Details { kind: Details::External, .. } => self.choose_external(code_core::external::Choice::Cancel),
                 Prompt::Details { kind: Details::Reconcile, .. } => self.choose_reconcile(code_core::reconcile::Choice::KeepDraft),
                 Prompt::Details { kind: Details::Replace, .. } => self.choose_replace(code_core::save::ReplaceChoice::Cancel),
@@ -1451,7 +1449,6 @@ impl App {
                 _ => {}
             }
         }
-        self.sync_install_prompt();
     }
     fn highlighted_theme(&self) -> Option<String> {
         let modal = self.modal.as_ref().filter(|m| m.kind == Prompt::Themes)?;
@@ -2045,15 +2042,6 @@ impl App {
                 _=>None,
             };
             if let Some(choice)=choice { self.choose_recovery(choice); return; }
-        }
-        if matches!(kind, Prompt::Details {kind:Details::Install,..}) && !control && !alt {
-            match key.code {
-                KeyCode::Char('s'|'S') | KeyCode::Enter => return self.run(self.session.server_install_start_action()),
-                KeyCode::Char('r'|'R') if self.session.server_install_actions().contains(&CommandId::ServerRuntime) => return self.run(CommandId::ServerRuntime),
-                KeyCode::Char('c'|'C') => return self.run(CommandId::CancelServerInstall),
-                KeyCode::Char('d'|'D') => return self.run(CommandId::ServerDetails),
-                _ => {}
-            }
         }
         if matches!(kind, Prompt::Details {kind:Details::Close,..}) {
             let choice=match key.code {
@@ -3944,13 +3932,6 @@ impl App {
                     }
                     return;
                 }
-                if *kind == Details::Install {
-                    if let Some(i) = self.layout.details_choices.iter().position(|rect| rect.contains(point)) {
-                        if let Some(id) = self.session.server_install_actions().get(i).copied() { return self.run(id); }
-                        return self.close_modal();
-                    }
-                    return;
-                }
                 if *kind == Details::Change {
                     if self.layout.details_diff.contains(point) { return self.run(CommandId::ShowChangeDiff); }
                     if self.layout.details_copy.contains(point) { return self.run(CommandId::RevertChange); }
@@ -4635,19 +4616,9 @@ impl App {
             _=>{}
         }
     }
-    fn sync_install_prompt(&mut self) {
-        let install = self.session.state().server_install().map(|m| (m.title(),m.text()));
-        match (install, &mut self.modal) {
-            (Some((_,text)),Some(Modal {kind:Prompt::Details {kind:Details::Install,body,..},..})) => *body=text,
-            (Some((title,body)),None) => self.prompt(Prompt::Details {title,body,logo:false,kind:Details::Install}),
-            (None,Some(Modal {kind:Prompt::Details {kind:Details::Install,..},..})) => self.modal=None,
-            _=>{}
-        }
-    }
     pub(crate) fn sync_prompts(&mut self) {
         self.sync_terminal_prompt();
         self.sync_change_inspector();
-        self.sync_install_prompt();
         let external=self.session.external_prompt().map(|prompt|prompt.text());
         match (external,&mut self.modal) {
             (Some(text),Some(Modal {kind:Prompt::Details {kind:Details::External,body,..},..})) => *body=text,

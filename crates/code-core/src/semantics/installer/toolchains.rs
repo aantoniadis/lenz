@@ -4,13 +4,6 @@ use super::recipes::{Download, Form};
 use crate::run_config::environment::{Takes, of_server};
 use crate::semantics::provider::Launch;
 
-/// Whether an Eclipse JDT LS is where the settings and `PATH` say.
-pub(super) fn jdtls(settings: &Settings) -> bool {
-    let Some(provider) = crate::semantics::provider::PROVIDERS.iter().find(|p| p.id == "jdtls") else { return false };
-    let launch = settings.launch(provider);
-    find_executable(&launch.executable, launch.path().or(std::env::var_os("PATH").as_deref())).is_some()
-}
-
 /// The `java` that Eclipse JDT LS runs on: the one that its settings name, else `JAVA_HOME`'s, else the one on `PATH`.
 pub(crate) fn java(launch: &Launch) -> Option<PathBuf> {
     if let Some(own) = crate::semantics::java::configured(&launch.args) { return Some(own).filter(|java| java.is_file()); }
@@ -40,7 +33,7 @@ fn download(tool: &'static str, provider: &'static Provider, recipe: &'static Re
         (false, _) if !cfg!(unix) => Some("Managed installation currently requires Unix. Follow Server Details setup instructions.".into()),
         (true, id) if custom => Some(format!("A debugger of your own is configured. Remove `debugger` for {id} from providers.json before using managed installation.")),
         (false, _) if custom => Some("A custom executable is configured. Repair it or remove its override in providers.json before using managed installation.".into()),
-        _ if curl.is_none() => Some("Install curl first, then reopen this dialog.".into()),
+        _ if curl.is_none() => Some("Install curl first, then open Language Tools again.".into()),
         _ => None,
     };
     let args: Vec<String> = ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--max-filesize"].map(str::to_owned).into_iter()
@@ -195,7 +188,7 @@ pub(super) fn offer(tool: &'static str, provider: &'static Provider, recipe: &'s
     let disabled = if !cfg!(unix) { Some("Managed installation currently requires Unix. Follow Server Details setup instructions.".into()) }
         else if let Some(why) = root.and_then(|root| chosen(provider, settings, root)) { Some(why) }
         else if custom { Some("A custom executable is configured. Repair it or remove its override in providers.json before using managed installation.".into()) }
-        else if runtime.is_none() || manager.is_none() { Some(format!("Install {runtime_name} and {manager_name} first, then reopen Install Language Server. Use the same runtime as your project; Lenz does not install system toolchains.")) }
+        else if runtime.is_none() || manager.is_none() { Some(format!("Install {runtime_name} and {manager_name} first, then open Language Tools again. Use the same runtime as your project; Lenz does not install system toolchains.")) }
         else { None };
     let args: Vec<String> = if ruby {
         vec!["install".into(), "ruby-lsp".into(), "--norc".into(), "--version".into(), version.into(), "--install-dir".into(), directory.join("gems").display().to_string(), "--bindir".into(), directory.join("bin").display().to_string(), "--no-document".into(), "--env-shebang".into()]
@@ -317,24 +310,19 @@ mod tests {
         let mut set = |path: PathBuf| { settings.providers.get_mut(ts.id).unwrap().debugger = Some(path); super::super::offer("js-debug", &settings, &home, None).disabled };
         assert_eq!(set("/own/dapDebugServer.js".into()).unwrap(), "A debugger of your own is configured. Remove `debugger` for typescript-language-server from providers.json before using managed installation.");
         assert_eq!(set(home.join("js-debug/1.140.0/js-debug/src/dapDebugServer.js")), None);
-        // The server has a dialog of its own, and a language without a debugger to download has none for it.
-        assert_eq!(super::super::preview(ts, &settings, &home, None).name, ts.id);
-        assert!(!super::super::has_debugger("gopls"));
+        assert_eq!(super::super::offer(ts.id, &settings, &home, None).name, ts.id, "the server is a tool of its own");
     }
 
     #[test]
     fn java_debug_installs_as_before() {
         let d = tempfile::tempdir().unwrap();
-        let (java, home) = (provider("jdtls"), d.path().join("servers"));
+        let home = d.path().join("servers");
         let settings = stand_in(d.path(), Path::new("/none"));
-        let preview = super::super::preview(java, &settings, &home, None);
+        let preview = super::super::offer("java-debug", &settings, &home, None);
         assert_eq!((preview.name, &preview.disabled), ("java-debug", &None));
         assert!(preview.command.contains(&format!("'{}/java-debug/com.microsoft.java.debug.plugin-0.53.1.part' 'https://repo1.maven.org/", home.display())), "{}", preview.command);
         assert!(preview.command.contains(&format!("\nDestination: {}/java-debug\nSHA-256: 4f4778d452a6", home.display())), "{}", preview.command);
         assert_eq!(preview.plan.unwrap().executable, home.join("java-debug/com.microsoft.java.debug.plugin-0.53.1.jar"));
-        // Without a JDT LS, that comes first.
-        std::fs::remove_file(d.path().join("bin/jdtls")).unwrap();
-        assert_eq!(super::super::preview(java, &settings, &home, None).name, "jdtls");
     }
 
     #[test]
@@ -345,7 +333,7 @@ mod tests {
         for (folder, ruby) in [("shop", "ruby-3.3.1"), ("shop/new", "ruby-3.4.1")] {
             settings.tools[s.path(folder).to_str().unwrap()]["ruby"]["environment"] = s.path("home/.rubies").join(ruby).to_str().into();
         }
-        let disabled = |root: Option<&Path>| super::super::preview(provider("ruby-lsp"), &settings, &s.path("servers"), root).disabled;
+        let disabled = |root: Option<&Path>| super::super::offer("ruby-lsp", &settings, &s.path("servers"), root).disabled;
         assert_eq!(disabled(None), None);
         assert_eq!(disabled(Some(&s.path("home"))), None, "another project");
         assert_eq!(disabled(Some(&s.path("shop"))), Some(format!("Ruby 3.3.1 has no ruby-lsp: run {} install ruby-lsp", s.path("home/.rubies/ruby-3.3.1/bin/gem").display())));

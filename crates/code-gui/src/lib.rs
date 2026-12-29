@@ -243,7 +243,6 @@ pub enum Modal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Details {
     Workspace,
-    Install,
     Terminal { ticket: u64 },
     Text,
     Sql,
@@ -461,8 +460,7 @@ pub struct ReaderView {
     /// Popup viewport and fractional wheel steps, independent of the highlighted option.
     modal_scroll: std::cell::Cell<usize>,
     modal_wheel: std::cell::Cell<f32>,
-    /// The Language Tools page's text, the width it was cut for, and its lines.
-    tools_lines: std::cell::RefCell<Option<(String, f32, Arc<Vec<String>>)>>,
+    tools_lines: std::cell::RefCell<Option<tools_page::CutText>>,
     /// Fractional trackpad movement belongs to its pane and tab.
     wheel: [gpui::Point<f32>; 2],
     wheel_tab: [Option<(TabId, u64)>; 2],
@@ -1235,7 +1233,6 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Terminal { ticket }, .. }) => self.dispatch(Command::Terminal(code_core::terminal::Command::Confirm { ticket, accept: false }), cx),
             Some(Modal::Navigation { .. }) => { self.navigation_drawn = None; self.dispatch(Command::CloseSearchEverywhere, cx); },
             Some(Modal::ServerRuntime { .. }) => self.dispatch(Command::CloseServerRuntime, cx),
-            Some(Modal::StatusDetails { kind: Details::Install, .. }) => self.dispatch(Command::CloseServerInstall, cx),
             Some(Modal::Themes { .. }) => self.dispatch(Command::PreviewTheme(None), cx),
             Some(Modal::RunDialog { .. }) => self.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel)), cx),
             Some(Modal::Tools { .. }) => self.dispatch(Command::Tools(code_core::session::ToolsCommand::Close), cx),
@@ -1255,7 +1252,6 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Trust, .. }) => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted), cx),
             _ => {}
         }
-        self.sync_install_prompt();
         cx.notify();
     }
 
@@ -1343,20 +1339,8 @@ impl ReaderView {
 
     /// Follow the core's decision prompts. Any core dispatch can open or settle one (each finishes by accounting
     /// completed saves), a render-time layout command included, so rendering calls this after its own dispatches.
-    fn sync_install_prompt(&mut self) {
-        match (self.session.state().server_install().map(|m|(m.title(),m.text())), &mut self.modal) {
-            (Some((_,text)),Some(Modal::StatusDetails {kind:Details::Install,text:body,..})) => *body=text,
-            (Some((title,text)),None) => {
-                self.modal_scroll.set(0);
-                self.modal=Some(Modal::StatusDetails {title,text,logo:None,kind:Details::Install});
-            }
-            (None,Some(Modal::StatusDetails {kind:Details::Install,..})) => self.modal=None,
-            _=>{}
-        }
-    }
     fn sync_prompts(&mut self) {
         self.sync_open_project_prompt();
-        self.sync_install_prompt();
         self.sync_close_prompt();
         self.sync_external_prompt();
         self.sync_replace_prompt();
@@ -2906,15 +2890,6 @@ impl ReaderView {
         if matches!(self.modal,Some(Modal::StatusDetails {kind:Details::Change,..})) && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt {
             match key { "d" => return self.run(CommandId::ShowChangeDiff,window,cx), "r" => return self.run(CommandId::RevertChange,window,cx), _=>{} }
         }
-        if matches!(self.modal, Some(Modal::StatusDetails { kind: Details::Install, .. })) && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt {
-            match key {
-                "s" | "enter" => { self.run(self.session.server_install_start_action(),window,cx); return; }
-                "r" if self.session.server_install_actions().contains(&CommandId::ServerRuntime) => { self.run(CommandId::ServerRuntime,window,cx); return; }
-                "c" => { self.run(CommandId::CancelServerInstall,window,cx); return; }
-                "d" => { self.run(CommandId::ServerDetails,window,cx); return; }
-                _ => {}
-            }
-        }
         if let Some(Modal::StatusDetails { text, kind, .. }) = &self.modal {
             if *kind == Details::Sql && key == "m" && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt {
                 self.modal = Some(Modal::CommandGroup { group: CommandGroup::Sql, at: 1 }); cx.notify(); return;
@@ -4111,7 +4086,6 @@ impl ReaderView {
     pub(crate) fn details_labels(&self, kind: Details) -> Vec<&'static str> {
         match kind {
             Details::Workspace => vec!["Previous (P)", "Next (N)", "Include/exclude", "Apply (A)", "Cancel"],
-            Details::Install => self.session.server_install_actions().into_iter().map(CommandId::label).chain(std::iter::once("Close")).collect(),
             Details::Checkout => self.session.checkout_choices().into_iter().map(|c| c.0).collect(),
             Details::Trust => self.session.trust_choices().into_iter().map(|(_, c)| match c {
                 code_core::session::TrustChoice::StayRestricted => "Stay Restricted (Esc)",
@@ -4645,10 +4619,6 @@ impl ReaderView {
                         let hit = l.details_buttons(self.pop_w(), &self.details_labels(kind)).iter().position(|b| b.contains(&ev.position));
                         match (kind, hit) {
                             (Details::Terminal { ticket }, Some(i)) => self.dispatch(Command::Terminal(code_core::terminal::Command::Confirm { ticket, accept: i == 0 }), cx),
-                            (Details::Install, Some(i)) => {
-                                if let Some(id) = self.session.server_install_actions().get(i).copied() { self.run(id,window,cx); }
-                                else { self.close_modal(cx); }
-                            }
                             (Details::External,Some(i)) => {if let Some(choice)=code_core::external::Choice::ALL.get(i) {self.choose_external(*choice,cx);}}
                             (Details::Reconcile,Some(i)) => {if let Some(choice)=code_core::reconcile::Choice::ALL.get(i) {self.choose_reconcile(*choice,cx);}}
                             (Details::Replace,Some(i)) => {if let Some(choice)=code_core::save::ReplaceChoice::ALL.get(i) {self.choose_replace(*choice,cx);}}
@@ -7836,7 +7806,6 @@ impl Render for ReaderView {
             _ => Vec::new(),
         };
         let details_disabled = match &self.modal {
-            Some(Modal::StatusDetails { kind: Details::Install, .. }) => Some(self.session.server_install_actions().into_iter().map(|id| self.session.disabled(id).is_some()).chain(std::iter::once(false)).collect::<Vec<_>>()),
             Some(Modal::StatusDetails { kind: Details::External, .. }) => self.session.external_prompt()
                 .map(|prompt| code_core::external::Choice::ALL.map(|choice| prompt.disabled(choice).is_some()).to_vec()),
             Some(Modal::StatusDetails { kind: Details::Reconcile, .. }) => self.reconcile_disabled(),

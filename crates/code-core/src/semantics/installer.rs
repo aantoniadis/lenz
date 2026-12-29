@@ -1,5 +1,5 @@
 //! Explicit, curated language-server installs. Diagnostic text never becomes an executable command.
-use std::{io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
+use std::{io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 use super::provider::{Provider, Settings, find_executable};
 
 pub mod recipes;
@@ -40,48 +40,13 @@ pub struct Plan {
 }
 
 pub struct Preview {
-    /// What is installed, as the dialog names it.
+    /// What is installed.
     pub name: &'static str,
     pub command: String,
     pub disabled: Option<String>,
     /// What the install itself cannot run without and Lenz does not find.
     pub needs: Option<&'static str>,
     pub plan: Option<Plan>,
-}
-
-/// Current install dialog; only the core changes it. Dropping it cancels its owned worker.
-pub struct Install {
-    pub request: u64,
-    pub provider: &'static str,
-    /// For the debugger of the provider's languages, not its server.
-    pub debugger: bool,
-    pub preview: Preview,
-    pub source: PathBuf,
-    pub expected: Settings,
-    pub running: bool,
-    pub finished: bool,
-    pub message: String,
-    pub output: String,
-    pub cancel: Arc<AtomicBool>,
-}
-impl Drop for Install {
-    fn drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); }
-}
-impl Install {
-    /// The command that opens this dialog.
-    pub fn opener(&self) -> crate::session::CommandId {
-        if self.debugger { crate::session::CommandId::InstallDebugger } else { crate::session::CommandId::InstallServer }
-    }
-
-    /// What the dialog is called.
-    pub fn title(&self) -> &'static str { if self.debugger { "Install debugger" } else { "Install language server" } }
-
-    pub fn text(&self) -> String {
-        let mut text = format!("Install {}\n\n{}\n\n{}", self.preview.name, self.message, self.preview.command);
-        if let Some(reason) = &self.preview.disabled { text.push_str(&format!("\n\n{reason}")); }
-        if !self.output.is_empty() { text.push_str(&format!("\n\nInstaller output (up to 32 KiB; busy output may be omitted)\n{}", self.output)); }
-        text
-    }
 }
 
 /// Whose settings name `tool`, and whether as `debugger`: a debugger stands beside the server of its language.
@@ -99,11 +64,6 @@ pub fn offer(tool: &'static str, settings: &Settings, home: &Path, root: Option<
         Some(recipe) => toolchains::offer(tool, provider, recipe, settings, home, root),
         None => Preview { name: tool, command: provider.setup.into(), disabled: Some("No managed installer is available for this server. Follow the setup instructions above, then Restart Language Server.".into()), needs: None, plan: None },
     }
-}
-
-/// The server of `provider`; for Java, once there is one, its debugger.
-pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path, root: Option<&Path>) -> Preview {
-    offer(if provider.id == "jdtls" && toolchains::jdtls(settings) { "java-debug" } else { provider.id }, settings, home, root)
 }
 
 /// The folder of `tool` that `program` is in, in a folder of installs.
@@ -151,7 +111,7 @@ fn npm_offer(provider: &'static Provider, recipe: &'static Recipe, packages: &[&
     let custom = settings.providers.get(provider.id).and_then(|s| s.executable.as_ref()).is_some_and(|p| *p != Path::new(provider.executable) && *p != directory.join("node_modules/.bin").join(provider.executable));
     let disabled = if !cfg!(unix) { Some("Managed installation currently requires Unix. Follow Server Details setup instructions.".into()) }
         else if custom { Some("A custom executable is configured. Repair that executable or remove its override in providers.json before using the managed installer.".into()) }
-        else if manager.is_none() || runtime.as_ref().is_none_or(|p| !p.is_file()) { Some("Install Node.js and npm using your system's setup instructions, then reopen Install. Lenz does not install system package managers.".into()) }
+        else if manager.is_none() || runtime.as_ref().is_none_or(|p| !p.is_file()) { Some("Install Node.js and npm using your system's setup instructions, then open Language Tools again. Lenz does not install system package managers.".into()) }
         else if runtime.as_ref().is_some_and(|node| node.file_name() != Some(std::ffi::OsStr::new("node"))) { Some("The configured Node.js executable must be named node so the installed server can use the same runtime. Correct node or env.PATH in providers.json.".into()) }
         else { None };
     let needs = (manager.is_none() || runtime.as_ref().is_none_or(|p| !p.is_file())).then_some("Node.js and npm");
@@ -183,14 +143,6 @@ fn npm<'a>(manager: &'a Path, runtime: &'a Path, args: &[String]) -> (&'a Path, 
     let shebang = head[..read].split(|b| *b == b'\n').next().filter(|line| line.starts_with(b"#!")).unwrap_or_default();
     if shebang.windows(4).any(|word| word == b"node") { return (runtime, std::iter::once(manager.display().to_string()).chain(args.iter().cloned()).collect()); }
     (manager, args.to_vec())
-}
-
-/// Whether `provider`'s languages have a debugger that Lenz downloads.
-pub fn has_debugger(provider: &str) -> bool { matches!(provider, "jdtls" | "typescript-language-server") }
-
-/// The same for that debugger. Java's runs in its server, so without one this says how to install the server.
-pub fn debugger_preview(provider: &'static Provider, settings: &Settings, home: &Path, root: Option<&Path>) -> Preview {
-    if provider.id == "typescript-language-server" { offer("js-debug", settings, home, root) } else { preview(provider, settings, home, root) }
 }
 
 /// js-debug's `dapDebugServer.js`, as the settings name it: the installed one, or the user's own.

@@ -5,6 +5,9 @@ use code_core::{session::{ToolsCommand, first_row}, tools::{ToolButton, ToolStat
 use lenz_gpui::popup::Scrolled;
 use run_dialog::{bx, rect};
 
+/// The page's text, the width it was cut for, and its lines.
+pub(super) type CutText = (String, f32, Arc<Vec<String>>);
+
 pub(super) struct ToolRow {
     pub bounds: Bounds<Pixels>,
     /// Where its state is written.

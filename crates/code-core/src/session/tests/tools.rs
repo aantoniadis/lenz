@@ -151,6 +151,11 @@ fn only_cancel_and_quitting_stop_an_install() {
     tools(&mut s, ToolsCommand::Press);
     tools(&mut s, ToolsCommand::Close);
     settle_until(&mut s, || fetched(d.path()).len() == 2);
+    // What the cancelled one still had to say is not taken for the one that runs now.
+    s.dispatch(Completion::ToolOutput { job: 1, text: "obsolete".into() });
+    s.dispatch(Completion::ToolDone { job: 1, result: Err("obsolete".into()) });
+    show(&mut s, DELVE);
+    assert!(matches!(chosen(&s).state, ToolState::Installing(_)) && !s.state().tools().unwrap().detail.contains("obsolete"));
     drop(s);
     let pid = fetched(d.path());
     assert!(!running(&pid[1]), "{pid:?}");
@@ -300,6 +305,61 @@ fn a_runtime_is_chosen_for_the_row() {
     s.dispatch(Command::CloseServerRuntime);
     tools(&mut s, ToolsCommand::Close);
     assert_eq!(s.disabled(CommandId::ServerRuntime), Some("Open a Java or Node-based language source file to choose its server runtime"));
+}
+
+#[test]
+fn a_chosen_runtime_reaches_the_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    let node = d.path().join("node/bin/node");
+    std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+    for (name, script) in [("node", "echo v24.0.0"), ("npm", "exit 0")] {
+        std::fs::write(node.with_file_name(name), format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(node.with_file_name(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    write(&d.path().join("shop"), "app.py", b"print()\n");
+    let root = d.path().join("shop");
+    open_root(&mut s, &root);
+    provider(&mut s, d.path(), "pyright", "executable", serde_json::Value::Null);
+    provider_env(&mut s, d.path(), "pyright", serde_json::json!({ "PATH": d.path().join("none") }));
+    for file in ["app.py", "main.go"] {
+        open(&mut s, Command::OpenRetained(root.join(file)), file);
+        show(&mut s, "pyright");
+        assert_eq!((chosen(&s).says().as_str(), chosen(&s).button()), ("Needs Node.js and npm", Some(ToolButton::Runtime)), "{file}");
+        tools(&mut s, ToolsCommand::Runtime);
+        s.dispatch(Command::SetServerRuntime(Some(node.clone())));
+        settle(&mut s, |s| is(s, "pyright", &ToolState::Missing));
+        assert_eq!(chosen(&s).button(), Some(ToolButton::Install), "{file}");
+        s.dispatch(Command::SetServerRuntime(None));
+        settle(&mut s, |s| !is(s, "pyright", &ToolState::Missing));
+        s.dispatch(Command::CloseServerRuntime);
+        tools(&mut s, ToolsCommand::Close);
+    }
+}
+
+#[test]
+fn install_language_server_and_install_debugger_open_their_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = shop(d.path());
+    let root = d.path().join("shop");
+    for (file, text) in [("main.rs", "fn main() {}\n"), ("Main.kt", "fun main() {}\n"), ("style.css", "a {}\n"), ("notes.txt", "notes\n")] { write(&root, file, text.as_bytes()); }
+    open_root(&mut s, &root);
+    let menu = |s: &Session| s.language_server_rows().into_iter().filter_map(|(_, id)| id).take_while(|id| *id != CommandId::LanguageTools).collect::<Vec<_>>();
+    let (server, debugger) = (CommandId::InstallServer, CommandId::InstallDebugger);
+    for (file, rows) in [("main.go", [Some("gopls"), Some(DELVE)]), ("cart.ts", [Some("typescript-language-server"), Some(JS)]), ("main.rs", [Some("rust-analyzer"), Some("lldb")]), ("Main.kt", [Some("kotlin-lsp"), Some("java-debug")]), ("style.css", [Some("vscode-css"), None]), ("notes.txt", [None, None])] {
+        open(&mut s, Command::OpenRetained(root.join(file)), file);
+        assert_eq!(menu(&s), if rows[1].is_some() { vec![CommandId::ServerDetails, server, debugger] } else { vec![CommandId::ServerDetails, server] }, "{file}");
+        for (command, row, why) in [(server, rows[0], "No language server for this file"), (debugger, rows[1], "Lenz has no debugger for this file")] {
+            assert_eq!(s.disabled(command), row.is_none().then_some(why), "{file}");
+            let Some(row) = row else { continue };
+            let crate::actions::CatalogAction::Command(command) = s.action(command) else { panic!("{command:?} in {file}") };
+            s.dispatch(command);
+            settle(&mut s, |s| s.state().tools().is_some_and(|page| !page.looking));
+            assert_eq!(chosen(&s).tool.id, row, "{file}");
+            tools(&mut s, ToolsCommand::Close);
+        }
+    }
+    assert!(fetched(d.path()).is_empty());
 }
 
 #[test]

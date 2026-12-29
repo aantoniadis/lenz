@@ -84,6 +84,19 @@ fn the_page_opens_from_the_menu_and_keeps_the_document() {
     press(&mut a, KeyCode::Char('a'));
     looked(&mut a);
     assert_eq!((page(&a).all, page(&a).rows.len()), (false, 2));
+    // The file's own tools have commands that lead to their rows.
+    for (id, name) in [(CommandId::InstallDebugger, "Delve"), (CommandId::InstallServer, "gopls")] {
+        for code in [KeyCode::Esc, KeyCode::F(2), KeyCode::Home] { press(&mut a, code); }
+        let at = a.choices().iter().position(|c| matches!(c.target, ChoiceTarget::Action(row) if row == id)).unwrap();
+        for _ in 0..at { press(&mut a, KeyCode::Down); }
+        press(&mut a, KeyCode::Enter);
+        looked(&mut a);
+        assert_eq!(page(&a).rows[page(&a).at].tool.name, name);
+        // It says what the tool does and how it comes before anything is fetched.
+        let screen = draw_screen(&mut a, 200, 40);
+        for text in if name == "Delve" { ["debugs Go", "SHA-256"] } else { ["Go", "golang.org/x/tools/gopls@v0.24.0"] } { assert!(screen.contains(text), "{text}: {screen}"); }
+    }
+    assert!(a.session.installing().is_none() && !shop.home.join("config/lenz-code/servers").exists());
 }
 
 #[test]

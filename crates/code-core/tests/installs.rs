@@ -20,7 +20,7 @@ fn managed_server_live_install_probe() {
     assert!(root.is_absolute()); std::fs::create_dir_all(&root).unwrap();
     let provider = PROVIDERS.iter().find(|p| p.id == id).unwrap();
     let settings = Settings::default(); let file = root.join("providers.json"); assert!(settings.save(&file));
-    let preview = installer::preview(provider, &settings, &root.join("servers"), None);
+    let preview = installer::offer(provider.id, &settings, &root.join("servers"), None);
     assert!(preview.disabled.is_none(), "{:?}", preview.disabled);
     eprintln!("LIVE_INSTALL_COMMAND {}", preview.command);
     let mut plan = preview.plan.unwrap(); let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -56,7 +56,7 @@ fn managed_ruby_and_go_install_validate_and_persist_only_the_selected_provider()
         entry.env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
         entry.settings = Some(serde_json::json!({"keep":true}));
         let file = d.path().join(format!("{id}.json")); assert!(settings.save(&file));
-        let preview = installer::preview(provider, &settings, &d.path().join("servers"), None);
+        let preview = installer::offer(provider.id, &settings, &d.path().join("servers"), None);
         assert!(preview.disabled.is_none(), "{:?}", preview.disabled);
         assert!(preview.command.contains("No sudo or project manifest changes"));
         let plan = preview.plan.unwrap(); let cancel = AtomicBool::new(false);
@@ -73,26 +73,26 @@ fn managed_ruby_and_go_install_validate_and_persist_only_the_selected_provider()
             assert!(run(&plan, &cancel, &mut |_| {}).unwrap_err().contains("version failed validation"));
         }
         let mut custom = settings.clone(); custom.providers.get_mut(id).unwrap().executable = Some("/custom/server".into());
-        assert!(installer::preview(provider, &custom, &d.path().join("servers"), None).disabled.unwrap().contains("custom"));
+        assert!(installer::offer(provider.id, &custom, &d.path().join("servers"), None).disabled.unwrap().contains("custom"));
     }
 }
 
 #[test]
-fn server_install_recipes_are_curated_and_preserve_custom_configuration() {
+fn install_recipes_are_curated_and_preserve_custom_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let bash = PROVIDERS.iter().find(|p| p.id == "bash-language-server").unwrap();
     let settings = Settings::default();
-    let preview = installer::preview(bash, &settings, temp.path(), None);
+    let preview = installer::offer(bash.id, &settings, temp.path(), None);
     assert!(preview.command.contains("bash-language-server@5.8.1"));
     assert!(preview.command.contains("--prefix"));
     assert!(!preview.command.contains("install -g"));
     let mut custom = settings.clone();
     custom.providers.entry(bash.id.into()).or_default().executable = Some("/custom/bash-lsp".into());
-    assert!(installer::preview(bash, &custom, temp.path(), None).disabled.unwrap().contains("custom"));
+    assert!(installer::offer(bash.id, &custom, temp.path(), None).disabled.unwrap().contains("custom"));
     let java = PROVIDERS.iter().find(|p| p.id == "jdtls").unwrap();
     let mut without = settings.clone();
     without.providers.entry(java.id.into()).or_default().env.insert("PATH".into(), temp.path().display().to_string());
-    assert!(installer::preview(java, &without, temp.path(), None).disabled.is_some());
+    assert!(installer::offer("java-debug", &without, temp.path(), None).disabled.is_some());
 }
 
 /// A folder with a stand-in `jdtls` and a `curl` that saves what `script` prints; the settings that find both.
@@ -109,7 +109,7 @@ fn java_tools(dir: &std::path::Path, script: &str) -> Settings {
     settings
 }
 
-/// With JDT LS installed, a Java file's installer gets java-debug: only the exact file of the known version is kept,
+/// Of java-debug only the exact file of the known version is kept,
 /// and only `debugger` is saved.
 #[cfg(unix)]
 #[test]
@@ -117,10 +117,9 @@ fn installing_java_debug_checks_what_came() {
     let _spawning = spawning();
     use std::sync::atomic::AtomicBool;
     let d = tempfile::tempdir().unwrap();
-    let java = PROVIDERS.iter().find(|p| p.id == "jdtls").unwrap();
     let settings = java_tools(d.path(), "echo not a jar");
     let home = d.path().join("servers");
-    let preview = installer::preview(java, &settings, &home, None);
+    let preview = installer::offer("java-debug", &settings, &home, None);
     assert_eq!(preview.disabled, None);
     for part in ["curl", "--fail", "--location", "--proto", "=https", "https://repo1.maven.org/maven2/com/microsoft/java/com.microsoft.java.debug.plugin/0.53.1/com.microsoft.java.debug.plugin-0.53.1.jar", "java-debug", "4f4778d452a6a0665536f43ce4e32403a24be6593336b80dc85a322912859e24"] {
         assert!(preview.command.contains(part), "{part}: {}", preview.command);
@@ -135,14 +134,12 @@ fn installing_java_debug_checks_what_came() {
     let saved = Settings::read(&file).providers["jdtls"].clone();
     assert_eq!(saved.debugger.as_deref(), Some(&*home.join("java-debug/com.microsoft.java.debug.plugin-0.53.1.jar")));
     assert_eq!((saved.executable, saved.env), (None, settings.providers["jdtls"].env.clone()), "JDT LS itself stays as it was");
-    // A copy the user chose stays, and without JDT LS there is nothing to debug with.
+    // A copy the user chose stays.
     let mut own = settings.clone(); own.providers.get_mut("jdtls").unwrap().debugger = Some("/mine.jar".into());
-    assert!(installer::preview(java, &own, &home, None).disabled.unwrap().contains("debugger"));
+    assert!(installer::offer("java-debug", &own, &home, None).disabled.unwrap().contains("debugger"));
     std::fs::remove_file(d.path().join("tools/curl")).unwrap();
     let mut without = settings.clone(); without.providers.get_mut("jdtls").unwrap().env.insert("PATH".into(), d.path().join("tools").display().to_string());
-    assert!(installer::preview(java, &without, &home, None).disabled.unwrap().contains("curl"));
-    std::fs::remove_file(d.path().join("tools/jdtls")).unwrap();
-    assert_eq!(installer::preview(java, &without, &home, None).name, "jdtls");
+    assert!(installer::offer("java-debug", &without, &home, None).disabled.unwrap().contains("curl"));
 }
 
 /// The real file passes the check. LENZ_JAVA_DEBUG names a copy of it.
@@ -153,15 +150,14 @@ fn the_known_java_debug_is_kept() {
     let _spawning = spawning();
     let jar = std::env::var("LENZ_JAVA_DEBUG").unwrap();
     let d = tempfile::tempdir().unwrap();
-    let java = PROVIDERS.iter().find(|p| p.id == "jdtls").unwrap();
-    let plan = installer::preview(java, &java_tools(d.path(), &format!("cat '{jar}'")), d.path(), None).plan.unwrap();
+    let plan = installer::offer("java-debug", &java_tools(d.path(), &format!("cat '{jar}'")), d.path(), None).plan.unwrap();
     let _lock = run(&plan, &std::sync::atomic::AtomicBool::new(false), &mut |_| {}).unwrap();
     assert_eq!(std::fs::read(&plan.executable).unwrap(), std::fs::read(jar).unwrap());
 }
 
 #[cfg(unix)]
 #[test]
-fn server_install_streams_bounded_output_cancels_and_preserves_settings() {
+fn install_streams_bounded_output_cancels_and_preserves_settings() {
     let _spawning = spawning();
     use std::{os::unix::fs::PermissionsExt, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
     let temp = tempfile::tempdir().unwrap();
@@ -175,7 +171,7 @@ fn server_install_streams_bounded_output_cancels_and_preserves_settings() {
     let bash = PROVIDERS.iter().find(|p| p.id == "bash-language-server").unwrap();
     let mut settings = Settings::default();
     settings.providers.entry(bash.id.into()).or_default().env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
-    let preview = installer::preview(bash, &settings, temp.path(), None);
+    let preview = installer::offer(bash.id, &settings, temp.path(), None);
     assert!(preview.disabled.is_none(), "{:?}", preview.disabled);
     let cancel = Arc::new(AtomicBool::new(false));
     let start = Instant::now();
@@ -213,7 +209,7 @@ fn an_npm_that_is_a_version_managers_script_runs_as_it_is_with_the_selected_node
     let entry = settings.providers.entry(pyright.id.into()).or_default();
     entry.node = Some(node.clone());
     entry.env.insert("PATH".into(), format!("{}:/usr/bin:/bin", temp.path().join("shims").display()));
-    let preview = installer::preview(pyright, &settings, &temp.path().join("servers"), None);
+    let preview = installer::offer(pyright.id, &settings, &temp.path().join("servers"), None);
     assert!(preview.command.starts_with(&format!("'{}' 'install'", npm.display())), "the dialog names what runs: {}", preview.command);
     let mut output = String::new();
     let _lock = run(&preview.plan.unwrap(), &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap_or_else(|why| panic!("{why}\n{output}"));
@@ -222,7 +218,7 @@ fn an_npm_that_is_a_version_managers_script_runs_as_it_is_with_the_selected_node
 
 #[cfg(unix)]
 #[test]
-fn server_install_uses_the_selected_node_for_npm_and_validates_before_persisting() {
+fn install_uses_the_selected_node_for_npm_and_validates_before_persisting() {
     let _spawning = spawning();
     use std::{os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
     let temp = tempfile::tempdir().unwrap();
@@ -242,7 +238,7 @@ fn server_install_uses_the_selected_node_for_npm_and_validates_before_persisting
     entry.env.insert("PATH".into(), format!("{}:/usr/bin:/bin",bin.display()));
     entry.settings = Some(serde_json::json!({"pythonPath":"/custom/python"}));
     assert!(settings.save(&file));
-    let preview = installer::preview(pyright, &settings, &temp.path().join("servers"), None);
+    let preview = installer::offer(pyright.id, &settings, &temp.path().join("servers"), None);
     let plan = preview.plan.unwrap();
     let mut output = String::new();
     let lock = run(&plan, &AtomicBool::new(false), &mut |chunk| output.push_str(chunk)).unwrap();
@@ -283,7 +279,7 @@ fn server_install_uses_the_selected_node_for_npm_and_validates_before_persisting
 
 #[cfg(unix)]
 #[test]
-fn server_install_bounds_and_sanitizes_subprocess_output() {
+fn install_bounds_and_sanitizes_subprocess_output() {
     let _spawning = spawning();
     use std::{os::unix::fs::PermissionsExt,sync::atomic::AtomicBool};
     let dir=tempfile::tempdir().unwrap();let bin=dir.path().join("bin");std::fs::create_dir(&bin).unwrap();
@@ -292,7 +288,7 @@ fn server_install_bounds_and_sanitizes_subprocess_output() {
     }
     let provider=PROVIDERS.iter().find(|p|p.id=="bash-language-server").unwrap();let mut settings=Settings::default();
     settings.providers.entry(provider.id.into()).or_default().env.insert("PATH".into(),bin.display().to_string());
-    let preview=installer::preview(provider,&settings,dir.path(), None);let mut output=String::new();
+    let preview=installer::offer(provider.id, &settings,dir.path(), None);let mut output=String::new();
     let result=run(preview.plan.as_ref().unwrap(),&AtomicBool::new(false),&mut |chunk|output.push_str(chunk));
     assert!(result.is_err());assert!(output.len()<=installer::OUTPUT_LIMIT+512,"{}",output.len());
     assert!(!output.chars().any(|c|c.is_control()&&c!='\n'));
@@ -303,12 +299,12 @@ fn lock_preview(root: &std::path::Path) -> installer::Preview {
     let provider=PROVIDERS.iter().find(|p|p.id=="bash-language-server").unwrap();
     let mut settings=Settings::default();
     settings.providers.entry(provider.id.into()).or_default().env.insert("PATH".into(),format!("{}:/usr/bin:/bin",root.join("bin").display()));
-    installer::preview(provider,&settings,&root.join("servers"), None)
+    installer::offer(provider.id, &settings,&root.join("servers"), None)
 }
 
 #[cfg(unix)]
 #[test]
-fn server_install_lock_child() {
+fn install_lock_child() {
     use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
     let Some(root)=std::env::var_os("LENZ_INSTALL_LOCK_TEST_DIR") else {return};let root=std::path::PathBuf::from(root);
     let cancel=Arc::new(AtomicBool::new(false));let signal=cancel.clone();let stop=root.join("cancel");
@@ -319,7 +315,7 @@ fn server_install_lock_child() {
 
 #[cfg(unix)]
 #[test]
-fn server_install_lock_excludes_an_independent_process_and_cancel_allows_retry() {
+fn install_lock_excludes_an_independent_process_and_cancel_allows_retry() {
     let _spawning = spawning();
     use std::{os::unix::fs::PermissionsExt,sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
     let dir=tempfile::tempdir().unwrap();let bin=dir.path().join("bin");std::fs::create_dir(&bin).unwrap();
@@ -327,7 +323,7 @@ fn server_install_lock_excludes_an_independent_process_and_cancel_allows_retry()
         let path=bin.join(name);std::fs::write(&path,script).unwrap();std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let preview=lock_preview(dir.path());let plan=preview.plan.unwrap();
-    let mut child=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","server_install_lock_child","--nocapture"]).env("LENZ_INSTALL_LOCK_TEST_DIR",dir.path()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let mut child=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","install_lock_child","--nocapture"]).env("LENZ_INSTALL_LOCK_TEST_DIR",dir.path()).stdout(std::process::Stdio::null()).spawn().unwrap();
     let start=Instant::now();while !plan.directory.join("starts").exists()&&start.elapsed()<Duration::from_secs(3){std::thread::sleep(Duration::from_millis(10));}
     assert!(plan.directory.join("starts").exists(),"independent installer never started");
     let cancel=AtomicBool::new(false);

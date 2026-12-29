@@ -85,6 +85,20 @@ fn the_page_opens_from_the_menu_and_keeps_the_document(cx: &mut TestAppContext) 
     settle(cx, &shop.f, |r| r.session().state().tools().is_some_and(|page| !page.all && !page.looking));
     draw(&mut v);
     assert_eq!(shop.layout(&v).scroll.total, 2);
+    // The file's own tools have commands that lead to their rows.
+    for (id, name) in [(CommandId::InstallDebugger, "Delve"), (CommandId::InstallServer, "gopls")] {
+        v.simulate_keystrokes("escape f2 home");
+        let at = shop.f.view.read_with(&v, |r, _| r.server_rows().iter().position(|(_, row)| *row == Some(id)).unwrap());
+        for _ in 0..at { v.simulate_keystrokes("down"); }
+        v.simulate_keystrokes("enter");
+        settle(cx, &shop.f, |r| r.session().state().tools().is_some_and(|page| !page.looking));
+        draw(&mut v);
+        assert!(shop.layout(&v).rows.iter().any(|row| row.on && row.name.starts_with(name)), "{name}");
+        // It says what the tool does and how it comes before anything is fetched.
+        let detail = shop.layout(&v).detail.unwrap().lines.join("");
+        for text in if name == "Delve" { ["debugs Go", "SHA-256"] } else { ["Go", "golang.org/x/tools/gopls@v0.24.0"] } { assert!(detail.contains(text), "{text}: {detail}"); }
+    }
+    assert!(shop.f.view.read_with(&v, |r, _| r.session().installing().is_none()) && !shop.root.parent().unwrap().join("config/lenz-code/servers").exists());
     // Closed by its mark, by a click outside, and by Escape.
     let closes: [&dyn Fn(&mut VisualTestContext); 3] = [
         &|v| { let at = shop.layout(v).close.center(); v.simulate_click(at, Modifiers::default()) },

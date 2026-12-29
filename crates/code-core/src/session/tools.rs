@@ -109,6 +109,13 @@ pub(super) struct Offer { tool: ToolId, label: String, why: String }
 impl State {
     pub fn tools(&self) -> Option<&ToolsPage> { self.tools.as_ref() }
 
+    /// The server, or the debugger, of the open file's language.
+    pub(crate) fn tool_of_file(&self, role: tools::Role) -> Option<ToolId> {
+        let language = self.current_source().filter(|_| !self.plain())?.language()?;
+        let group = tools::GROUPS.iter().find(|group| group.languages.contains(&language))?;
+        group.tools.iter().copied().find(|id| tools::tool(id).is_some_and(|tool| tool.role == role))
+    }
+
     /// The tool that Debug just missed, and what the button beside its message says: as long as that is the last message.
     pub fn tool_offer(&self) -> Option<(ToolId, &str)> {
         let offer = self.offer.as_ref().filter(|offer| !self.plain() && self.messages.last().is_some_and(|said| said.contains(&offer.why)))?;
@@ -141,6 +148,18 @@ impl Session {
         let missing = matches!(view.status, semantics::Status::Missing(_));
         if missing && view.root.is_some() { return control(format!("Install {}…", view.name), CommandId::InstallServer, true) }
         control(view.status_label(), CommandId::LanguageServer, missing || matches!(view.status, semantics::Status::Failed(_)))
+    }
+
+    /// The row of the server's menu that a click on the status bar starts on.
+    pub fn language_server_initial_action(&self) -> usize {
+        let action = self.language_server_control().action;
+        let action = if action == CommandId::LanguageServer { CommandId::ServerDetails } else { action };
+        self.language_server_rows().iter().position(|(_, id)| *id == Some(action)).unwrap_or(0)
+    }
+
+    pub(super) fn install_provider(&self) -> Option<&'static semantics::provider::Provider> {
+        self.state.provider().and_then(|view| semantics::provider::PROVIDERS.iter().find(|p| p.name == view.name))
+            .or_else(|| self.state.current_source()?.language().and_then(semantics::provider::for_language).map(|(_, p)| p))
     }
 
     /// `with` did not start, as `why` says: when a tool is missing, it is offered beside that message.

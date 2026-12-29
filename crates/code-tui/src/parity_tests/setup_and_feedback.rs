@@ -1,4 +1,5 @@
 use super::*;
+use code_core::tools::ToolButton;
 use std::path::PathBuf;
 
 struct Pair {
@@ -117,19 +118,21 @@ fn missing_server_setup_chooses_node_then_installs_from_actual_inputs_in_both_ad
     pair.wait(|s| s.state().provider().is_some_and(|p| matches!(p.status, code_core::semantics::Status::Missing(_))));
     pair.key("f2", KeyCode::F(2), KeyModifiers::NONE);
     pair.key("enter", KeyCode::Enter, KeyModifiers::NONE);
-    pair.wait(|s| s.state().server_install().is_some());
-    assert!(pair.tui.session.state().server_install().unwrap().preview.disabled.is_some());
+    // The page is on the row of the file's server, which finds no Node.js.
+    let row = |s: &Session| { let page = s.state().tools().filter(|page| !page.looking)?; page.rows.get(page.at).map(|row| (row.tool.id, row.button())) };
+    pair.wait(|s| row(s) == Some(("bash-language-server", Some(ToolButton::Runtime))));
     pair.key("r", KeyCode::Char('r'), KeyModifiers::NONE);
     pair.wait(|s| s.state().server_runtime().is_some());
     pair.paste(tools.path().join("node").to_str().unwrap());
     pair.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     pair.wait(|s| s.state().server_runtime().is_some_and(|r| r.message.contains("runtime saved")));
     pair.key("escape", KeyCode::Esc, KeyModifiers::NONE);
-    pair.wait(|s| s.state().server_install().is_some_and(|m| m.preview.disabled.is_none()));
+    pair.wait(|s| s.state().server_runtime().is_none() && row(s) == Some(("bash-language-server", Some(ToolButton::Install))));
     pair.key("enter", KeyCode::Enter, KeyModifiers::NONE);
-    pair.wait(|s| s.state().server_install().is_some_and(|m| m.finished));
-    assert!(pair.tui.session.state().server_install().unwrap().message.contains("installed and validated"), "{} {}", pair.tui.session.state().server_install().unwrap().message, pair.tui.session.state().server_install().unwrap().output);
-    assert!(pair.gui.read_with(&pair.visual, |v, _| v.session().state().server_install().unwrap().message.contains("installed and validated")));
+    pair.wait(|s| s.installing().is_none() && row(s).is_some_and(|(_, button)| button.is_none()));
+    let said = |s: &Session| s.state().tools().map(|page| { let row = &page.rows[page.at]; (row.says(), row.failed.clone()) });
+    assert_eq!(said(&pair.tui.session), Some(("Installed by Lenz".into(), None)));
+    assert_eq!(pair.gui.read_with(&pair.visual, |v, _| said(v.session())), said(&pair.tui.session));
     pair.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     for root in &pair.roots { assert_eq!(std::fs::read_to_string(root.join("script.sh")).unwrap(), "echo unchanged\n"); }
 }

@@ -619,8 +619,8 @@ fn missing_unsupported_failed_empty_and_virtual_answers_are_distinct() {
 #[test]
 fn recovery_rows_keep_their_command_identity_while_server_status_changes() {
     let mut f = fixture(&[("FAKE_LSP_INIT_DELAY_MS", "200")], &[("src/main.rs", "fn main() { crash_now(); }\n")]);
-    let actions = |s: &Session| s.language_server_rows().into_iter().take(5).map(|(_, id)| id).collect::<Vec<_>>();
-    let expected = vec![Some(CommandId::ServerDetails), Some(CommandId::InstallServer), Some(CommandId::RestartServer), Some(CommandId::DisableServer), Some(CommandId::WorkspaceRoot)];
+    let actions = |s: &Session| s.language_server_rows().into_iter().take(7).map(|(_, id)| id).collect::<Vec<_>>();
+    let expected = vec![Some(CommandId::ServerDetails), Some(CommandId::InstallServer), Some(CommandId::InstallDebugger), Some(CommandId::LanguageTools), Some(CommandId::RestartServer), Some(CommandId::DisableServer), Some(CommandId::WorkspaceRoot)];
     f.s.dispatch(Command::Open(f.root.join("src/main.rs")));
     f.settle_checking(ready, |s| assert_eq!(actions(s), expected));
     assert_eq!(actions(&f.s), expected);
