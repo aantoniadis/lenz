@@ -280,7 +280,7 @@ fn a_prompt_goes_with_where_the_user_is_and_agents_start_beside_its_consoles() {
     let prompt = std::thread::spawn(move || stand_in::report(port, &token, "UserPromptSubmit", json!({ "prompt": "how much?" })).unwrap());
     f.settle(|_, _| prompt.is_finished());
     let said = prompt.join().unwrap().to_string();
-    assert!(said.contains("on the connection `Shop` (SQLite); you may read its rows.") && said.contains("console.sql"), "{said}");
+    assert!(said.contains("on the connection `Shop` (SQLite; you may read its rows).") && said.contains("console.sql"), "{said}");
     assert_eq!(f.sql.desk.place(), Some(f.sql.consoles().join("Shop").as_path()));
     f.open(&f.console("Other"), "select 1");
     f.sql.sync(&mut f.editor);
@@ -511,4 +511,49 @@ fn stopping_an_answer_that_still_comes_keeps_what_came() {
     let s = f.results().shown().unwrap();
     assert!(s.rows.len() >= 500 && s.rows.cut && !s.fetching && !s.rows.more, "{}", s.rows.len());
     f.rows(&agent, "select 1");
+}
+
+#[test]
+fn an_agent_reaches_the_active_connection_and_those_the_user_adds() {
+    let mut f = fixture(&[("Orders", NUMBERS), ("Shop", SHOP)]);
+    let agent = f.agent("Shop");
+    let ids = |f: &mut Fixture| {
+        let (said, refused) = f.ask(&agent, "schema", json!({}));
+        assert!(!refused, "{said}");
+        let schema: Json = serde_json::from_str(&said).unwrap();
+        schema["connections"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&mut f), ["Shop"]);
+    assert_eq!(f.sql.agent_connections(&f.editor).as_deref(), Some("Agent: Shop"));
+    let orders = json!({ "sql": "select count(*) from customers", "connection": "Orders" });
+    let (said, refused) = f.ask(&agent, "query", orders);
+    assert!(refused && said.contains("You reach `Shop` only") && said.contains("Agent Connections"), "{said}");
+
+    // Added from the checklist, which connects it: the active one stays first.
+    f.sql.run(Command::AgentConnections, &mut f.editor).unwrap();
+    let rows = f.sql.checklist(&f.editor).unwrap().1;
+    assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), [Some(false), Some(true), None], "{rows:?}");
+    assert!(rows[1].0.contains("SQLite, active, schema and rows"), "{rows:?}");
+    f.sql.run(Command::MenuPick(0), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(2), &mut f.editor).unwrap();
+    assert!(f.sql.dialog().is_none());
+    f.settle(|s, _| s.links.iter().any(|l| l.connection.id == "Orders" && l.catalog.is_some()));
+    assert_eq!(ids(&mut f), ["Shop", "Orders"]);
+    assert_eq!(f.sql.agent_connections(&f.editor).as_deref(), Some("Agent: Shop +1"));
+    let count = json!({ "sql": "select count(*) as n from sqlite_master", "connection": "Orders" });
+    let (said, refused) = f.ask(&agent, "query", count.clone());
+    assert!(!refused, "{said}");
+    assert!(f.sql.agent_context(&f.editor, String::new()).contains("You also reach `Orders` (SQLite; you may read its rows)"));
+
+    // The active one can go too, and comes back without staying when another console is in front.
+    f.sql.agent_reach_toggle("Shop", &f.editor);
+    assert_eq!(ids(&mut f), ["Orders"]);
+    assert!(f.sql.agent_context(&f.editor, String::new()).starts_with("In Lenz SQL you reach `Orders`"));
+    f.sql.agent_reach_toggle("Shop", &f.editor);
+    f.sql.agent_reach_toggle("Orders", &f.editor);
+    assert_eq!(ids(&mut f), ["Shop"]);
+    let (_, refused) = f.ask(&agent, "query", count);
+    assert!(refused);
+    f.open(&f.console("Orders"), "select 1");
+    assert_eq!(ids(&mut f), ["Orders"], "the active one follows the console in front");
 }

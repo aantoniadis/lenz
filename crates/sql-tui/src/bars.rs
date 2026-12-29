@@ -121,6 +121,13 @@ impl App {
             text(buf, x, area.y, end, &label, base.add_modifier(Modifier::BOLD));
             end = x.saturating_sub(3).max(from);
         }
+        if area.width >= 80 && let Some(agent) = self.sql.agent_connections(session) {
+            let label = fit(&agent, end.saturating_sub(from) / 3);
+            let x = end - label.width() as u16;
+            text(buf, x, area.y, end, &label, base);
+            at.push((Rect { x, width: label.width() as u16, ..area }, Press::Sql(Command::AgentConnections)));
+            end = x.saturating_sub(3).max(from);
+        }
         if let Some(answer) = self.sql.answer_waiting() {
             let label = fit(&answer, end.saturating_sub(from) / 2);
             let x = end - label.width() as u16;

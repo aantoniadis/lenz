@@ -215,6 +215,9 @@ impl Session {
         self.companion.project = None;
     }
 
+    /// Whether an agent is connected.
+    pub fn agent_connected(&self) -> bool { !self.companion.connected.is_empty() }
+
     /// What agents said to the host since it asked last; a word of one it has no more is among them.
     pub fn agent_words(&self) -> Vec<AgentWord> { std::mem::take(&mut *self.companion.words.lock().unwrap_or_else(PoisonError::into_inner)) }
 

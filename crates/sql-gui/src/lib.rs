@@ -433,7 +433,7 @@ impl SqlWindow {
             }
             Some(Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                 | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. }) | Dialog::Compare(sql_core::Compare { selected, .. })
-                | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(sql_core::Pick { selected, .. }))
+                | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::Pick(sql_core::Pick { selected, .. }))
                 => self.menu.scroll_to_item(*selected),
             // The kind is the form's first item, then its fields; the buttons stay below.
             Some(Dialog::Form(form)) => match form.focus {
@@ -1005,8 +1005,8 @@ impl SqlWindow {
                 return self.scroll_text(key, window, cx);
             }
             // Space toggles the selected schema too, as in a list of checkboxes.
-            Dialog::Schemas { .. } if key == "space" => Some(Command::MenuRun),
-            Dialog::Schemas { .. } => list(key),
+            Dialog::Schemas { .. } | Dialog::AgentConnections { .. } if key == "space" => Some(Command::MenuRun),
+            Dialog::Schemas { .. } | Dialog::AgentConnections { .. } => list(key),
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key, typed, dialog) {
                 ("left", ..) => Some(Command::MenuCycle(false)),
                 ("right", ..) => Some(Command::MenuCycle(true)),
@@ -2339,8 +2339,8 @@ impl Render for SqlWindow {
                 let rows = self.sql.connection_choices().into_iter().map(|(label, ready)| (label, ready.err())).collect();
                 div().id("connections").child(Self::title(to.title())).child(self.list("connection", rows, *selected, &palette, cx))
             }
-            Dialog::Schemas { selected, .. } => {
-                let (title, rows) = self.sql.schema_choices().unwrap_or_default();
+            Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } => {
+                let (title, rows) = self.sql.checklist(self.session(cx)).unwrap_or_default();
                 div().id("schemas").child(Self::title(title)).child(self.checklist("schema", rows, *selected, &palette, cx))
             }
             Dialog::RunTargets { .. } => {

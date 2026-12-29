@@ -66,6 +66,19 @@ fn an_agent_stands_beside_the_editor_and_its_results_and_keeps_its_keys() {
     keys(&mut app, &[KeyCode::F(6)]);
     assert!(keys_are_the_agents(&app));
 
+    // The status bar says which connections it reaches; a click opens the list, where one can be taken away and added.
+    let bar = screen(&mut app, 160, 40).pop().unwrap();
+    let x = bar.find("Agent: ").map(|at| bar[..at].chars().count() as u16).unwrap_or_else(|| panic!("{bar}"));
+    click(&mut app, x + 2, 39);
+    let rows = screen(&mut app, 160, 40);
+    assert!(shows(&rows, "Connections the Agent May Use") && shows(&rows, "[x] "), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Char(' ')]);
+    let rows = screen(&mut app, 160, 40);
+    assert!(shows(&rows, "[ ] ") && shows(&rows, "Agent: no connection"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    keys(&mut app, &[KeyCode::Char(' '), KeyCode::Esc]);
+    assert!(app.sql.dialog().is_none() && !shows(&screen(&mut app, 160, 40), "no connection"));
+
     // The pointer: a click in the results is theirs, one beside them in the agent's panel the agent's.
     click(&mut app, pane.x + 5, pane.y + 3);
     assert_eq!(app.sql.area(), Area::Results);

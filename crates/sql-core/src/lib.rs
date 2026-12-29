@@ -481,6 +481,10 @@ pub enum Command {
     StopAgentQuery,
     /// Let agents read the files of the folder one asked for last.
     AllowFolder,
+    /// Which connections agents reach, as a checklist: the active one at first.
+    AgentConnections,
+    /// Adds the panel's connection, or the active one, to those agents reach, or takes it from them.
+    ToggleAgentConnection,
     /// Show the target connection's rows to agents, or keep them.
     AgentRows,
     /// Bring the agents' answers that wait to the front.
@@ -576,7 +580,7 @@ pub const MENU: &[Command] = &[
 ];
 
 /// The commands about agents, before [`MENU`]'s last group while AI Features are on.
-pub const AGENT_MENU: &[Command] = &[Command::ShowAnswer, Command::AboutAnswer, Command::StopAgentQuery, Command::AgentRows, Command::AllowFolder];
+pub const AGENT_MENU: &[Command] = &[Command::ShowAnswer, Command::AboutAnswer, Command::StopAgentQuery, Command::AgentConnections, Command::ToggleAgentConnection, Command::AgentRows, Command::AllowFolder];
 
 /// The heading [`MENU`]'s commands are grouped under, in the menu's order.
 pub fn menu_group(command: &Command) -> &'static str {
@@ -592,7 +596,7 @@ pub fn menu_group(command: &Command) -> &'static str {
             | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
         Command::History | Command::Snippets | Command::SaveSnippet => "Library",
-        Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder => "Agents",
+        Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder | Command::AgentConnections | Command::ToggleAgentConnection => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
     }
@@ -744,6 +748,8 @@ impl Command {
             Command::AboutAnswer => "About This Answer",
             Command::StopAgentQuery => "Stop Agent Query",
             Command::AllowFolder => "Allow This Folder",
+            Command::AgentConnections => "Agent Connections…",
+            Command::ToggleAgentConnection => "Add to / Remove from the Agent",
             Command::AgentRows => "Show / Hide Rows from Agents",
             Command::ShowPage(_) => "Show Page",
             Command::CollapseAll => "Collapse All",
@@ -892,8 +898,10 @@ pub enum Dialog {
     /// the choice stale.
     RunTargets { selected: usize, file: PathBuf, key: code_core::text::SnapshotKey, targets: Vec<targets::Target> },
     /// Choose Schemas: "All schemas", then a row per schema of the connection, each checked when the panel shows it,
-    /// then Done ([`Sql::schema_choices`]). Choosing a row toggles it; Done closes.
+    /// then Done ([`Sql::checklist`]). Choosing a row toggles it; Done closes.
     Schemas { selected: usize, connection: String },
+    /// Agent Connections: a row per connection, checked when agents reach it, then Done ([`Sql::checklist`]).
+    AgentConnections { selected: usize },
     About,
 }
 
@@ -1748,7 +1756,7 @@ impl Sql {
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
-            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. }
+            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. } | Dialog::AgentConnections { .. }
             | Dialog::Pick(_) | Dialog::Prompt(_) | Dialog::GridMenu { .. } | Dialog::Diagram(_)));
         match command {
             Command::Quit => Ok(()),
@@ -1762,7 +1770,7 @@ impl Sql {
                     (Command::MenuPick(i), _) => *i,
                     (_, Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                         | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
+                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
@@ -1782,7 +1790,7 @@ impl Sql {
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
                     Some(Dialog::RunTargets { targets, .. }) => targets.get(pick).map_or(Err("No such choice"), |_| self.run_target_ready(editor)),
-                    Some(Dialog::Schemas { .. }) => self.schema_choices().filter(|(_, rows)| pick < rows.len()).map(|_| ()).ok_or("No such choice"),
+                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. }) => self.checklist(editor).filter(|(_, rows)| pick < rows.len()).map(|_| ()).ok_or("No such choice"),
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) =>
                         self.choices(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.1)).unwrap_or(Err("No such choice")),
                     _ => Err("No list is open"),
@@ -1887,7 +1895,7 @@ impl Sql {
             Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
                 || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
             Command::Stop => Err("Nothing is running"),
-            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer => self.agent_ready(command, editor),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection => self.agent_ready(command, editor),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
                 Some(s) if s.rows.more && (s.answer.is_some() || self.result_link(editor).is_some()) => Ok(()),
@@ -2083,7 +2091,7 @@ impl Sql {
                 self.dialog = Some(Dialog::Connections { selected, to });
             }
             Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add().with_agents(self.ai))),
-            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer => self.agent_run(&command, editor.session()),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection => self.agent_run(&command, editor.session()),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) => {
                 let Some(Dialog::Form(form)) = &mut self.dialog else { return Effect::None };
                 match command {
@@ -2157,13 +2165,13 @@ impl Sql {
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::RunTargets { targets, .. }) => targets.len(),
-                    Some(Dialog::Schemas { .. }) => self.schema_choices().map_or(0, |(_, rows)| rows.len()),
+                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. }) => self.checklist(editor.session()).map_or(0, |(_, rows)| rows.len()),
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
                 if let Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                     | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
+                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
                     = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match command {
@@ -2192,6 +2200,14 @@ impl Sql {
             Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Schemas { .. })) => {
                 if let (Command::MenuPick(i), Some(Dialog::Schemas { selected, .. })) = (&command, &mut self.dialog) { *selected = *i; }
                 self.choose_schema();
+            }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::AgentConnections { .. })) => {
+                if let (Command::MenuPick(i), Some(Dialog::AgentConnections { selected })) = (&command, &mut self.dialog) { *selected = *i; }
+                let Some(Dialog::AgentConnections { selected }) = self.dialog else { return Effect::None };
+                match self.connections.get(selected).map(|c| c.id.clone()) {
+                    Some(id) => self.agent_reach_toggle(&id, editor.session()),
+                    None => self.dialog = None,
+                }
             }
             Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_))) => {
                 if let (Command::MenuPick(i), Some(Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })))
@@ -2849,9 +2865,14 @@ impl Sql {
         self.links.iter().find(|l| l.connection.id == id)?.catalog.as_deref().map(panel::schemas)
     }
 
-    /// Choose Schemas' title and rows, each with whether it is checked: "All schemas" (checked when none is hidden), a
-    /// row per schema, then Done (`None`).
-    pub fn schema_choices(&self) -> Option<(String, Vec<Choice>)> {
+    /// The open checklist's title and rows, each with whether it is checked, then Done (`None`): Choose Schemas' "All
+    /// schemas" (checked when none is hidden) and a row per schema, or Agent Connections' connections.
+    pub fn checklist(&self, editor: &Session) -> Option<(String, Vec<Choice>)> {
+        if let Some(Dialog::AgentConnections { .. }) = &self.dialog {
+            let mut rows: Vec<Choice> = self.connections.iter().map(|c| (self.agent_reach_row(c, editor), Some(self.agent_reaches(&c.id, editor)))).collect();
+            rows.push(("Done".to_owned(), None));
+            return Some(("Connections the Agent May Use".to_owned(), rows));
+        }
         let Some(Dialog::Schemas { connection, .. }) = &self.dialog else { return None };
         let name = self.connections.iter().find(|c| &c.id == connection)?.name.clone();
         let schemas = self.schemas_of(connection).unwrap_or_default();
@@ -2933,7 +2954,7 @@ impl Sql {
     /// The selected panel row's menu: a table's or view's own commands first, then its connection's.
     pub fn row_commands(&self) -> Vec<Command> {
         use table::Generate as G;
-        let agents: &[Command] = if self.ai { &[Command::AgentRows] } else { &[] };
+        let agents: &[Command] = if self.ai { &[Command::ToggleAgentConnection, Command::AgentRows] } else { &[] };
         let own: &[Command] = match self.panel.selected_row().map(|r| &r.item) {
             Some(panel::Item::Relation(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Insert),
                 Command::GenerateSql(G::Update), Command::GenerateSql(G::Delete), Command::GenerateSql(G::Ddl), Command::ImportCsv],

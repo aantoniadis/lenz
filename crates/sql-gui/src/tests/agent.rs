@@ -66,6 +66,18 @@ fn an_agent_stands_beside_the_editor_and_its_results_and_keeps_its_keys(cx: &mut
     settle(&mut f, |w, cx| agent_text(w, cx).contains("more"));
     assert!(read(&mut f, keys_are_the_agents));
 
+    // The status bar says which connections it reaches; a click opens the list, where one can be taken away and added.
+    let says = |f: &mut Fixture| read(f, |w, cx| w.sql.agent_connections(w.session(cx)).unwrap());
+    settle(&mut f, |w, cx| w.sql.agent_connections(w.session(cx)).is_some());
+    assert_eq!(says(&mut f), "Agent: Numbers");
+    click(&mut f, "status-agent");
+    draw(&mut f.v);
+    f.v.simulate_keystrokes("space");
+    assert_eq!(says(&mut f), "Agent: no connection");
+    draw(&mut f.v);
+    f.v.simulate_keystrokes("space escape");
+    assert!(says(&mut f) == "Agent: Numbers" && dialog(&mut f).is_none());
+
     // In a narrow window it takes the editor's place while it has the keys; every size draws.
     for (w, h) in [(420.0, 300.0), (240.0, 160.0), (80.0, 40.0), (1400.0, 800.0)] {
         f.v.simulate_resize(size(px(w), px(h)));

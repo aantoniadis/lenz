@@ -1,7 +1,7 @@
 //! A build without agents: nothing to offer, and none of their code.
 use code_core::session::Session;
 
-use crate::{Command, Editor, Ready, Sql, db::Event};
+use crate::{Command, connections::Connection, Editor, Ready, Sql, db::Event};
 
 impl Sql {
     pub(crate) fn agent_sync(&mut self, _: &mut dyn Editor) {}
@@ -14,5 +14,9 @@ impl Sql {
     pub(crate) fn agent_fetch(&mut self, _: u64, _: u64, _: u64) {}
     pub(crate) fn agent_stop_fetch(&mut self, _: u64, _: u64) {}
     pub fn answer_waiting(&self) -> Option<String> { None }
+    pub fn agent_connections(&self, _: &Session) -> Option<String> { None }
+    pub(crate) fn agent_reaches(&self, _: &str, _: &Session) -> bool { false }
+    pub(crate) fn agent_reach_row(&self, _: &Connection, _: &Session) -> String { String::new() }
+    pub(crate) fn agent_reach_toggle(&mut self, _: &str, _: &Session) {}
     pub(crate) fn agent_close(&self, _: u64) {}
 }

@@ -38,6 +38,8 @@ const TABLES: usize = 20;
 
 const OFF: &str = "The user turned AI Features off in Lenz SQL. Go on in the terminal.";
 const LATE: &str = "Stopped after 45 s. Narrow the query, by a filter or a shorter range, and run it again.";
+const TAKEN: &str = "The user took this connection from you in Lenz SQL. Go on without it.";
+const NONE: &str = "You reach no connection in Lenz SQL now. Ask the user to open a console on the database they mean, or to add it with Agent Connections.";
 const STOPPED: &str = "The user stopped this query. Ask them before you run it again.";
 const CLOSED: &str = "The user closed or changed this connection meanwhile. Ask for the schema again.";
 const WROTE: &str = "The user allowed writes on this DuckDB file, and then no second session can read it. Ask them to choose Read-Only, or to run the query themselves.";
@@ -168,6 +170,10 @@ pub(crate) struct Desk {
     /// The folder agents start in, as Lenz Code was told.
     place: Option<PathBuf>,
     answers: show::Answers,
+    /// The connections the user added to the active one, by id and in that order, and those taken away, the active one
+    /// too while it is one of them. Of this window, until it closes.
+    added: Vec<String>,
+    taken: Vec<String>,
 }
 
 /// Functions that change something, or run SQL given as text, although their statement only reads. PostgreSQL's own and
@@ -318,9 +324,49 @@ fn discreet(text: &str, connection: &Connection) -> String {
 }
 
 impl Sql {
-    /// The connections agents reach, the one of the file in front first: that one alone.
+    /// The connection the user works on: of the file in front, or else the panel's.
+    fn agent_active(&self, editor: &Session) -> Option<&Connection> { active_file(editor).and_then(|f| self.connection_of(&f)).or_else(|| self.target(editor)) }
+
+    /// The connections agents reach, the active one first, then those the user added.
     fn agent_reach(&self, editor: &Session) -> Vec<&Connection> {
-        active_file(editor).and_then(|f| self.connection_of(&f)).or_else(|| self.target(editor)).into_iter().collect()
+        let active = self.agent_active(editor).filter(|c| !self.desk.taken.contains(&c.id));
+        let added = self.desk.added.iter().filter(|id| active.is_none_or(|a| a.id != **id)).filter_map(|id| self.connections.iter().find(|c| c.id == *id));
+        active.into_iter().chain(added).collect()
+    }
+
+    pub(crate) fn agent_reaches(&self, id: &str, editor: &Session) -> bool { self.agent_reach(editor).iter().any(|c| c.id == id) }
+
+    /// A row of Agent Connections: the connection, and what an agent gets of it.
+    pub(crate) fn agent_reach_row(&self, c: &Connection, editor: &Session) -> String {
+        let active = if self.agent_active(editor).is_some_and(|a| a.id == c.id) { ", active" } else { "" };
+        format!("{} — {}{active}, {}", c.name, c.kind.label(), if c.agent_rows() { "schema and rows" } else { "schema only" })
+    }
+
+    /// Adds connection `id` to those agents reach, and connects it, or takes it from them with the queries they run there.
+    pub(crate) fn agent_reach_toggle(&mut self, id: &str, editor: &Session) {
+        let Some(name) = self.connections.iter().find(|c| c.id == id).map(|c| c.name.clone()) else { return };
+        if self.agent_reaches(id, editor) {
+            self.desk.added.retain(|a| a != id);
+            if self.agent_active(editor).is_some_and(|a| a.id == id) { self.desk.taken.push(id.to_owned()); }
+            for seat in self.desk.seats.iter_mut().filter(|s| s.connection.id == id) { seat.stop(TAKEN, |_| true); }
+            self.notice = Some(format!("Agents no longer reach {name}"));
+            return;
+        }
+        self.desk.taken.retain(|t| t != id);
+        // The active one is reached without being added, and leaves with its console.
+        if !self.agent_reaches(id, editor) { self.desk.added.push(id.to_owned()); }
+        self.notice = Some(format!("Agents reach {name} too, while this window is open"));
+        self.open(id);
+    }
+
+    /// What the status bar says while an agent is connected or its panel is open: the connections it reaches. A click is [`Command::AgentConnections`].
+    pub fn agent_connections(&self, editor: &Session) -> Option<String> {
+        if !self.ai || !editor.agent_connected() && !editor.state().terminal().view(code_core::terminal::Panel::Agents).shown() { return None; }
+        Some(match self.agent_reach(editor).as_slice() {
+            [] => "Agent: no connection".to_owned(),
+            [only] => format!("Agent: {}", only.name),
+            [first, rest @ ..] => format!("Agent: {} +{}", first.name, rest.len()),
+        })
     }
 
     /// The connection a call is about, which is open, and its link.
@@ -328,10 +374,10 @@ impl Sql {
         let reach = self.agent_reach(editor);
         let ids = || reach.iter().map(|c| format!("`{}`", c.id)).collect::<Vec<_>>().join(", ");
         let connection = match asked.map(str::trim).filter(|a| !a.is_empty()) {
-            None => *reach.first().ok_or("No console is in front in Lenz SQL. Ask the user to open one on the database they mean.")?,
+            None => *reach.first().ok_or(NONE)?,
             Some(asked) => *reach.iter().find(|c| c.id == asked).or_else(|| reach.iter().find(|c| c.id.eq_ignore_ascii_case(asked) || c.name.eq_ignore_ascii_case(asked))).ok_or_else(|| {
-                if reach.is_empty() { "No console is in front in Lenz SQL. Ask the user to open one on the database they mean.".to_owned() }
-                else { format!("You reach the connection of the console in front only, which is {}. Ask the user to open a console of the one you mean.", ids()) }
+                if reach.is_empty() { NONE.to_owned() }
+                else { format!("You reach {} only. Ask the user to add the connection you mean with Agent Connections in Lenz SQL.", ids()) }
             })?,
         };
         self.links.iter().position(|l| l.connection.id == connection.id && l.catalog.is_some())
@@ -439,12 +485,17 @@ impl Sql {
     }
 
     /// What goes along with the user's prompt.
-    fn agent_context(&self, editor: &Session, unsaved: String) -> String {
+    pub(crate) fn agent_context(&self, editor: &Session, unsaved: String) -> String {
         let mut said: Vec<String> = Vec::new();
-        if let Some(c) = self.agent_reach(editor).first() {
-            let rows = if c.agent_rows() { "you may read its rows" } else { "its rows are not for you" };
-            let file = active_file(editor).filter(|f| crate::is_sql(f)).map_or(String::new(), |f| format!(" The console in front is {}.", f.display()));
-            said.push(format!("In Lenz SQL the user is on the connection `{}` ({}{}); {rows}.{file}", c.id, c.kind.label(), if c.production { ", Production" } else { "" }));
+        let of = |c: &Connection| format!("`{}` ({}{}; {})", c.id, c.kind.label(), if c.production { ", Production" } else { "" }, if c.agent_rows() { "you may read its rows" } else { "its rows are not for you" });
+        let file = active_file(editor).filter(|f| crate::is_sql(f)).map_or(String::new(), |f| format!(" The console in front is {}.", f.display()));
+        match (self.agent_active(editor), self.agent_reach(editor).as_slice()) {
+            (Some(active), [first, rest @ ..]) if first.id == active.id => {
+                let more = if rest.is_empty() { String::new() } else { format!(" You also reach {}.", rest.iter().map(|c| of(c)).collect::<Vec<_>>().join(", ")) };
+                said.push(format!("In Lenz SQL the user is on the connection {}.{more}{file}", of(first)));
+            }
+            (_, []) => {}
+            (_, reach) => said.push(format!("In Lenz SQL you reach {}.{file}", reach.iter().map(|c| of(c)).collect::<Vec<_>>().join(", "))),
         }
         if !unsaved.is_empty() { said.push(unsaved); }
         said.join("\n")
@@ -666,6 +717,8 @@ impl Sql {
             Command::AllowFolder if self.desk.wanted.is_some() => Ok(()),
             Command::AllowFolder => Err("No agent asked for a folder"),
             Command::ShowAnswer | Command::AboutAnswer => self.agent_answer_ready(command, editor),
+            Command::AgentConnections if self.connections.is_empty() => Err(crate::NO_CONNECTIONS),
+            Command::AgentConnections => Ok(()),
             _ => self.target(editor).map(|_| ()).ok_or("Open a file with a connection, or select one in the Database panel, first"),
         }
     }
@@ -685,6 +738,11 @@ impl Sql {
                 let said = format!("Agents may read the files in {} on {}. Remove it in Edit Connection", folder.display(), c.name);
                 self.agents_set(&connection, &agents, said);
             }
+            Command::AgentConnections => {
+                let active = self.agent_active(editor).map(|c| c.id.clone());
+                self.dialog = Some(crate::Dialog::AgentConnections { selected: self.connections.iter().position(|c| Some(&c.id) == active.as_ref()).unwrap_or_default() });
+            }
+            Command::ToggleAgentConnection => if let Some(id) = self.target(editor).map(|c| c.id.clone()) { self.agent_reach_toggle(&id, editor); },
             _ => {
                 let Some(c) = self.target(editor) else { return };
                 let rows = !c.agent_rows();

@@ -899,8 +899,8 @@ impl App {
                 return self.scroll_dialog(key.code);
             }
             // Space toggles the selected schema too, as in a list of checkboxes.
-            Dialog::Schemas { .. } if key.code == KeyCode::Char(' ') => Some(Command::MenuRun),
-            Dialog::Schemas { .. } => list(key.code),
+            Dialog::Schemas { .. } | Dialog::AgentConnections { .. } if key.code == KeyCode::Char(' ') => Some(Command::MenuRun),
+            Dialog::Schemas { .. } | Dialog::AgentConnections { .. } => list(key.code),
             // Export's path and Compare's folder take typing from any row, and the arrows, Home and End on their own.
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key.code, dialog) {
                 (KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End, _) if field_keys => lenz_terminal_ui::command(key).map(Command::Edit),
@@ -1661,8 +1661,8 @@ impl App {
                 }).collect();
                 list(rows, *at, &to.title(), None, CHOOSE, frame);
             }
-            Dialog::Schemas { selected: at, .. } => {
-                let (title, rows) = self.sql.schema_choices().unwrap_or_default();
+            Dialog::Schemas { selected: at, .. } | Dialog::AgentConnections { selected: at } => {
+                let (title, rows) = self.sql.checklist(session).unwrap_or_default();
                 let rows = rows.into_iter().map(|(label, checked)| (match checked {
                     Some(true) => format!("[x] {label}"),
                     Some(false) => format!("[ ] {label}"),
