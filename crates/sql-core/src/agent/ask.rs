@@ -91,7 +91,7 @@ impl Sql {
         let title = if let (Some(plot), Some(chart)) = (&s.plot, &s.chart) {
             let settings: Vec<String> = chart.settings(plot).into_iter().map(|setting| chart.picker(setting, s.rows.columns(), plot)).map(|p| format!("{} {}", p.label, p.shown)).collect();
             let ys: Vec<&str> = chart.ys.iter().filter_map(|y| s.rows.columns().get(*y)).map(|c| c.name.as_str()).collect();
-            words += &format!("\nThey see it as a chart: {}{}.", settings.join(", "), if ys.is_empty() { String::new() } else { format!(", Y {}", ys.join(", ")) });
+            words += &format!("\nThey see it as a {}: {}{}.", if plot.kind == crate::chart::Kind::Pivot { "pivot table" } else { "chart" }, settings.join(", "), if ys.is_empty() { String::new() } else { format!(", Y {}", ys.join(", ")) });
             match &s.mark {
                 Some((mark, name)) => {
                     if rows {

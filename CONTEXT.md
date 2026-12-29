@@ -229,6 +229,10 @@ _Avoid_: debug tool window, debug panel
 A query and how to draw it, kept as an ordinary `.sql` file whose comment lines hold the title and settings.
 _Avoid_: widget, visualization, question
 
+**Pivot Table**:
+A chart kind that is a table: totals of the fetched rows by one to three columns down the side and one across the top.
+_Avoid_: cross-tab, matrix, summary table
+
 **Dashboard**:
 A page of **Saved Charts** read together, with what is pointed at or picked in one shown in all.
 _Avoid_: report, board (that is its code's name)

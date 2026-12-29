@@ -243,7 +243,7 @@ pub struct App {
     /// Where the last draw put the chart's plot, and the X value under the pointer there.
     plot_at: chart::PlotAt,
     /// The first line of a chart that scrolls, kept within it as it is drawn.
-    chart_first: usize,
+    chart_first: sql_core::mark::Corner,
     hover: Option<sql_core::chart::Spot>,
     /// Whether a mark on the chart is being dragged.
     marking: bool,
@@ -303,7 +303,7 @@ impl App {
             tx_at: (Rect::default(), Vec::new()),
             controls_at: Vec::new(),
             plot_at: None,
-            chart_first: 0,
+            chart_first: Default::default(),
             hover: None,
             marking: false,
             page: dash::Page::default(),
@@ -528,7 +528,7 @@ impl App {
 
     /// The lines of the shown chart, if it is one that scrolls.
     fn chart_lines(&self) -> Option<usize> {
-        self.shown_chart()?.1.lines().map(<[String]>::len)
+        self.shown_chart()?.1.down()
     }
 
     /// The shown result with its chart, when that is what is shown.
@@ -558,15 +558,14 @@ impl App {
             let step = Command::MoveMark { to, extend: shift };
             if self.sql.ready(&step, self.editor.session()).is_ok() {
                 self.command(step);
-                let line = self.shown_chart().and_then(|(s, plot)| plot.line_of(s.mark.as_ref()?.0.to));
-                if let (Some(line), Some(shown)) = (line, chart::lines_shown(self.plot_at)) { self.chart_first = sql_core::mark::follow(self.chart_first, shown, line); }
+                if let Some((s, plot)) = self.shown_chart() && let (Some(mark), Some(shown)) = (&s.mark, chart::shown(self.plot_at)) { self.chart_first = self.chart_first.follow(plot, shown, mark.0.to); }
                 self.hover = None;
                 return;
             }
         }
         // A chart that scrolls takes the keys that would move in the table it covers.
-        if let (Some(to), Some(lines), false) = (to, self.chart_lines(), ctrl || shift) && let Some(first) = sql_core::chart::scroll(self.chart_first, lines, to) {
-            self.chart_first = first;
+        if let (Some(to), Some(lines), false) = (to, self.chart_lines(), ctrl || shift) && let Some(first) = sql_core::chart::scroll(self.chart_first.line, lines, to) {
+            self.chart_first.line = first;
             return;
         }
         let command = match key.code {
@@ -600,6 +599,9 @@ impl App {
             // The chart's settings as a list for the keys; the table's value in full.
             KeyCode::Enter if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ChartResult,
             KeyCode::Enter => Command::ViewValue,
+            KeyCode::Char('s') if self.sql.ready(&Command::SortLines, self.editor.session()).is_ok() => Command::SortLines,
+            KeyCode::Char(' ') => Command::FoldLine,
+            KeyCode::Char('p') => Command::ShowPivot,
             KeyCode::Char('s') => Command::Sort(column),
             KeyCode::Char('c') if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ShowTable,
             KeyCode::Char('c') => Command::ShowChart,
@@ -719,6 +721,7 @@ impl App {
                 match (spot, mark) {
                     (Some(to), Some(m)) if mouse.modifiers.contains(KeyModifiers::SHIFT) => self.command(Command::MarkChart(Some(Marked { to, ..m }))),
                     (Some(at), _) => self.command(Command::MarkChart(Some(Marked::at(at)))),
+                    (None, _) if let Some(command) = self.shown_chart().and_then(|(_, plot)| chart::part(plot, self.plot_at, mouse.column, mouse.row)).map(|(t, part)| t.press(part)) => self.command(command),
                     (None, Some(_)) => self.command(Command::MarkChart(None)),
                     (None, None) => {}
                 }
@@ -741,9 +744,11 @@ impl App {
                 }
                 return;
             }
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight if inside && self.sql.dialog().is_none() && self.chart_lines().is_some() =>
+                return dash::slide(&mut self.chart_first, mouse.kind == MouseEventKind::ScrollRight, true),
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside && self.sql.dialog().is_none() => {
                 if self.chart_lines().is_some() {
-                    self.chart_first = if mouse.kind == MouseEventKind::ScrollDown { self.chart_first + 3 } else { self.chart_first.saturating_sub(3) };
+                    dash::slide(&mut self.chart_first, mouse.kind == MouseEventKind::ScrollDown, mouse.modifiers.contains(KeyModifiers::SHIFT));
                     return;
                 }
                 let len = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map_or(0, |s| s.order.len());

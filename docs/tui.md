@@ -195,6 +195,11 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
   64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
   as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
+- **Pivot tables** (F7 **Show Pivot Table**, or `p` in the results) are a kind of chart in both, with the same settings, headings that
+  sort, signs that close lines, copy, export and place on a dashboard. Names and headings stay while the cells scroll: by the wheel, by a sideways wheel
+  or Shift with it, and by the arrow keys. The GUI shows a name in full in a box when it is cut; the terminal gives names the
+  width its columns leave over, and the line under the chart names the cell under the pointer. In a terminal of fewer
+  than six lines for the table, several values across share one heading line. **More…** has the settings a short side bar leaves out.
 - **Show These Rows** (F7, `r` on the chart, or its button in the pane's last row while something is marked): a click, a
   drag, Shift+click or the arrow keys mark places on the chart in both, and the table then has only the rows behind them.
   The GUI fades the rest and frames the marked range; the terminal fades the rest and tints the range. **×** beside the button and Escape

@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 use lenz_content::theme::{Palette, mix};
 
-use crate::{Command, colors::{Colors, Hue, Inks, Named}, dates::{Period, civil, date, local}, group::{Aggregate, aggregate, group}, result::{Column, Rows, Value}};
+use crate::{Command, colors::{Colors, Hue, Inks, Named}, dates::{Period, civil, date, local}, group::{Aggregate, aggregate, group}, pivot::{self, Pivot, Set, Share, Table}, result::{Column, Rows, Value}};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -27,11 +27,13 @@ pub enum Kind {
     Scatter,
     /// The Y columns' values counted in equal bins; X is not used.
     Histogram,
+    /// Totals by X down the side and the series column across the top.
+    Pivot,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [Kind::Bar, Kind::HorizontalBar, Kind::Line, Kind::Area, Kind::BarLine, Kind::Pie, Kind::Donut, Kind::Heatmap,
-        Kind::Number, Kind::Scatter, Kind::Histogram];
+    pub const ALL: [Kind; 12] = [Kind::Bar, Kind::HorizontalBar, Kind::Line, Kind::Area, Kind::BarLine, Kind::Pie, Kind::Donut, Kind::Heatmap,
+        Kind::Number, Kind::Scatter, Kind::Histogram, Kind::Pivot];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl Kind {
             Kind::Number => "Number",
             Kind::Scatter => "Scatter",
             Kind::Histogram => "Histogram",
+            Kind::Pivot => "Pivot Table",
         }
     }
 
@@ -63,6 +66,7 @@ impl Kind {
             Kind::Number => "One value, or the last period and its change",
             Kind::Scatter => "How two numbers relate",
             Kind::Histogram => "How often values occur",
+            Kind::Pivot => "Totals by one column down and another across",
         }
     }
 
@@ -78,6 +82,7 @@ impl Kind {
             Kind::Heatmap => &[Series, Value, By],
             Kind::Number => &[Value, By],
             Kind::Scatter | Kind::Histogram => &[Series],
+            Kind::Pivot => &[Series, Value, By, Sort],
         }
     }
 
@@ -157,6 +162,8 @@ pub struct Chart {
     pub colors: Colors,
     /// The series, bars and slices with a colour of their own.
     pub inks: Named,
+    /// What only a pivot table has.
+    pub pivot: Pivot,
 }
 
 /// A setting stepped through its choices; the Y columns are ticked instead.
@@ -171,6 +178,13 @@ pub enum Setting {
     Sort,
     Top,
     Colors,
+    /// The pivot's columns inside X.
+    Within(usize),
+    /// How the pivot's value column of this place becomes one.
+    Of(usize),
+    Share,
+    Totals,
+    Shade,
 }
 
 impl Setting {
@@ -179,7 +193,8 @@ impl Setting {
         match self {
             Setting::Kind => Some(Command::ChooseChartKind),
             Setting::Colors => Some(Command::ChooseColors),
-            Setting::X | Setting::Series | Setting::Stack | Setting::Value | Setting::By | Setting::Sort | Setting::Top => None,
+            Setting::X | Setting::Series | Setting::Stack | Setting::Value | Setting::By | Setting::Sort | Setting::Top
+                | Setting::Within(_) | Setting::Of(_) | Setting::Share | Setting::Totals | Setting::Shade => None,
         }
     }
 }
@@ -187,7 +202,7 @@ impl Setting {
 /// A setting as both adapters show it: its choice, and the commands of the ones before and after.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picker {
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub shown: String,
     pub back: Command,
     pub next: Command,
@@ -238,6 +253,7 @@ pub enum Shape {
     Slices(Slices),
     Grid(Grid),
     Number(Number),
+    Table(Table),
 }
 
 /// A pie, from the top clockwise.
@@ -297,7 +313,7 @@ pub struct Second {
 pub enum Spot {
     X(f64),
     Slice(usize),
-    /// A heatmap's X place and line.
+    /// A heatmap's X place and line, or a pivot's column and line.
     Cell(usize, usize),
 }
 
@@ -449,7 +465,7 @@ pub(crate) fn plain(v: f64) -> String {
 }
 
 /// Whether a column's name says its values are averaged, not added: `conversion_rate`, `Avg price`, not `generated`.
-fn rate(name: &str) -> bool {
+pub(crate) fn rate(name: &str) -> bool {
     name.split(|c: char| !c.is_alphanumeric())
         .any(|word| ["avg", "average", "mean", "rate", "ratio", "pct", "percent", "percentage"].iter().any(|r| word.eq_ignore_ascii_case(r)))
 }
@@ -559,6 +575,10 @@ impl Chart {
     /// Why column `y` cannot be a Y column of this chart, if not.
     pub fn y_ready(&self, rows: &Rows, y: usize) -> Result<(), &'static str> {
         if y >= rows.columns().len() { return Err("No such column"); }
+        if self.kind == Kind::Pivot {
+            if self.levels().contains(&y) || self.across() == Some(y) { return Err("It names the rows or the columns"); }
+            return if self.ys.len() >= pivot::MAX_VALUES && !self.ys.contains(&y) { Err("A pivot table has four values at most") } else { Ok(()) };
+        }
         if y == self.x && self.kind != Kind::Histogram { return Err("This is the X column"); }
         if !self.counts() && !numeric(rows, y) { return Err(NOT_NUMERIC); }
         Ok(())
@@ -569,6 +589,8 @@ impl Chart {
         let width = rows.columns().len();
         match command {
             Command::ChartX(_) if self.kind == Kind::Histogram => Err(HISTOGRAM_X),
+            Command::Pivot(set) => self.pivot_ready(set, rows, plot),
+            Command::ChartTop(_) if self.kind == Kind::Pivot => Err(NOT_USED),
             Command::ChartX(i) | Command::ChartSeries(Some(i)) if *i >= width => Err("No such column"),
             Command::ChartY(i) => self.y_ready(rows, *i),
             Command::ChartSeries(_) if !self.kind.uses().contains(&Setting::Series) => Err(NOT_USED),
@@ -588,20 +610,30 @@ impl Chart {
 
     /// Makes the setting `command` says; any other command changes nothing.
     pub(crate) fn set(&mut self, command: &Command) {
+        if self.kind == Kind::Pivot && let Command::ChartX(x) = command { self.trade(*x); }
         match command {
-            Command::ChartKind(kind) => self.set_kind(*kind),
-            Command::ChartX(x) => self.set_x(*x),
-            Command::ChartSeries(series) => { self.series = *series; self.inks.clear(); }
+            Command::ChartKind(kind) => {
+                let before = (self.kind != Kind::Pivot).then(|| self.ys.clone());
+                if before.is_none() && *kind != Kind::Pivot && let Some((had, left)) = self.pivot.had.take() && self.ys == left { self.ys = had; }
+                self.set_kind(*kind);
+                if let Some(had) = before && self.kind == Kind::Pivot {
+                    self.tidy();
+                    self.pivot.had = (self.ys != had).then(|| (had, self.ys.clone()));
+                }
+            }
+            Command::ChartX(x) => { self.set_x(*x); self.pivot.closed.clear(); }
+            Command::ChartSeries(series) => { self.series = *series; self.inks.clear(); self.pivot.order = None; }
             Command::ChartY(y) => self.toggle_y(*y),
             Command::ChartValue(value) => self.value = *value,
             Command::ChartBy(by) => self.by = *by,
-            Command::ChartSort(sort) => self.sort = *sort,
+            Command::ChartSort(sort) => { self.sort = *sort; self.pivot.order = None; }
             Command::ChartTop(top) => self.top = *top,
             Command::ChartStack(stack) => self.stack = *stack,
             Command::ChartColors(colors) => self.colors = *colors,
             Command::ChartInk { part, hue } => crate::colors::set(&mut self.inks, part, *hue),
             _ => {}
         }
+        if self.kind == Kind::Pivot { self.tidy(); }
     }
 
     /// The settings that change this chart, drawn as `plot`, in the order both adapters list them.
@@ -611,6 +643,11 @@ impl Chart {
             Setting::Sort | Setting::Top => plot.period.is_none(),
             _ => true,
         };
+        if self.kind == Kind::Pivot {
+            let more = self.pivot.within[0].is_some().then_some(Setting::Within(1));
+            return [Setting::Kind, Setting::X, Setting::Within(0)].into_iter().chain(more).chain([Setting::Series]).chain(plot.dates.then_some(Setting::By))
+                .chain((0..self.ys.len().min(pivot::MAX_VALUES)).map(Setting::Of)).chain([Setting::Share, Setting::Sort, Setting::Totals, Setting::Shade]).chain(self.colored().then_some(Setting::Colors)).collect();
+        }
         [Setting::Kind, Setting::X].iter().chain(self.kind.uses().iter().filter(fits)).copied().chain(self.colored().then_some(Setting::Colors)).collect()
     }
 
@@ -624,13 +661,50 @@ impl Chart {
         }
         let name = |i: usize| columns.get(i).map_or(String::new(), |c| c.name.clone());
         let width = columns.len().max(1);
+        let table = self.kind == Kind::Pivot;
+        // A step never takes a value column: it would be gone from the values at the next one. Unticked, it is free.
+        let columned = |label: &'static str, now: Option<usize>, not: &[usize], command: &dyn Fn(Option<usize>) -> Command| {
+            let all: Vec<Option<usize>> = std::iter::once(None).chain((0..columns.len()).filter(|c| !not.contains(c) && !self.ys.contains(c)).map(Some)).collect();
+            let (back, next) = beside(&all, now);
+            Picker { label: label.into(), shown: now.map_or("none".to_owned(), name), back: command(back), next: command(next) }
+        };
+        let either = |label: &'static str, on: bool, set: &dyn Fn(bool) -> Set| Picker { label: label.into(), shown: if on { "On" } else { "Off" }.into(), back: Command::Pivot(set(!on)), next: Command::Pivot(set(!on)) };
         match setting {
+            Setting::Within(n) => {
+                let not: Vec<usize> = std::iter::once(self.x).chain(self.pivot.within.iter().take(n).copied().flatten()).chain(self.series).collect();
+                columned(if n == 0 { "Inside" } else { "Inside 2" }, self.pivot.within.get(n).copied().flatten(), &not, &|c| Command::Pivot(Set::Within(n, c)))
+            }
+            Setting::Of(n) => {
+                let y = self.ys.get(n).copied().unwrap_or(0);
+                let how = match &plot.shape { Shape::Table(t) => t.hows.get(n).copied(), _ => None }.unwrap_or(Aggregate::Sum);
+                let all: Vec<Aggregate> = Aggregate::ALL.into_iter().filter(|a| !a.numeric() || !matches!(&plot.shape, Shape::Table(t) if t.words.contains(&y))).collect();
+                let (back, next) = beside(&all, how);
+                Picker { label: name(y).into(), shown: how.label().to_owned(), back: Command::Pivot(Set::Of(y, back)), next: Command::Pivot(Set::Of(y, next)) }
+            }
+            Setting::Share => {
+                let all: Vec<Share> = Share::ALL.into_iter().filter(|s| *s != Share::Row || self.across().is_some()).collect();
+                let (back, next) = beside(&all, self.pivot.share);
+                Picker { label: "Show".into(), shown: self.pivot.share.label().to_owned(), back: Command::Pivot(Set::Share(back)), next: Command::Pivot(Set::Share(next)) }
+            }
+            Setting::Totals => either("Totals", !self.pivot.bare, &Set::Totals),
+            Setting::Shade => either("Shade", self.pivot.shaded, &Set::Shade),
+            Setting::Series if table => columned("Columns", self.across(), &self.levels(), &Command::ChartSeries),
+            Setting::Sort if table => {
+                let (back, next) = beside(&[Sort::Name, Sort::Value], if self.sort == Sort::Value { Sort::Value } else { Sort::Name });
+                let shown = match &self.pivot.order { Some((head, up)) => format!("{head} {}", if *up { '↑' } else { '↓' }), None if self.sort == Sort::Value => Sort::Value.label().into(), None => Sort::Name.label().into() };
+                Picker { label: "Sort".into(), shown, back: Command::ChartSort(back), next: Command::ChartSort(next) }
+            }
             Setting::Kind => {
                 let (back, next) = beside(&Kind::ALL, self.kind);
-                Picker { label: "Kind", shown: self.kind.label().to_owned(), back: Command::ChartKind(back), next: Command::ChartKind(next) }
+                Picker { label: "Kind".into(), shown: self.kind.label().to_owned(), back: Command::ChartKind(back), next: Command::ChartKind(next) }
+            }
+            Setting::X if table => {
+                let all: Vec<usize> = (0..columns.len()).filter(|c| !self.ys.contains(c)).collect();
+                let (back, next) = if all.is_empty() { (self.x, self.x) } else { beside(&all, self.x) };
+                Picker { label: "Rows".into(), shown: name(self.x), back: Command::ChartX(back), next: Command::ChartX(next) }
             }
             Setting::X => Picker {
-                label: "X",
+                label: "X".into(),
                 shown: if self.kind == Kind::Histogram { "—".to_owned() } else { name(self.x) },
                 back: Command::ChartX((self.x + width - 1) % width),
                 next: Command::ChartX((self.x + 1) % width),
@@ -638,7 +712,7 @@ impl Chart {
             Setting::Series => {
                 let all: Vec<Option<usize>> = std::iter::once(None).chain((0..columns.len()).map(Some)).collect();
                 let (back, next) = beside(&all, self.series);
-                Picker { label: "Series", shown: self.series.map_or("none".to_owned(), name), back: Command::ChartSeries(back), next: Command::ChartSeries(next) }
+                Picker { label: "Series".into(), shown: self.series.map_or("none".to_owned(), name), back: Command::ChartSeries(back), next: Command::ChartSeries(next) }
             }
             Setting::Value => {
                 let mut all = vec![Measure::Auto];
@@ -648,30 +722,30 @@ impl Chart {
                 let (back, next) = beside(&all, self.value);
                 let drawn = plot.value.map_or("Each Row", Aggregate::label);
                 let shown = match self.value { Measure::With(how) => how.label().to_owned(), Measure::Each if self.kind == Kind::Line => "Each Row".to_owned(), _ => format!("Auto ({drawn})") };
-                Picker { label: "Value", shown, back: Command::ChartValue(back), next: Command::ChartValue(next) }
+                Picker { label: "Value".into(), shown, back: Command::ChartValue(back), next: Command::ChartValue(next) }
             }
             Setting::By => {
                 let all: Vec<Option<Period>> = std::iter::once(None).chain(Period::ALL.map(Some)).collect();
                 let (back, next) = beside(&all, self.by);
-                Picker { label: "By", shown: self.by.map_or("As Is", Period::label).to_owned(), back: Command::ChartBy(back), next: Command::ChartBy(next) }
+                Picker { label: "By".into(), shown: self.by.map_or("As Is", Period::label).to_owned(), back: Command::ChartBy(back), next: Command::ChartBy(next) }
             }
             Setting::Stack => {
                 let now = if self.stacked() == Some(false) { Stack::Stacked } else { self.stack };
                 let (back, next) = beside(self.stacks(), now);
-                Picker { label: "Stack", shown: now.label().to_owned(), back: Command::ChartStack(back), next: Command::ChartStack(next) }
+                Picker { label: "Stack".into(), shown: now.label().to_owned(), back: Command::ChartStack(back), next: Command::ChartStack(next) }
             }
             Setting::Colors => {
                 let (back, next) = beside(&Colors::ALL, self.colors);
-                Picker { label: "Colors", shown: self.colors.label().to_owned(), back: Command::ChartColors(back), next: Command::ChartColors(next) }
+                Picker { label: "Colors".into(), shown: self.colors.label().to_owned(), back: Command::ChartColors(back), next: Command::ChartColors(next) }
             }
             Setting::Sort => {
                 let (back, next) = beside(&Sort::ALL, self.sort);
-                Picker { label: "Sort", shown: self.sort.label().to_owned(), back: Command::ChartSort(back), next: Command::ChartSort(next) }
+                Picker { label: "Sort".into(), shown: self.sort.label().to_owned(), back: Command::ChartSort(back), next: Command::ChartSort(next) }
             }
             Setting::Top => {
                 let all: Vec<Option<usize>> = std::iter::once(None).chain(TOPS.map(Some)).collect();
                 let (back, next) = beside(&all, self.top);
-                Picker { label: "Top", shown: self.top.map_or("All".to_owned(), |n| n.to_string()), back: Command::ChartTop(back), next: Command::ChartTop(next) }
+                Picker { label: "Top".into(), shown: self.top.map_or("All".to_owned(), |n| n.to_string()), back: Command::ChartTop(back), next: Command::ChartTop(next) }
             }
         }
     }
@@ -711,8 +785,26 @@ impl Chart {
         }
     }
 
+    /// Why this pivot, drawn as `plot`, cannot take the setting `set`, if not.
+    fn pivot_ready(&self, set: &Set, rows: &Rows, plot: &Plot) -> Result<(), &'static str> {
+        let Shape::Table(t) = &plot.shape else { return Err("Only a pivot table has this") };
+        match set {
+            Set::Within(_, Some(c)) if *c >= rows.columns().len() => Err("No such column"),
+            Set::Within(_, Some(c)) if *c == self.x || Some(*c) == self.across() => Err("It names the rows or the columns"),
+            Set::Within(1, Some(_)) if self.pivot.within[0].is_none() => Err("Choose the column inside the rows first"),
+            Set::Of(y, _) if !self.ys.contains(y) => Err("It is no value of the pivot table"),
+            Set::Of(y, how) if how.numeric() && !numeric(rows, *y) => Err("Only numbers have a sum, an average, a least and a greatest"),
+            Set::Share(share) if *share != Share::Value && !self.parts_add_up(rows) => Err("Only sums and counts are parts of a total"),
+            Set::Share(Share::Row) if self.across().is_none() => Err("Choose a Columns column first"),
+            Set::Order(c) if *c >= t.heads.len() => Err("No such column"),
+            Set::Fold(l) if t.lines.get(*l).is_none_or(|l| l.open.is_none()) => Err("No lines are inside it"),
+            _ => Ok(()),
+        }
+    }
+
     /// Why this chart cannot be drawn, if not.
     pub fn ready(&self, rows: &Rows) -> Result<(), &'static str> {
+        if self.kind == Kind::Pivot { return Ok(()); }
         if self.ys.is_empty() && !(self.groups() && self.value == Measure::With(Aggregate::Count)) { return Err("Choose a Y column"); }
         if !self.counts() && self.plotted().iter().any(|&y| !numeric(rows, y)) { return Err(NOT_NUMERIC); }
         if self.kind == Kind::BarLine && self.ys.len() < 2 { return Err(TWO_YS); }
@@ -736,7 +828,24 @@ impl Chart {
         places
     }
 
+    /// The pivot table as a plot.
+    fn pivot_plot(&self, rows: &Rows, order: &[usize]) -> Plot {
+        let (table, more_series, more, dates) = self.table(rows, order);
+        let name = |c: usize| rows.columns().get(c).map_or(String::new(), |c| c.name.clone());
+        let mut measures: Vec<&str> = Vec::new();
+        for h in &table.heads { if !measures.contains(&h.value.as_str()) { measures.push(&h.value); } }
+        let titles = (measures.join(", "), self.levels().into_iter().chain(self.across()).map(name).collect::<Vec<_>>().join(", "));
+        let problem = table.lines.is_empty().then_some("No rows for a pivot table");
+        let mut plot = Plot {
+            kind: self.kind, axis: Axis::Labels(Vec::new()), x: (-0.5, 0.5), y: (0.0, 1.0), shape: Shape::Table(table), series: Vec::new(), second: None, percent: false, plotted: order.iter().filter(|r| **r < rows.len()).count(),
+            more, more_series, value: None, period: None, tint: Vec::new(), colors: Colors::Theme, own: Vec::new(), bare: false, first: 0, dates, times: false, titles, partial: partial(rows), shift: 0.0, problem,
+        };
+        plot.paint(self.colors, &[&self.inks]);
+        plot
+    }
+
     fn draw(&self, rows: &Rows, order: &[usize], now: f64, seen: Option<&mut Vec<(usize, usize, f64)>>) -> Plot {
+        if self.kind == Kind::Pivot { return self.pivot_plot(rows, order); }
         let all = rows.rows();
         let read = axis_of(rows, self.x);
         let dates = read == Axis::Date;
@@ -866,13 +975,12 @@ impl Chart {
                 Some(n) => Shape::Number(n),
                 None => { problem = Some("No value to show"); Shape::Axes }
             },
-            Kind::Bar | Kind::HorizontalBar | Kind::Line | Kind::Area | Kind::BarLine | Kind::Scatter | Kind::Histogram => Shape::Axes,
+            Kind::Bar | Kind::HorizontalBar | Kind::Line | Kind::Area | Kind::BarLine | Kind::Scatter | Kind::Histogram | Kind::Pivot => Shape::Axes,
         };
         let axis = if one { Axis::Number } else if categorical || period.is_some() { Axis::Labels(names) } else { read };
-        let partial = if rows.truncated { Some(Partial::Bound(rows.len())) } else if rows.more || rows.cut { Some(Partial::Fetched(rows.len())) } else { None };
         let mut plot = Plot {
             kind: self.kind, shape, series, axis, x, y: if percent { (0.0, 100.0) } else { nice(pad(y), 5) }, second, percent, plotted, more,
-            more_series: parts.more, value: grouping.then_some(how), period, tint: Vec::new(), colors: Colors::Theme, own: Vec::new(), bare: false, first: first_period, dates, times, titles: (titles.0, titles.1), partial, shift: shift.unwrap_or(0.0), problem,
+            more_series: parts.more, value: grouping.then_some(how), period, tint: Vec::new(), colors: Colors::Theme, own: Vec::new(), bare: false, first: first_period, dates, times, titles: (titles.0, titles.1), partial: partial(rows), shift: shift.unwrap_or(0.0), problem,
         };
         plot.paint(self.colors, &[&self.inks]);
         plot
@@ -935,6 +1043,10 @@ impl Chart {
         drawn.truncate(cap);
         slots(n, &drawn, &folded, more, |k| value(k).map_or(String::new(), |v| v.display().into_owned()))
     }
+}
+
+fn partial(rows: &Rows) -> Option<Partial> {
+    if rows.truncated { Some(Partial::Bound(rows.len())) } else if rows.more || rows.cut { Some(Partial::Fetched(rows.len())) } else { None }
 }
 
 /// `drawn` in their slots of `n` parts, and `folded` together in one after them.
@@ -1114,6 +1226,9 @@ fn histogram_bins(series: &mut [Series]) -> ((f64, f64), (f64, f64)) {
     ((lo, hi), (0.0, top))
 }
 
+/// Whether column `c` holds dates, with or without NULLs.
+pub(crate) fn dated(rows: &Rows, c: usize) -> bool { axis_of(rows, c) == Axis::Date }
+
 /// How column `x`'s fetched values read as an axis: numbers, dates, else labels.
 fn axis_of(rows: &Rows, x: usize) -> Axis {
     if numeric(rows, x) { return Axis::Number; }
@@ -1150,7 +1265,7 @@ impl Plot {
     pub fn y_label(&self, v: f64) -> String { if self.percent { format!("{}%", short(v)) } else { short(v) } }
 
     /// What value `i` under the pointer is of.
-    pub fn name(&self, i: usize) -> &str { match self.shape { Shape::Axes => self.series.get(i).map_or("", |s| &s.name), _ => &self.titles.0 } }
+    pub fn name(&self, i: usize) -> &str { match self.shape { Shape::Axes => self.series.get(i).map_or("", |s| &s.name), Shape::Table(_) => "", _ => &self.titles.0 } }
 
     /// The axes' titles to draw, Y then X: none when they stand beside the chart already.
     pub fn drawn_titles(&self) -> (&str, &str) { if self.bare && self.second.is_none() { ("", "") } else { (&self.titles.0, &self.titles.1) } }
@@ -1167,8 +1282,10 @@ impl Plot {
         self.runs(i).map(move |run| run.iter().map(|&(x, y)| (x, from.next().copied().unwrap_or(0.0), y)).collect())
     }
 
-    /// The lines of a chart that is read down, which scrolls when they do not fit: horizontal bars' categories, a
-    /// heatmap's lines.
+    /// How many lines a chart that is read down has; it scrolls when they do not fit.
+    pub fn down(&self) -> Option<usize> { if let Shape::Table(t) = &self.shape { Some(t.lines.len()) } else { self.lines().map(<[String]>::len) } }
+
+    /// The names of the lines of horizontal bars and heatmaps.
     pub fn lines(&self) -> Option<&[String]> {
         match (&self.shape, &self.axis) {
             (Shape::Grid(g), _) => Some(&g.lines),
@@ -1189,7 +1306,7 @@ impl Plot {
         match &self.shape {
             Shape::Slices(s) => s.slices.iter().enumerate().map(|(i, s)| (i, format!("{} · {}", s.name, s.percent))).collect(),
             Shape::Axes if chart.split().is_some() => self.series.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect(),
-            Shape::Axes | Shape::Grid(_) | Shape::Number(_) => Vec::new(),
+            Shape::Axes | Shape::Grid(_) | Shape::Number(_) | Shape::Table(_) => Vec::new(),
         }
     }
 
@@ -1204,6 +1321,10 @@ impl Plot {
             (Shape::Grid(g), Spot::Cell(x, line)) => {
                 let cell = g.cells.get(line)?.get(x)?.as_ref()?;
                 return Some(Hover { at: spot, label: format!("{} · {}", g.lines.get(line)?, self.x_label(x as f64)), values: vec![(0, cell.text.clone())] });
+            }
+            (Shape::Table(t), Spot::Cell(column, line)) => {
+                let (l, head) = (t.lines.get(line)?, t.heads.get(column)?);
+                return Some(Hover { at: spot, label: format!("{} · {}", l.path, head.label()), values: vec![(0, t.text(l.cell(column)?))] });
             }
             (Shape::Axes, Spot::X(x)) => x,
             _ => return None,
@@ -1255,11 +1376,17 @@ impl Plot {
 
     /// The line under the chart: what it plots, and what it leaves out.
     pub fn summary(&self) -> String {
-        let mut line = format!("{} chart · plotted {} {}", self.kind.label(), self.plotted, if self.plotted == 1 { "row" } else { "rows" });
+        let rows = |n: usize| format!("{n} {}", if n == 1 { "row" } else { "rows" });
+        let mut line = if self.kind == Kind::Pivot { format!("Pivot table of {}", rows(self.plotted)) } else { format!("{} chart · plotted {}", self.kind.label(), rows(self.plotted)) };
         match self.partial {
             Some(Partial::Fetched(n)) => line += &format!(" · first {n} rows only: Fetch All reads the rest"),
             Some(Partial::Bound(n)) => line += &format!(" · first {n} rows only"),
             None => {}
+        }
+        if self.kind == Kind::Pivot {
+            if self.more_series > 0 { line += &format!(" · {} columns with the fewest rows are {OTHER}", self.more_series); }
+            if self.more > 0 { line += &format!(" · first {} lines, {} more not shown", pivot::MAX_LINES, self.more); }
+            return line;
         }
         if self.more_series > 0 { line += &format!(" · first {} {}, {} more not drawn", self.series.len(), if self.kind == Kind::Heatmap { "lines" } else { "series" }, self.more_series); }
         if self.more > 0 { line += &format!(" · first {MAX_CATEGORIES} categories, {} more not drawn", self.more); }
@@ -1278,6 +1405,8 @@ impl Plot {
             Shape::Slices(s) => s.slices.iter().map(|s| s.name.clone()).collect(),
             Shape::Axes => self.series.iter().map(|s| s.name.clone()).collect(),
             Shape::Grid(g) => vec![g.of.clone()],
+            // The shades' one colour, where there are any.
+            Shape::Table(t) => if t.shaded { vec!["Cells".to_owned()] } else { Vec::new() },
             Shape::Number(_) => Vec::new(),
         }
     }
@@ -1318,7 +1447,7 @@ impl Plot {
     /// The colour of a heatmap's `value`: from the background to the palette's first by its place in the range; with
     /// values on both sides of zero, towards red under it and blue over it, as far as the farther one.
     pub fn shade(&self, palette: &Palette, value: f64) -> u32 {
-        let (lo, hi) = if let Shape::Grid(g) = &self.shape { g.range } else { (0.0, 0.0) };
+        let (lo, hi) = match &self.shape { Shape::Grid(g) => g.range, Shape::Table(t) => t.range, _ => (0.0, 0.0) };
         if lo < 0.0 && hi > 0.0 {
             let far = hi.max(-lo);
             return mix(mix(palette.bg, palette.dim, 0.15), if value < 0.0 { palette.terminal[1] } else { palette.terminal[4] }, (value.abs() / far) as f32);
@@ -1872,6 +2001,7 @@ mod tests {
                                 Kind::Pie | Kind::Donut => matches!(plot.shape, Shape::Slices(_)),
                                 Kind::Heatmap => matches!(plot.shape, Shape::Grid(_)),
                                 Kind::Number => matches!(plot.shape, Shape::Number(_)),
+                                Kind::Pivot => matches!(&plot.shape, Shape::Table(t) if !t.lines.is_empty()),
                                 _ => matches!(plot.shape, Shape::Axes) && !plot.series.is_empty(),
                             };
                             assert!(family, "{c:?}: {:?}", plot.shape);

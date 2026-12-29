@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use crate::{answer::{ANSWERED, Answer}, chart::{Chart, Plot}, export, mark::Marked, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
+use crate::{Command, answer::{ANSWERED, Answer}, chart::{Chart, Plot}, export, mark::Marked, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
 
 /// Why a result kept through a run of its file cannot reach its table or fetch.
 pub(crate) const EARLIER: &str = "Kept from an earlier run";
@@ -141,7 +141,9 @@ impl Statement {
     /// Draws [`Statement::chart`] from the rows in the view.
     pub(crate) fn replot(&mut self) {
         self.plot = self.chart.as_ref().map(|c| Arc::new(c.plot(&self.rows, &self.order)));
-        // Other rows or settings may leave other places there.
+        // Other rows or settings may leave other places there; a pivot's cell keeps its mark where it goes.
+        if let Some((mark, name)) = &mut self.mark && mark.from == mark.to && let Some(crate::chart::Plot { shape: crate::chart::Shape::Table(t), .. }) = self.plot.as_deref()
+            && let Some(there) = t.find(name) { *mark = there; }
         let plot = self.plot.as_ref();
         self.mark.take_if(|(mark, name)| plot.and_then(|p| p.mark_name(mark)).as_ref() != Some(name));
     }
@@ -230,6 +232,57 @@ impl Statement {
         let mut chart = crate::chart::Chart::guess(&self.rows);
         if chart.ys.iter().any(|&y| !self.is_key(y)) { chart.ys.retain(|&y| !self.is_key(y)); }
         chart
+    }
+
+    /// Its pivot table when it is shown.
+    pub(crate) fn pivot(&self) -> Option<&crate::pivot::Table> { match &self.plot.as_ref()?.shape { crate::chart::Shape::Table(t) => Some(t), _ => None } }
+
+    pub(crate) fn pivoted(&self) -> bool { self.pivot().is_some() }
+
+    /// What folds the marked line, or the one it is in, or sorts by the marked column.
+    pub(crate) fn pivot_mark(&self, fold: bool) -> Option<crate::pivot::Set> {
+        let crate::chart::Spot::Cell(column, line) = self.mark.as_ref().filter(|_| self.pivoted())?.0.to else { return None };
+        let table = self.pivot()?;
+        Some(if fold { crate::pivot::Set::Fold(table.folding(line).unwrap_or(line)) } else { crate::pivot::Set::Order(column) })
+    }
+
+    /// The pivot table for a file, every line open.
+    pub(crate) fn pivot_rows(&self, totals: bool) -> Option<(Vec<String>, Vec<Vec<Value>>)> {
+        let mut chart = self.chart.clone().filter(|_| self.pivoted())?;
+        chart.pivot.closed.clear();
+        chart.pivot.bare = !totals;
+        Some(chart.table(&self.rows, &self.order).0.rows(totals))
+    }
+
+    /// The pivot table a result opens with: its measures by the columns that repeat.
+    pub(crate) fn first_pivot(&self) -> crate::chart::Chart {
+        crate::chart::Chart::first_pivot(&self.rows, &self.order, self.first_chart().ys)
+    }
+
+    /// Changes the shown chart, or makes it a pivot table.
+    pub(crate) fn set_chart(&mut self, command: &Command) {
+        use crate::chart::Kind;
+        match command {
+            Command::ShowPivot | Command::ChartKind(Kind::Pivot) => {
+                // A chart nobody changed yet was only a proposal.
+                if self.chart.as_ref().is_none_or(|c| *c == self.first_chart()) { self.chart = Some(self.first_pivot()); }
+                if let Some(chart) = &mut self.chart { chart.set(&Command::ChartKind(Kind::Pivot)); }
+                if self.view.only.take().is_some() { self.reorder(); }
+            }
+            Command::FoldLine | Command::SortLines => if let Some(set) = self.pivot_mark(*command == Command::FoldLine) {
+                // A closed line takes the mark that was inside it, so the same key opens it again.
+                if let (crate::pivot::Set::Fold(line), Some((mark, _))) = (&set, &self.mark) && let crate::chart::Spot::Cell(column, at) = mark.to && at != *line {
+                    self.set_mark(Some(Marked::at(crate::chart::Spot::Cell(column, *line))));
+                }
+                return self.set_chart(&Command::Pivot(set));
+            },
+            Command::Pivot(set) => {
+                let table = self.plot.as_ref().and_then(|p| match &p.shape { crate::chart::Shape::Table(t) => Some(t), _ => None });
+                if let Some(chart) = &mut self.chart { chart.set_pivot(set, table); }
+            }
+            command => if let Some(chart) = &mut self.chart { chart.set(command); },
+        }
+        self.replot();
     }
 
     /// The selection's numbers summed up, when it holds more than one value: how many, their sum, mean, least and

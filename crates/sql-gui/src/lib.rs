@@ -857,6 +857,9 @@ impl SqlWindow {
             // The chart's settings as a list for the keys; the table's value in full.
             ("enter", _) if self.sql.ready(&Command::ShowTable, self.session(cx)).is_ok() => Command::ChartResult,
             ("enter", _) => Command::ViewValue,
+            (_, Some("s")) if self.sql.ready(&Command::SortLines, self.session(cx)).is_ok() => Command::SortLines,
+            ("space", _) => Command::FoldLine,
+            (_, Some("p")) => Command::ShowPivot,
             (_, Some("s")) => Command::Sort(column),
             (_, Some("c")) if self.sql.ready(&Command::ShowTable, self.session(cx)).is_ok() => Command::ShowTable,
             (_, Some("c")) => Command::ShowChart,

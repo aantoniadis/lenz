@@ -12,6 +12,7 @@ mod agent;
 pub(crate) mod dash;
 mod extras;
 mod fields;
+mod pivot;
 mod resize;
 
 pub(crate) fn config(dir: &Path) -> Config {

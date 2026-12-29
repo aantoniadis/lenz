@@ -355,7 +355,7 @@ impl Plot {
         match (self.own.get(i), &self.shape) {
             (Some(Some(hue)), _) => Inks::One(*hue),
             // A heatmap's lines have places, not colours.
-            (_, Shape::Grid(_)) => Inks::Of(self.colors, 0),
+            (_, Shape::Grid(_) | Shape::Table(_)) => Inks::Of(self.colors, 0),
             _ => Inks::Of(self.colors, self.tint.get(i).copied().unwrap_or(i)),
         }
     }
@@ -363,7 +363,7 @@ impl Plot {
 
 impl Chart {
     /// Whether it has parts to colour.
-    pub(crate) fn colored(&self) -> bool { self.kind != Kind::Number }
+    pub(crate) fn colored(&self) -> bool { self.kind != Kind::Number && (self.kind != Kind::Pivot || self.pivot.shaded) }
 }
 
 #[cfg(test)]

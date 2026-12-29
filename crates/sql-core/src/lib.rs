@@ -39,6 +39,7 @@ pub mod meta;
 pub mod layout;
 pub mod panel;
 pub mod params;
+pub mod pivot;
 pub mod postgres;
 pub mod result;
 pub mod saved;
@@ -305,6 +306,14 @@ pub enum Command {
     ChooseColors,
     /// The colours for part `0` of the shown chart, in a list.
     ChooseInk(usize),
+    /// The shown result as a pivot table.
+    ShowPivot,
+    /// Changes a setting only a pivot table has.
+    Pivot(pivot::Set),
+    /// Closes the marked line of the pivot table over the ones inside it, or opens it.
+    FoldLine,
+    /// Orders the pivot table's lines by the marked column: the greatest first, then the least, then by name.
+    SortLines,
     /// Plot this column on the shown chart, or stop plotting it.
     ChartY(usize),
     /// Write the shown result to a file.
@@ -586,7 +595,7 @@ pub enum Move {
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
-    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ChooseColors, Command::ShowTheseRows, Command::ShowTable,
+    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ChooseColors, Command::ShowPivot, Command::SortLines, Command::FoldLine, Command::ShowTheseRows, Command::ShowTable,
     Command::KeepResult, Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows, Command::RevertEdits,
     Command::PreviewChanges, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
@@ -673,6 +682,10 @@ impl Command {
             Command::ChartColors(_) | Command::ChooseColors => "Chart Colors…",
             Command::ChartInk { .. } | Command::ChooseInk(_) => "Color of a Series…",
             Command::ChartY(_) => "Chart Y Column",
+            Command::ShowPivot => "Show Pivot Table",
+            Command::Pivot(_) => "Pivot Table Setting",
+            Command::FoldLine => "Open / Close Pivot Line",
+            Command::SortLines => "Sort Pivot by This Column",
             Command::ExportResult => "Export Result…",
             Command::MenuCycle(_) => "Change Value",
             Command::ExportPath(_) => "Type File Path",
@@ -1104,10 +1117,21 @@ pub struct Export {
     pub selected: usize,
     pub path: String,
     pub format: export::Format,
-    /// Run the statement again for every row, rather than write the fetched ones.
-    pub whole: bool,
+    pub rows: Taken,
     /// The file exists and Export was chosen once: the next replaces it.
     pub replace: bool,
+}
+
+/// What an export writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The pivot table's innermost lines.
+    Pivot,
+    /// With the totals and subtotals.
+    PivotTotals,
+    Fetched,
+    /// Every row: the statement runs again.
+    Whole,
 }
 
 /// The compare dialog's choices.
@@ -1978,6 +2002,16 @@ impl Sql {
                 if *command == Command::ShowChart && s.plot.is_some() { return Err("The chart is shown"); }
                 if s.chart.is_some() { Ok(()) } else { chart::chartable(&s.rows) }
             }
+            Command::ShowPivot => {
+                let s = shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).ok_or("No result rows for a pivot table")?;
+                if s.plot.as_ref().is_some_and(|p| p.kind == chart::Kind::Pivot) { Err("The pivot table is shown") } else { Ok(()) }
+            }
+            Command::FoldLine | Command::SortLines => {
+                let s = shown.filter(|s| s.plot.as_ref().is_some_and(|p| p.kind == chart::Kind::Pivot)).ok_or("No pivot table is shown")?;
+                let (plot, chart) = s.plot.as_ref().zip(s.chart.as_ref()).ok_or(CHART_HIDDEN)?;
+                let set = s.pivot_mark(*command == Command::FoldLine).ok_or("Select a cell of the pivot table first")?;
+                chart.setting_ready(&Command::Pivot(set), &s.rows, plot)
+            }
             Command::ChooseColors | Command::ChooseInk(_) => {
                 let (plot, chart) = shown.and_then(|s| Some((s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
                 if let Command::ChooseInk(i) = command && *i >= plot.parts().len() { return Err("There is no such series"); }
@@ -1985,7 +2019,7 @@ impl Sql {
             }
             Command::ShowTable => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("The table is shown"),
             Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
-            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. } => {
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. } | Command::Pivot(_) => {
                 let (s, plot, chart) = shown.and_then(|s| Some((s, s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
                 chart.setting_ready(command, &s.rows, plot)
             }
@@ -2431,12 +2465,9 @@ impl Sql {
                 if command == Command::ChooseChartKind { self.choose_chart_kind(false, editor.session()); }
             }
             Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
-            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. } => {
-                self.with_shown(editor.session(), |s| {
-                    let Some(chart) = &mut s.chart else { return };
-                    chart.set(&command);
-                    s.replot();
-                });
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. }
+            | Command::ShowPivot | Command::Pivot(_) | Command::FoldLine | Command::SortLines => {
+                self.with_shown(editor.session(), |s| s.set_chart(&command));
                 self.rewrite_chart(editor);
             }
             Command::ChooseColors => self.choose_colors(colors::Painted::Shown, editor.session()),
@@ -2447,7 +2478,8 @@ impl Sql {
                 let n = self.results(editor.session()).map_or(1, |r| r.shown + 1);
                 let stem = file.file_stem().map_or_else(|| "result".into(), |s| s.to_string_lossy().into_owned());
                 let path = self.config.exports.as_ref().map(|d| d.join(format!("{stem}-{n}.csv")).to_string_lossy().into_owned()).unwrap_or_default();
-                self.dialog = Some(Dialog::Export(Export { selected: 3, path, format: export::Format::Csv, whole: false, replace: false }));
+                let pivot = self.results(editor.session()).and_then(Results::shown).is_some_and(Statement::pivoted);
+                self.dialog = Some(Dialog::Export(Export { selected: 3, path, format: export::Format::Csv, rows: if pivot { Taken::Pivot } else { Taken::Fetched }, replace: false }));
             }
             Command::ExportPath(text) => if let Some(Dialog::Export(e)) = &mut self.dialog { (e.path, e.replace) = (text, false); },
             Command::CompareSchemas => {
@@ -2464,8 +2496,10 @@ impl Sql {
                 if let Some(s) = self.results(editor.session()).and_then(Results::shown) {
                     let (rows, columns) = s.selection();
                     let n = rows.len() * columns.len();
-                    self.clipboard = Some(s.copy_text(headers));
-                    self.notice = Some(if n == 1 { "Copied 1 value".to_owned() } else { format!("Copied {} × {} values", rows.len(), columns.len()) });
+                    let copied = s.pivot().map(|t| (t.copied(s.mark.as_ref().map(|m| &m.0)), s.mark.as_ref().map_or_else(|| "Copied the pivot table".to_owned(), |m| format!("Copied {}", m.1))));
+                    let pivot = copied.as_ref().map(|c| c.1.clone());
+                    self.clipboard = Some(copied.map_or_else(|| s.copy_text(headers), |c| c.0));
+                    self.notice = pivot.or(Some(if n == 1 { "Copied 1 value".to_owned() } else { format!("Copied {} × {} values", rows.len(), columns.len()) }));
                 }
             }
             Command::SwitchArea => {
@@ -3192,7 +3226,7 @@ impl Sql {
                 let target = export_target(&e.path, self.config.exports.as_deref()).map(|_| ());
                 let whole = if self.result_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
                     else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
-                let go = target.and_then(|()| if !e.whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
+                let go = target.and_then(|()| if e.rows != Taken::Whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
                     else if let Some(why) = s.unlinked() { Err(why) }
                     else if self.result_link(editor).is_none() { Err("The result's connection is closed: run it again") }
                     else if self.result_link(editor).is_some_and(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
@@ -3200,7 +3234,13 @@ impl Sql {
                 let rows = vec![
                     (format!("File: {}", e.path), target),
                     (format!("Format: ‹ {} ›", e.format.label()), Ok(())),
-                    (if e.whole { "Rows: ‹ Whole result, run again ›".to_owned() } else { format!("Rows: ‹ Fetched rows ({}) ›", s.order.len()) }, whole),
+                    match e.rows {
+                        Taken::Pivot => ("Rows: ‹ Pivot table ›".to_owned(), Ok(())),
+                        Taken::PivotTotals => ("Rows: ‹ Pivot table with totals ›".to_owned(), Ok(())),
+                        // The other choices of a pivot are there whether or not the statement runs again.
+                        Taken::Fetched => (format!("Rows: ‹ Fetched rows ({}) ›", s.order.len()), if s.pivoted() { Ok(()) } else { whole }),
+                        Taken::Whole => ("Rows: ‹ Whole result, run again ›".to_owned(), whole),
+                    },
                     (if e.replace { format!("Replace {file}") } else { "Export".to_owned() }, go),
                 ];
                 Some(("Export Result".to_owned(), rows, e.selected))
@@ -3257,7 +3297,10 @@ impl Sql {
                         e.replace = false;
                     }
                 }
-                2 => e.whole = !e.whole,
+                2 => {
+                    let all: &[Taken] = if s.pivoted() { &[Taken::Pivot, Taken::PivotTotals, Taken::Fetched, Taken::Whole] } else { &[Taken::Fetched, Taken::Whole] };
+                    e.rows = all[step(all.iter().position(|t| *t == e.rows).unwrap_or(0), all.len())];
+                }
                 _ if cycle.is_some() => {}
                 _ => self.export(editor.session()),
             },
@@ -3381,7 +3424,7 @@ impl Sql {
             return;
         }
         let Some(s) = self.results(editor).and_then(Results::shown) else { return };
-        if e.whole {
+        if e.rows == Taken::Whole {
             let Some(link) = self.result_link(editor) else { return };
             let (id, sql) = (self.serial + 1, s.sql.clone());
             link.db.export(id, sql, e.format, target.clone());
@@ -3389,6 +3432,17 @@ impl Sql {
             self.serial = id;
             self.notice = Some(format!("Exporting the whole result to {}… (Stop ends it)", target.display()));
             self.dialog = None;
+            return;
+        }
+        if matches!(e.rows, Taken::Pivot | Taken::PivotTotals) {
+            let Some((names, rows)) = s.pivot_rows(e.rows == Taken::PivotTotals) else { return };
+            match export::write(&target, e.format, &names, rows.iter().map(Vec::as_slice)) {
+                Ok(n) => {
+                    self.notice = Some(format!("Exported a pivot table of {n} {} to {}", if n == 1 { "line" } else { "lines" }, target.display()));
+                    self.dialog = None;
+                }
+                Err(error) => self.notice = Some(format!("Cannot export: {error}")),
+            }
             return;
         }
         let names: Vec<String> = s.rows.columns().iter().map(|c| c.name.clone()).collect();

@@ -140,7 +140,11 @@ pub(crate) fn pick(tile: usize, s: &Statement, mark: Option<Marked>, series: Opt
     let title = |column: usize| s.rows.columns().get(column).map(|c| c.name.clone()).unwrap_or_default();
     let days = |from: Spot, to: Spot| plot.days_at(from).zip(plot.days_at(to)).map(|(a, b)| (a.0.min(b.0), a.1.max(b.1)));
     let mut columns = Vec::new();
-    if let Some(mark) = mark {
+    if let Shape::Table(t) = &plot.shape {
+        // What tells the marked lines and columns from the others; the totals leave everything.
+        let (deep, across) = t.told_apart(&marked);
+        columns.extend(chart.levels().into_iter().take(deep).chain(chart.across().filter(|_| across)).map(|c| (title(c), Which::Values(values(c)))));
+    } else if let Some(mark) = mark {
         let which = days(mark.from, mark.to).map_or_else(|| Which::Values(values(chart.x)), Which::Days);
         columns.push((title(chart.x), which));
     }

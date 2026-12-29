@@ -64,7 +64,12 @@ pub fn group<K: Hash + Eq + Clone>(keyed: impl IntoIterator<Item = (K, usize)>) 
 /// 0). Whole and exact numbers sum exactly up to 38 digits; an average is a float. Without a column, Count counts rows.
 pub fn aggregate(rows: &Rows, members: &[u32], column: Option<usize>, how: Aggregate) -> Value {
     let Some(column) = column else { return if how == Aggregate::Count { count(members.len()) } else { Value::Null } };
-    let values = members.iter().filter_map(|&r| rows.rows().get(r as usize)?.get(column)).filter(|v| **v != Value::Null);
+    of(members.iter().filter_map(|&r| rows.rows().get(r as usize)?.get(column)), how)
+}
+
+/// As [`aggregate`], of the values themselves.
+pub(crate) fn of<'a>(values: impl Iterator<Item = &'a Value>, how: Aggregate) -> Value {
+    let values = values.filter(|v| **v != Value::Null);
     match how {
         Aggregate::Count => count(values.count()),
         Aggregate::CountDistinct => count(values.map(Same::of).collect::<HashSet<_>>().len()),

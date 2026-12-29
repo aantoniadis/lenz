@@ -33,7 +33,7 @@ CODEPOINTS = [
     # breakpoints (stop and mute are above).
     0xead2, 0xeacf, 0xead1, 0xead6, 0xead4, 0xead5, 0xeb64, 0xebb4,
 ]
-DRAWN = {0xe000: 'histogram', 0xe001: 'area', 0xe002: 'bar-line', 0xe003: 'donut', 0xe004: 'heatmap', 0xe005: 'horizontal-bar'}
+DRAWN = {0xe000: 'histogram', 0xe001: 'area', 0xe002: 'bar-line', 0xe003: 'donut', 0xe004: 'heatmap', 0xe005: 'horizontal-bar', 0xe006: 'pivot'}
 FAMILY = 'Lenz Icons'
 
 src, out = sys.argv[1], sys.argv[2]
@@ -105,7 +105,14 @@ def heatmap(pen):
         for column in range(3):
             x, y = LEFT + column * 92, BOTTOM + row * 92
             (rect if (row, column) in {(0, 0), (1, 1), (1, 2), (2, 2)} else box)(pen, x, y, x + 78, y + 78)
-shapes = {'histogram': histogram, 'area': area, 'bar-line': bar_line, 'donut': donut, 'heatmap': heatmap, 'horizontal-bar': horizontal_bar}
+def pivot(pen):
+    """A table whose corner is missing: headings at the top and at the left, cells between them."""
+    box(pen, 113, 207, RIGHT, 281)
+    box(pen, LEFT, BOTTOM, 93, 187)
+    box(pen, 113, BOTTOM, RIGHT, 187)
+    rect(pen, 188, BOTTOM, 188 + STROKE, 187)
+    rect(pen, 113, 94, RIGHT, 94 + STROKE)
+shapes = {'histogram': histogram, 'area': area, 'bar-line': bar_line, 'donut': donut, 'heatmap': heatmap, 'horizontal-bar': horizontal_bar, 'pivot': pivot}
 # GPUI's Linux text system takes a face as a primary font only when it maps 'm' (it measures the em with it); without
 # one every icon comes from fallback, any installed font with the code point first. A blank 'm' and space make it one.
 blank = TTGlyphPen(None).glyph()

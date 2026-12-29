@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use code_core::session::{Command as Code, Session};
 use lenz_content::field_edit::Cursor;
 
-use crate::{Area, Command, Dialog, Editor, Prompt, PromptField, PromptKind, Results, Sql, TextField, active_file, connections::Kind as Engine, chart::{Chart, Kind, Measure, Setting, Sort, Stack, TOPS}, colors::{Colors, Hue}, dates::Period, group::Aggregate, result::{Column, Rows}, statement::Statement};
+use crate::{Area, Command, Dialog, Editor, Prompt, PromptField, PromptKind, Results, Sql, TextField, active_file, connections::Kind as Engine, chart::{Chart, Kind, Measure, Setting, Sort, Stack, TOPS}, colors::{Colors, Hue}, dates::Period, group::Aggregate, pivot::{Set, Share}, result::{Column, Rows}, statement::Statement};
 
 /// The folder of a connection's saved charts, in its consoles folder.
 pub(crate) const CHARTS: &str = "charts";
@@ -64,12 +64,22 @@ pub(crate) struct Wish {
     pub(crate) stack: Option<Stack>,
     pub(crate) colors: Option<Colors>,
     pub(crate) inks: Vec<(String, Hue)>,
+    /// A pivot's own: the columns inside X, how each value column becomes one, and the rest.
+    pub(crate) within: Vec<Named>,
+    pub(crate) hows: Vec<(Named, Aggregate)>,
+    pub(crate) share: Option<Share>,
+    pub(crate) bare: bool,
+    pub(crate) shaded: bool,
+    /// The heading that orders the lines, and whether the least come first.
+    pub(crate) order: Option<(String, bool)>,
 }
 
 impl Wish {
     /// The chart for `s`'s rows, or why they cannot be drawn so.
     pub(crate) fn on(&self, s: &Statement) -> Result<Chart, String> {
         let rows = &s.rows;
+        if self.kind == Some(Kind::Pivot) { return self.pivot_on(s); }
+        if !self.within.is_empty() || !self.hows.is_empty() || self.share.is_some() || self.bare || self.shaded || self.order.is_some() { return Err("Only a pivot table has these settings.".into()); }
         let mut chart = s.first_chart();
         if let Some(kind) = self.kind { chart.kind = kind; }
         if let Some(x) = &self.x {
@@ -99,6 +109,41 @@ impl Wish {
         Ok(chart)
     }
 
+    /// The pivot table for `s`'s rows: as described, or the first one when nothing says what it is of. Without values it
+    /// counts the rows.
+    fn pivot_on(&self, s: &Statement) -> Result<Chart, String> {
+        let rows = &s.rows;
+        let mut chart = s.first_pivot();
+        if let Some(x) = &self.x { chart = Chart { kind: Kind::Pivot, x: x.at(rows)?, by: chart.by, ..Chart::default() }; }
+        if self.within.len() > 2 { return Err("A pivot table has three row columns at most.".into()); }
+        for (i, c) in self.within.iter().enumerate() { chart.pivot.within[i] = Some(c.at(rows)?); }
+        if let Some(series) = &self.series { chart.series = Some(series.at(rows)?); }
+        if !self.ys.is_empty() { chart.ys = self.ys.iter().map(|y| y.at(rows)).collect::<Result<_, _>>()?; }
+        let named = |i: usize| rows.columns().get(i).map_or("?", |c| c.name.as_str());
+        let mut seen = vec![chart.x];
+        for c in chart.pivot.within.iter().flatten().chain(&chart.series).chain(&chart.ys) {
+            if seen.contains(c) { return Err(format!("`{}` has two places in the pivot table.", named(*c))); }
+            seen.push(*c);
+        }
+        if chart.ys.len() > crate::pivot::MAX_VALUES { return Err(format!("A pivot table has {} values at most.", crate::pivot::MAX_VALUES)); }
+        if self.top.is_some() || self.stack.is_some() { return Err("A pivot table has no `top` and no `stack`.".into()); }
+        if let Some(value) = self.value { chart.value = value; }
+        for (y, how) in &self.hows { chart.pivot.hows.push((y.at(rows)?, *how)); }
+        if self.by.is_some() { chart.by = self.by; }
+        chart.sort = self.sort.unwrap_or(Sort::Name);
+        chart.colors = self.colors.unwrap_or_default();
+        chart.inks.clone_from(&self.inks);
+        let p = &mut chart.pivot;
+        (p.share, p.bare, p.shaded, p.order) = (self.share.unwrap_or_default(), self.bare, self.shaded, self.order.clone());
+        if rows.is_empty() { return Ok(chart); }
+        let plot = chart.plot(rows, &s.order);
+        if let Some(why) = plot.problem { return Err(format!("{why}.")); }
+        let sets = chart.pivot.hows.iter().map(|(y, how)| (named(*y), Set::Of(*y, *how))).chain(self.share.map(|s| ("show", Set::Share(s))));
+        for (name, set) in sets { chart.setting_ready(&Command::Pivot(set), rows, &plot).map_err(|why| format!("`{name}`: {why}."))?; }
+        chart.tidy();
+        Ok(chart)
+    }
+
     /// The settings a file's line gives, or what in it is none.
     pub(crate) fn parse(line: &str) -> Result<Self, String> {
         let mut wish = Self::default();
@@ -116,10 +161,22 @@ impl Wish {
                     wish.x = Some(column(1)?);
                     wish.by = Some(Period::ALL.into_iter().find(|p| p.label().to_lowercase() == *period).ok_or_else(no)?);
                 }
+                ["rows", _] => wish.x = Some(column(1)?),
+                ["inside", _] => wish.within.push(column(1)?),
+                ["columns", _] => wish.series = Some(column(1)?),
+                ["by", period] => wish.by = Some(Period::ALL.into_iter().find(|p| p.label().to_lowercase() == *period).ok_or_else(no)?),
+                ["show", share] => wish.share = Some(Share::ALL.into_iter().find(|s| s.word() == *share).ok_or_else(no)?),
+                ["no", "totals"] => wish.bare = true,
+                ["shaded"] => wish.shaded = true,
+                ["order", _] => wish.order = Some((setting[1].text.clone(), false)),
+                ["order", _, "up"] => wish.order = Some((setting[1].text.clone(), true)),
                 ["y", how @ .., _] => {
                     if !how.is_empty() {
                         let how = how.join(" ");
-                        wish.value = Some(if how == "each" { Measure::Each } else { Measure::With(Aggregate::ALL.into_iter().find(|a| a.label().to_lowercase() == how).ok_or_else(no)?) });
+                        if wish.kind == Some(Kind::Pivot) {
+                            let how = Aggregate::ALL.into_iter().find(|a| a.label().to_lowercase() == how).ok_or_else(no)?;
+                            wish.hows.push((column(setting.len() - 1)?, how));
+                        } else { wish.value = Some(if how == "each" { Measure::Each } else { Measure::With(Aggregate::ALL.into_iter().find(|a| a.label().to_lowercase() == how).ok_or_else(no)?) }); }
                     }
                     wish.ys.push(column(setting.len() - 1)?);
                 }
@@ -183,6 +240,24 @@ pub(crate) fn line(chart: &Chart, columns: &[Column], used: &[Setting]) -> Strin
     };
     let uses = |setting| used.contains(&setting);
     let mut parts = vec![chart.kind.label().to_lowercase()];
+    if chart.kind == Kind::Pivot {
+        parts.push(format!("rows {}", named(chart.x)));
+        parts.extend(chart.pivot.within.iter().flatten().map(|c| format!("inside {}", named(*c))));
+        parts.extend(chart.across().map(|c| format!("columns {}", named(c))));
+        if uses(Setting::By) { parts.extend(chart.by.map(|p| format!("by {}", p.label().to_lowercase()))); }
+        for y in &chart.ys {
+            let how = chart.pivot.hows.iter().find(|(c, _)| c == y).map(|(_, how)| *how).or(match chart.value { Measure::With(how) => Some(how), _ => None });
+            parts.push(format!("y {}{}", how.map_or(String::new(), |h| format!("{} ", h.label().to_lowercase())), named(*y)));
+        }
+        if chart.pivot.share != Share::Value { parts.push(format!("show {}", chart.pivot.share.word())); }
+        if chart.sort == Sort::Value { parts.push("sort value".into()); }
+        if let Some((head, up)) = chart.pivot.order.as_ref().filter(|(h, _)| !h.contains(char::is_control)) { parts.push(format!("order \"{}\"{}", head.replace('"', "\"\""), if *up { " up" } else { "" })); }
+        if chart.pivot.bare { parts.push("no totals".into()); }
+        if chart.pivot.shaded { parts.push("shaded".into()); }
+        if uses(Setting::Colors) && chart.colors != Colors::Theme { parts.push(format!("colors {}", chart.colors.word())); }
+        if uses(Setting::Colors) { parts.extend(chart.inks.iter().filter(|(name, _)| !name.contains(char::is_control)).map(|(name, hue)| format!("color {} {}", quoted(name), hue.word()))); }
+        return parts.join(", ");
+    }
     let by = chart.by.filter(|_| uses(Setting::By)).map_or(String::new(), |p| format!(" by {}", p.label().to_lowercase()));
     parts.push(format!("x {}{by}", named(chart.x)));
     let mut how = match chart.value {
@@ -361,11 +436,30 @@ mod tests {
     fn columns(names: &[&str]) -> Vec<Column> { names.iter().map(|n| Column { name: (*n).into(), declared: None }).collect() }
 
     #[test]
+    fn a_pivot_is_the_same_after_its_line_is_read_again() {
+        use crate::pivot::Pivot;
+        let names = columns(&["placed_at", "total", "Net, \"after\" tax", "country", "same", "same", "line\nbreak"]);
+        let of = |c: &Named| match c { Named::Place(n) => n - 1, Named::Name(name) => names.iter().position(|c| c.name == *name).unwrap() };
+        for (within, series, hows) in [([None, None], None, vec![]), ([Some(2), Some(4)], Some(6), vec![(1, Aggregate::CountDistinct), (5, Aggregate::Average)]), ([Some(6), None], Some(5), vec![(1, Aggregate::Min)])] {
+            for (share, bare, shaded, order, by, sort) in [(Share::Value, false, false, None, None, Sort::Fetched), (Share::Row, true, true, Some(("Paid, \"ok\" · sum of total".to_owned(), true)), Some(Period::Month), Sort::Fetched),
+                (Share::All, false, true, Some(("rows".into(), false)), None, Sort::Fetched), (Share::Column, true, false, None, Some(Period::Hour), Sort::Value)] {
+                let ys = if hows.is_empty() { vec![] } else { hows.iter().map(|h| h.0).collect::<Vec<_>>() };
+                let chart = Chart { kind: Kind::Pivot, x: 0, ys: ys.clone(), series, by, sort, pivot: Pivot { within, hows: hows.clone(), share, bare, shaded, order: order.clone(), closed: vec!["gone".into()], had: None }, ..Chart::default() };
+                let text = line(&chart, &names, &[Setting::By, Setting::Colors]);
+                let wish = Wish::parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+                assert_eq!((wish.kind, wish.x.as_ref().map(of), wish.series.as_ref().map(of), wish.ys.iter().map(of).collect::<Vec<_>>()), (Some(Kind::Pivot), Some(0), series, ys), "{text}");
+                assert_eq!((wish.within.iter().map(of).collect::<Vec<_>>(), wish.hows.iter().map(|(c, h)| (of(c), *h)).collect::<Vec<_>>()), (within.into_iter().flatten().collect(), hows.clone()), "{text}");
+                assert_eq!((wish.share.unwrap_or_default(), wish.bare, wish.shaded, wish.order, wish.by, wish.sort.unwrap_or_default()), (share, bare, shaded, order, by, sort), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn a_chart_is_the_same_after_its_line_is_read_again() {
         let names = columns(&["placed_at", "total", "Net, \"after\" tax", "country", "same", "same", "line\nbreak", "#2", "Straße"]);
         let all = [Setting::Series, Setting::Stack, Setting::Value, Setting::By, Setting::Sort, Setting::Top, Setting::Colors];
         let mut n = 0;
-        for kind in Kind::ALL {
+        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Pivot) {
             for value in [Measure::Auto, Measure::Each].into_iter().chain(Aggregate::ALL.map(Measure::With)) {
                 for (x, ys, series) in [(0, vec![1], None), (3, vec![1, 2, 5], Some(4)), (6, vec![7], Some(8)), (0, vec![], None)] {
                     for (stack, sort, top, by) in [(Stack::Beside, Sort::Fetched, None, None), (Stack::Stacked, Sort::Value, Some(10), Some(Period::Month)), (Stack::Percent, Sort::Name, Some(5), Some(Period::Hour))] {

@@ -5,7 +5,7 @@ use chart::{Area as Rect, Dress, Hit};
 use lenz_content::display::field_width;
 use gpui::{Bounds, ContentMask, DispatchPhase, Hitbox, HitboxBehavior, MouseUpEvent, ScrollEvent};
 use lenz_gpui::ui::{self, Ui};
-use sql_core::{chart::{Kind, Shape, Spot}, dash::{self, Dash, board::{Board, Side, View}, file::{Change, Place, Show, Slot}}, mark::Marked, result::Value};
+use sql_core::{chart::{Kind, Shape, Spot}, dash::{self, Dash, board::{Board, Side, View}, file::{Change, Place, Show, Slot}}, mark::{Corner, Marked}, result::Value};
 
 /// Sizes at a 13 px interface font: the page's margin, the space between charts beside each other, and the width from
 /// which there are any.
@@ -28,7 +28,7 @@ pub(crate) struct Page {
     /// What a click runs, the last painted first.
     pub(crate) hits: Vec<(Rect, Dash)>,
     /// The first line of the chart over the whole page, when it scrolls.
-    first: usize,
+    pub(crate) first: Corner,
     /// The chart under the pointer, and the pointer.
     over: Option<usize>,
     mouse: (f32, f32),
@@ -38,6 +38,8 @@ pub(crate) struct Page {
     keys: bool,
     /// What the wheel turned short of a line.
     wheel: f32,
+    /// As `wheel`, across a pivot table.
+    slide: f32,
     /// A row of the list over the page, in pixels.
     row: f32,
 }
@@ -152,7 +154,12 @@ impl SqlWindow {
                 let e = entity.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left { e.update(cx, |w, cx| w.page_up(window, cx)); });
                 window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
-                    entity.update(cx, |w, cx| w.page_wheel(-f32::from(ev.delta.pixel_delta(px(w.line_h())).y), window, cx));
+                    entity.update(cx, |w, cx| {
+                        let by = ev.delta.pixel_delta(px(w.line_h()));
+                        let (x, y) = (-f32::from(by.x), -f32::from(by.y));
+                        // Shift turns the wheel along a pivot table's columns.
+                        w.page_wheel(if ev.modifiers.shift && x == 0.0 { (y, 0.0) } else { (x, y) }, window, cx);
+                    });
                 });
             },
         ).size_full()
@@ -270,8 +277,8 @@ impl SqlWindow {
         };
         // A chart that scrolls, over the page: the keys its places do not take.
         if let (Some(false), Some(to @ (GridMove::PageUp(_) | GridMove::PageDown(_) | GridMove::First | GridMove::Last)), false) = (b.full, to, ctrl || alt)
-            && let Some(lines) = b.plot(b.selected).and_then(|p| p.lines()).map(<[String]>::len) && let Some(first) = sql_core::chart::scroll(self.page.first, lines, to) {
-            self.page.first = first;
+            && let Some(lines) = b.plot(b.selected).and_then(|p| p.down()) && let Some(first) = sql_core::chart::scroll(self.page.first.line, lines, to) {
+            self.page.first.line = first;
             return cx.notify();
         }
         let side = match to { Some(GridMove::Up) => Some(Side::Up), Some(GridMove::Down) => Some(Side::Down), Some(GridMove::Left) => Some(Side::Left), Some(GridMove::Right) => Some(Side::Right), _ => None };
@@ -293,12 +300,12 @@ impl SqlWindow {
         };
         self.page.keys = true;
         let moved = matches!(d, Dash::Go(_));
-        if matches!(d, Dash::Full | Dash::Rows) { self.page.first = 0; }
+        if matches!(d, Dash::Full | Dash::Rows) { self.page.first = Corner::default(); }
         self.command(Command::Dash(d), window, cx);
         // The place pointed at stays in view.
-        let shown = match self.page.tiles.first().and_then(|t| t.hit) { Some(Hit::Down { top, bottom, band, .. }) => (bottom - top) / band, Some(Hit::Cells { top, bottom, cell, .. }) => (bottom - top) / cell.1, _ => return };
-        if moved && let Some(b) = self.board(cx) && b.full == Some(false) && let Some((tile, spot)) = b.at && let Some(line) = b.plot(tile).and_then(|p| p.line_of(spot)) {
-            self.page.first = sql_core::mark::follow(self.page.first, (shown + 0.01).max(1.0) as usize, line);
+        let Some(shown) = self.page.tiles.first().and_then(|t| chart::shown(t.hit?)) else { return };
+        if moved && let Some(b) = self.board(cx) && b.full == Some(false) && let Some((tile, spot)) = b.at && let Some(plot) = b.plot(tile) {
+            self.page.first = self.page.first.follow(plot, shown, spot);
         }
     }
 
@@ -317,6 +324,12 @@ impl SqlWindow {
             if (x - t.full.right).abs() <= near && y >= t.at.top && y < t.at.bottom { Some(Drag::Size { tile: t.tile, tall: false }) }
             else if (y - t.full.bottom).abs() <= near && x >= t.at.left && x < t.at.right { Some(Drag::Size { tile: t.tile, tall: true }) } else { None }
         })
+    }
+
+    /// The line or column of a pivot table whose name is at a point.
+    fn page_part(&self, x: f32, y: f32, cx: &App) -> Option<Marked> {
+        let t = self.page.tiles.iter().find(|t| t.at.has(x, y))?;
+        chart::part(self.board(cx)?.plot(t.tile)?, t.hit?, x, y).map(|(table, part)| table.mark_of(part))
     }
 
     pub(crate) fn page_move(&mut self, (x, y): (f32, f32), inside: bool, held: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,6 +369,7 @@ impl SqlWindow {
         match spot {
             _ if editing && full.is_none() => self.page.drag = Some(Drag::Move { tile, change: None, on: None }),
             Some(from) => self.page.drag = Some(Drag::Pick { tile, from, to: from, add: extend }),
+            None if let Some(mark) = self.page_part(x, y, cx) => self.command(Command::Dash(Dash::Pick { tile, mark, add: extend }), window, cx),
             None => if clicks == 2 { self.command(Command::Dash(Dash::Full), window, cx); },
         }
     }
@@ -404,18 +418,26 @@ impl SqlWindow {
     /// The page's margin and the space between charts, in pixels.
     fn page_pads(&self) -> (f32, f32) { pads(self.page.at.width(), self.k(1.0)) }
 
-    fn page_wheel(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn page_wheel(&mut self, (across, by): (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.board(cx) else { return };
         let (full, scroll, top) = (b.full, b.scroll, b.top);
         let rows = b.cells.get(b.selected).map_or(0, |c| c.listed.len());
         let step = if full == Some(true) && self.page.row > 0.0 { self.page.row } else { self.line_h() };
+        if full == Some(false) && let Some(Hit::Table { cell, .. }) = self.page.tiles.first().and_then(|t| t.hit) {
+            self.page.slide += across;
+            let columns = (self.page.slide / cell.0).trunc();
+            self.page.slide -= columns * cell.0;
+            let at = &mut self.page.first.column;
+            *at = if columns < 0.0 { at.saturating_sub(-columns as usize) } else { *at + columns as usize };
+            if columns != 0.0 { cx.notify(); }
+        }
         self.page.wheel += by;
         let lines = (self.page.wheel / step).trunc();
         self.page.wheel -= lines * step;
         if lines == 0.0 { return; }
         let moved = |at: usize| if lines < 0.0 { at.saturating_sub(-lines as usize) } else { at + lines as usize };
         match full {
-            Some(false) => { self.page.first = moved(self.page.first); cx.notify(); }
+            Some(false) => { self.page.first.line = moved(self.page.first.line); cx.notify(); }
             Some(true) => { let shown = (self.page.body.height() / step - 1.0).max(1.0) as usize; self.command(Command::Dash(Dash::Top(moved(top).min(rows.saturating_sub(shown)))), window, cx); }
             None => self.command(Command::Dash(Dash::Scroll(moved(usize::from(scroll)).min(usize::from(u16::MAX)) as u16)), window, cx),
         }
@@ -506,7 +528,7 @@ fn paint_body(pen: &mut Pen, b: &Board, page: &mut Page, live: bool) {
                 ui::outline(pen.window, r.left, r.top, r.width(), r.height(), 6.0 * k, p.bg, if strong { mix(p.bg, p.accent, 0.7) } else { p.border });
             }
             let from = pen.hits.len();
-            let hit = paint_tile(pen, b, tile, full, (page.over == Some(tile) || keys, keys), &mut 0);
+            let hit = paint_tile(pen, b, tile, full, (page.over == Some(tile) || keys, keys), &mut Corner::default());
             // Out of the page nothing can be pressed.
             for h in &mut pen.hits[from..] { (h.0.top, h.0.bottom) = (h.0.top.max(body.top), h.0.bottom.min(body.bottom)); }
             page.tiles.push(Drawn { tile, at: shown, full, hit });
@@ -528,7 +550,7 @@ fn paint_body(pen: &mut Pen, b: &Board, page: &mut Page, live: bool) {
 
 /// Chart `i` in `area`: its title with what it shows, or with its controls while it is `on`, and under it the chart, table,
 /// figures or text.
-fn paint_tile(pen: &mut Pen, b: &Board, i: usize, area: Rect, (on, _): (bool, bool), first: &mut usize) -> Option<Hit> {
+fn paint_tile(pen: &mut Pen, b: &Board, i: usize, area: Rect, (on, _): (bool, bool), first: &mut Corner) -> Option<Hit> {
     let (p, k, line) = (pen.pal, pen.k, pen.line);
     let dim = p.ink(p.bg).secondary;
     let cell = b.cells.get(i)?;
@@ -549,7 +571,7 @@ fn paint_tile(pen: &mut Pen, b: &Board, i: usize, area: Rect, (on, _): (bool, bo
                 let names = b.legend(i).into_iter().map(|(n, name)| (n, pen.fit(name, 12.0, false, 160.0 * k), if b.series_on(i, n) { p.fg } else { dim })).collect();
                 let m = lenz_gpui::Metrics { font: pen.font, font_size: 12.0 * k, line_h: line, num_w: 0.0 };
                 // Room between the title and the plot, where nothing stands there.
-                let at = Rect { top: body.top + if matches!(plot.shape, Shape::Grid(_)) || plot.second.is_some() || plot.kind == Kind::HorizontalBar { 5.0 * k } else { 0.0 }, ..body };
+                let at = Rect { top: body.top + if matches!(plot.shape, Shape::Grid(_) | Shape::Table(_)) || plot.second.is_some() || plot.kind == Kind::HorizontalBar { 5.0 * k } else { 0.0 }, ..body };
                 let hover = b.hover(i).map(|h| h.at);
                 let (at, named) = chart::paint(pen.window, pen.cx, plot, (hover, &b.marks(i)), first, at.bounds(), m, p, Dress { ui: Some(pen.ui), quiet: b.full.is_none() && b.at.is_none_or(|(at, _)| at != i), names, dots: Some(pen.dots) });
                 hit = at;

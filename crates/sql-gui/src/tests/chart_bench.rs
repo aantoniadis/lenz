@@ -34,8 +34,8 @@ fn chart_paint_bench(cx: &mut TestAppContext) {
 }
 
 /// Each kind and the column across it: every row's own place, or one of 12.
-const KINDS: [(Kind, usize); 14] = [(Kind::Line, 0), (Kind::Scatter, 0), (Kind::Bar, 0), (Kind::Histogram, 0), (Kind::Bar, 2), (Kind::HorizontalBar, 0), (Kind::HorizontalBar, 2),
-    (Kind::Area, 0), (Kind::BarLine, 2), (Kind::Pie, 2), (Kind::Donut, 2), (Kind::Heatmap, 2), (Kind::Number, 0), (Kind::Pie, 0)];
+const KINDS: [(Kind, usize); 16] = [(Kind::Line, 0), (Kind::Scatter, 0), (Kind::Bar, 0), (Kind::Histogram, 0), (Kind::Bar, 2), (Kind::HorizontalBar, 0), (Kind::HorizontalBar, 2),
+    (Kind::Area, 0), (Kind::BarLine, 2), (Kind::Pie, 2), (Kind::Donut, 2), (Kind::Heatmap, 2), (Kind::Number, 0), (Kind::Pie, 0), (Kind::Pivot, 0), (Kind::Pivot, 2)];
 
 /// A dashboard of 20 charts of 10,000 rows each: read, then painted as the pointer moves over a chart, a bar is picked and
 /// the page scrolls.
@@ -44,7 +44,7 @@ const KINDS: [(Kind, usize); 14] = [(Kind::Line, 0), (Kind::Scatter, 0), (Kind::
 fn dashboard_bench(cx: &mut TestAppContext) {
     let lines = ["area, x day by month, y sum v, series few, stacked", "line, x day by day, y sum v", "horizontal bar, x few, y sum v", "bar, x day by week, y sum v, series few, stacked", "scatter, x day, y v"];
     dashboard_of("mixed", &lines, cx);
-    if std::env::var_os("KINDS").is_some() { for line in &lines { dashboard_of(&line[..line.find(',').unwrap()], &[line], cx); } }
+    if std::env::var_os("KINDS").is_some() { for line in lines.iter().chain(&["pivot table, rows day, by month, columns few, y sum v, shaded"]) { dashboard_of(&line[..line.find(',').unwrap()], &[line], cx); } }
 }
 
 fn dashboard_of(kinds: &str, lines: &[&str], cx: &mut TestAppContext) {

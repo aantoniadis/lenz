@@ -7,7 +7,7 @@ use gpui::{AnyElement, Bounds, Context, Corners, Div, MouseMoveEvent, ScrollEven
 use lenz_content::{display::field_width, theme::{Palette, mix}};
 use lenz_gpui::color;
 use sql_core::{
-    Command, Statement, mark::Marked,
+    Command, Statement, mark::{Corner, Marked}, pivot::{Part, Table},
     chart::{self, Grid, Kind, Number, Plot, Shape, Slices, Spot},
 };
 
@@ -31,6 +31,7 @@ pub(crate) fn kind_glyph(kind: Kind) -> char {
         Kind::Number => '\u{ea90}',
         Kind::Scatter => '\u{ebe3}',
         Kind::Histogram => '\u{e000}',
+        Kind::Pivot => '\u{e006}',
     }
 }
 
@@ -45,6 +46,8 @@ pub(crate) enum Hit {
     Slices { centre: (f32, f32), radius: f32, hole: f64, list: (f32, f32), line: f32 },
     /// A heatmap's cells from line `first`.
     Cells { left: f32, top: f32, right: f32, bottom: f32, cell: (f32, f32), first: usize },
+    /// A pivot table: its names from `names`, a level of them `indent` wide, its headings from `head`, and its cells.
+    Table { names: f32, indent: f32, head: f32, left: f32, top: f32, right: f32, bottom: f32, cell: (f32, f32), first: Corner },
 }
 
 /// How a chart is painted beside others on a dashboard: in the interface's font, its series named at their ends.
@@ -64,6 +67,30 @@ pub(crate) struct Dress<'a> {
 pub(crate) struct Shared {
     pub hit: Rc<Cell<Option<Hit>>>,
     pub first: Rc<Cell<f32>>,
+    /// A pivot table's first column.
+    pub side: Rc<Cell<f32>>,
+}
+
+/// How many lines and columns of a chart that scrolls are shown.
+pub(crate) fn shown(hit: Hit) -> Option<(usize, usize)> {
+    let whole = |room: f32, each: f32| (room / each + 0.01).max(1.0) as usize;
+    match hit {
+        Hit::Down { top, bottom, band, .. } => Some((whole(bottom - top, band), 1)),
+        Hit::Cells { top, bottom, cell, .. } => Some((whole(bottom - top, cell.1), 1)),
+        Hit::Table { left, top, right, bottom, cell, .. } => Some((whole(bottom - top, cell.1), whole(right - left, cell.0))),
+        Hit::Across { .. } | Hit::Slices { .. } => None,
+    }
+}
+
+/// What of a pivot table beside its cells is at a point.
+pub(crate) fn part(plot: &Plot, hit: Hit, x: f32, y: f32) -> Option<(&Table, Part)> {
+    let (Shape::Table(t), Hit::Table { names, indent, head, left, top, right, bottom, cell, first }) = (&plot.shape, hit) else { return None };
+    if x >= left && x < right && y >= head && y < top { return Some((t, Part::Head(first.column + ((x - left) / cell.0) as usize))).filter(|p| matches!(p.1, Part::Head(c) if c < t.heads.len())); }
+    if x < names || x >= left || y < top || y >= bottom { return None; }
+    let at = first.line + ((y - top) / cell.1) as usize;
+    let line = t.lines.get(at)?;
+    let sign = line.open.is_some() && x < names + t.indent(line) as f32 * indent;
+    Some((t, if sign { Part::Fold(at) } else { Part::Name(at) }))
 }
 
 /// What `plot`, painted at `hit`, has at a point.
@@ -77,6 +104,8 @@ pub(crate) fn hovered(plot: &Plot, hit: Hit, x: f32, y: f32) -> Option<Spot> {
         }
         Hit::Cells { left, top, right, bottom, cell, first } if x >= left && x < right && y >= top && y < bottom =>
             Spot::Cell(((x - left) / cell.0) as usize, first + ((y - top) / cell.1) as usize),
+        Hit::Table { left, top, right, bottom, cell, first, .. } if x >= left && x < right && y >= top && y < bottom =>
+            Spot::Cell(first.column + ((x - left) / cell.0) as usize, first.line + ((y - top) / cell.1) as usize),
         Hit::Slices { centre, radius, hole, list, line } => {
             let Shape::Slices(s) = &plot.shape else { return None };
             Spot::Slice(if x >= list.0 && y >= list.1 { ((y - list.1) / line) as usize }
@@ -160,7 +189,7 @@ impl SqlWindow {
         let dim = color(pal.dim);
         let faint = color(mix(pal.dim, pal.sidebar_bg, 0.45));
         let hover = mix(pal.sidebar_bg, pal.selected_bg, 0.6);
-        let caption = |text: &'static str| div().text_color(dim).text_size(self.small()).child(text);
+        let caption = |text: std::borrow::Cow<'static, str>| div().text_color(dim).text_size(self.small()).child(SharedString::from(text));
         // The kinds: icons, the chosen one filled; each names itself in its tooltip.
         let tip_palette = pal;
         let kinds = div().flex().flex_row().flex_wrap().min_w(px(0.0)).gap_1().children(Kind::ALL.map(|kind| {
@@ -178,7 +207,7 @@ impl SqlWindow {
                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(kind.label().into(), tip_palette)).into())
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartKind(kind), window, cx)))
         }));
-        let kind = div().flex_none().flex().flex_row().items_start().gap_2().child(caption("Kind").flex_none()).child(kinds);
+        let kind = div().flex_none().flex().flex_row().items_start().gap_2().child(caption("Kind".into()).flex_none()).child(kinds);
         // A picker: ‹ and › step through the choices, the name steps forward.
         let picker = |setting: chart::Setting, chart::Picker { label, shown, back, next }: chart::Picker, on: bool, cx: &mut Context<Self>| {
             let id = picker_id(setting);
@@ -200,7 +229,7 @@ impl SqlWindow {
                 .items_center()
                 .gap_1()
                 .text_color(if on { color(pal.fg) } else { faint })
-                .child(caption(label).w(px(font_size * 3.6)).flex_none())
+                .child(caption(label).w(px(font_size * if c.kind == Kind::Pivot { 4.4 } else { 3.6 })).flex_none().whitespace_nowrap().overflow_hidden().text_ellipsis())
                 .child(step("back", "‹".into(), back, cx))
                 .child(step("name", shown, setting.list().unwrap_or_else(|| next.clone()), cx))
                 .child(step("next", "›".into(), next, cx))
@@ -265,9 +294,9 @@ impl SqlWindow {
             bar.flex_col()
                 .child(kind)
                 .children(pickers)
-                .child(caption("Y").mt_1())
+                .child(caption("Y".into()).mt_1())
                 .children(chips)
-                .when_some(legend, |d, legend| d.child(caption("Series").mt_1()).child(legend))
+                .when_some(legend, |d, legend| d.child(caption("Series".into()).mt_1()).child(legend))
                 .when(!grouping.is_empty(), |d| d.child(div().flex_none().mt_1().flex().flex_col().gap_1().children(grouping)))
         } else {
             // Narrow: one wrapping strip, the kinds and pickers first, then the Y chips.
@@ -287,11 +316,12 @@ impl SqlWindow {
         let mark = self.shown_mark(cx);
         let painted = plot.clone();
         let canvas = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
-            let mut first = shared.first.get().max(0.0) as usize;
+            let mut first = Corner { line: shared.first.get().max(0.0) as usize, column: shared.side.get().max(0.0) as usize };
             let before = first;
             let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
             shared.hit.set(paint(window, cx, &painted, (hover, mark.as_slice()), &mut first, bounds, m, &pal, Dress { dots: Some(&dots), ..Default::default() }).0);
-            if first != before { shared.first.set(first as f32); }
+            if first.line != before.line { shared.first.set(first.line as f32); }
+            if first.column != before.column { shared.side.set(first.column as f32); }
         }).size_full();
         div()
             .id("chart")
@@ -323,6 +353,7 @@ impl SqlWindow {
                     match (spot, this.shown_mark(cx)) {
                         (Some(to), Some(m)) if ev.modifiers.shift => this.command(Command::MarkChart(Some(Marked { to, ..m })), window, cx),
                         (Some(at), _) => this.command(Command::MarkChart(Some(Marked::at(at))), window, cx),
+                        (None, _) if let Some((t, part)) = part(&plot, hit, f32::from(ev.position.x), f32::from(ev.position.y)) => this.command(t.press(part), window, cx),
                         (None, Some(_)) => this.command(Command::MarkChart(None), window, cx),
                         (None, None) => {}
                     }
@@ -331,8 +362,11 @@ impl SqlWindow {
             }))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| if std::mem::take(&mut this.marking) { cx.notify(); }))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                if plot.lines().is_none() { return; }
-                let lines = f32::from(ev.delta.pixel_delta(px(line_h)).y) / line_h;
+                if plot.down().is_none() { return; }
+                let by = ev.delta.pixel_delta(px(line_h));
+                let (mut across, mut lines) = (f32::from(by.x), f32::from(by.y) / line_h);
+                if ev.modifiers.shift && across == 0.0 { (across, lines) = (lines * line_h, 0.0); }
+                if let Some(Hit::Table { cell, .. }) = this.chart_frame.hit.get() { this.chart_frame.side.set((this.chart_frame.side.get() - across / cell.0).max(0.0)); }
                 this.scroll_chart(this.chart_frame.first.get().max(0.0) - lines, cx);
                 cx.stop_propagation();
             }))
@@ -353,19 +387,18 @@ impl SqlWindow {
     /// Scrolls a chart that is read down as far as its mark's moved end needs.
     pub(crate) fn follow_mark(&mut self, cx: &mut Context<Self>) {
         self.chart_hover = None;
-        let line = self.shown_mark(cx).and_then(|m| self.sql.results(self.session(cx))?.shown()?.plot.as_ref()?.line_of(m.to));
-        let shown = match self.chart_frame.hit.get() {
-            Some(Hit::Down { top, bottom, band, .. }) => (bottom - top) / band,
-            Some(Hit::Cells { top, bottom, cell, .. }) => (bottom - top) / cell.1,
-            _ => return,
-        };
-        let first = self.chart_frame.first.get().max(0.0) as usize;
-        if let Some(line) = line { self.scroll_chart(sql_core::mark::follow(first, (shown + 0.01).max(1.0) as usize, line) as f32, cx); }
+        let Some(shown) = self.chart_frame.hit.get().and_then(shown) else { return };
+        let first = Corner { line: self.chart_frame.first.get().max(0.0) as usize, column: self.chart_frame.side.get().max(0.0) as usize };
+        let plot = self.sql.results(self.session(cx)).and_then(|r| r.shown()?.plot.clone());
+        let Some((plot, mark)) = plot.zip(self.shown_mark(cx)) else { return };
+        let to = first.follow(&plot, shown, mark.to);
+        self.chart_frame.side.set(to.column as f32);
+        self.scroll_chart(to.line as f32, cx);
     }
 
     /// The lines of the shown chart, if it is one that scrolls.
     pub(crate) fn chart_lines(&self, cx: &gpui::App) -> Option<usize> {
-        self.sql.results(self.session(cx))?.shown()?.plot.as_ref()?.lines().map(<[String]>::len)
+        self.sql.results(self.session(cx))?.shown()?.plot.as_ref()?.down()
     }
 
     /// Scrolls the chart to line `first`; its next paint keeps that where lines are left.
@@ -388,6 +421,15 @@ fn picker_id(setting: chart::Setting) -> &'static str {
         chart::Setting::Sort => "chart-sort",
         chart::Setting::Top => "chart-top",
         chart::Setting::Colors => "chart-colors",
+        chart::Setting::Within(0) => "chart-inside",
+        chart::Setting::Within(_) => "chart-inside-2",
+        chart::Setting::Of(0) => "chart-value-1",
+        chart::Setting::Of(1) => "chart-value-2",
+        chart::Setting::Of(2) => "chart-value-3",
+        chart::Setting::Of(_) => "chart-value-4",
+        chart::Setting::Share => "chart-show",
+        chart::Setting::Totals => "chart-totals",
+        chart::Setting::Shade => "chart-shade",
     }
 }
 
@@ -538,7 +580,7 @@ fn thinned(points: impl Iterator<Item = (f32, f32)>, scale: f32) -> Vec<(f32, f3
 /// Paints `plot` in `bounds`, each shape in its own way. `first` is the first line of one that scrolls, kept within it.
 /// Returns where it went, for the pointer.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Arc<Plot>, (hover, marks): (Option<Spot>, &[Marked]), first: &mut usize,
+pub(crate) fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Arc<Plot>, (hover, marks): (Option<Spot>, &[Marked]), first: &mut Corner,
     bounds: Bounds<gpui::Pixels>, m: lenz_gpui::Metrics, pal: &Palette, dress: Dress) -> (Option<Hit>, Vec<(usize, Area)>) {
     let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let area = Area { left, top, right: left + f32::from(bounds.size.width), bottom: top + f32::from(bounds.size.height) };
@@ -555,6 +597,7 @@ pub(crate) fn paint(window: &mut gpui::Window, cx: &mut gpui::App, plot: &Arc<Pl
         Shape::Slices(s) => paint_slices(&mut b, plot, s, shown, area),
         Shape::Grid(g) => paint_grid(&mut b, plot, g, shown, first, area),
         Shape::Number(n) => { paint_number(&mut b, plot, n, area); None }
+        Shape::Table(t) => paint_pivot(&mut b, plot, t, shown, first, area),
     };
     (hit, b.named)
 }
@@ -677,7 +720,7 @@ fn paint_axes(b: &mut Brush, plot: &Arc<Plot>, shown: Option<chart::Hover>, area
                 }
             }
             // The first is drawn above; the others by their shape, not here.
-            Kind::Line | Kind::HorizontalBar | Kind::Pie | Kind::Donut | Kind::Heatmap | Kind::Number => {}
+            Kind::Line | Kind::HorizontalBar | Kind::Pie | Kind::Donut | Kind::Heatmap | Kind::Number | Kind::Pivot => {}
         }
     }
     let mut spans: Vec<(f32, f32)> = b.marks.iter().filter_map(|m| plot.mark_span(m)).map(|(from, to)| {
@@ -763,7 +806,7 @@ fn scrolled(first: &mut usize, lines: usize, shown: usize) -> Option<String> {
 }
 
 /// Horizontal bars: a band for each category, its name before its bars, and the values under them.
-fn paint_lines(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, first: &mut usize, area: Area) -> Option<Hit> {
+fn paint_lines(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, first: &mut Corner, area: Area) -> Option<Hit> {
     let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
     let names = plot.lines()?;
     let (value_title, name_title) = plot.drawn_titles();
@@ -777,7 +820,7 @@ fn paint_lines(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, first: &
     let least = (line_h * 1.15).max(bars as f32 * 7.0 + 4.0);
     let band = ((bottom - top) / names.len().max(1) as f32).clamp(least, least.max(line_h * 2.4)).min(bottom - top);
     let fits = (((bottom - top) / band + 0.01) as usize).max(1);
-    let more = scrolled(first, names.len(), fits);
+    let more = scrolled(&mut first.line, names.len(), fits);
     if b.dress.names.is_empty() { b.text(area.left, area.top, name_title, pal.dim); } else { b.legend(area.left, area.top, right - char_w * 10.0); }
     if let Some(more) = &more { b.text_to(right, area.top, more, pal.dim); }
     let end = top + band * fits.min(names.len()) as f32;
@@ -785,14 +828,14 @@ fn paint_lines(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, first: &
     let n = ((right - left) / (char_w * 9.0)).clamp(1.0, 8.0) as usize;
     let ticks = chart::ticks(plot.y, n);
     for v in &ticks { b.fill(sx(*v).round(), top, 1.0, end - top, mix(pal.bg, pal.dim, if *v == 0.0 { 0.55 } else { 0.18 })); }
-    let pointed = shown.as_ref().and_then(|h| if let Spot::X(x) = h.at { (x as usize).checked_sub(*first).filter(|l| *l < fits) } else { None });
+    let pointed = shown.as_ref().and_then(|h| if let Spot::X(x) = h.at { (x as usize).checked_sub(first.line).filter(|l| *l < fits) } else { None });
     if let Some(line) = pointed { b.fill(area.left, top + line as f32 * band, right - area.left, band, mix(pal.bg, pal.fg, 0.06)); }
     let thick = band * 0.76 / bars as f32;
     let gap = if thick > 6.0 { 1.0 } else { 0.0 };
     let r = if stacked { px(0.0) } else { px((thick / 3.0).clamp(0.0, 3.0)) };
     for (i, s) in plot.series.iter().enumerate() {
         for (n, &(x, y)) in s.points.iter().enumerate() {
-            let Some(line) = (x as usize).checked_sub(*first).filter(|l| *l < fits) else { continue };
+            let Some(line) = (x as usize).checked_sub(first.line).filter(|l| *l < fits) else { continue };
             let from = s.from.get(n).copied().unwrap_or(0.0);
             let y0 = top + line as f32 * band + band * 0.12 + if stacked { 0.0 } else { i as f32 * thick };
             let mut area = Area { left: sx(y.min(from)), right: sx(y.max(from)), top: y0, bottom: y0 + thick - gap };
@@ -802,11 +845,11 @@ fn paint_lines(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, first: &
             b.bar(area, ends, c);
         }
     }
-    for line in 0..fits.min(names.len() - *first) {
+    for line in 0..fits.min(names.len() - first.line) {
         let top = top + line as f32 * band;
-        if b.left_out(Spot::X((*first + line) as f64)) { b.veil(Area { left, right, top, bottom: top + band }); }
+        if b.left_out(Spot::X((first.line + line) as f64)) { b.veil(Area { left, right, top, bottom: top + band }); }
     }
-    for (line, name) in names.iter().skip(*first).take(fits).enumerate() {
+    for (line, name) in names.iter().skip(first.line).take(fits).enumerate() {
         let name = b.cut(name, label_w);
         b.text_to(left - char_w * 0.6, top + (line as f32 + 0.5) * band - line_h / 2.0, &name, if pointed == Some(line) { pal.fg } else { pal.dim });
     }
@@ -828,7 +871,7 @@ fn paint_lines(b: &mut Brush, plot: &Plot, shown: Option<chart::Hover>, first: &
         let x = h.values.first().and_then(|(i, _)| plot.series.get(*i)).and_then(|s| s.points.iter().find(|p| h.at == Spot::X(p.0))).map_or(left, |p| sx(p.1));
         tooltip(b, plot, &h, (x, top + line as f32 * band), Area { left: area.left, top, right, bottom });
     }
-    Some(Hit::Down { top, bottom: end, band, first: *first })
+    Some(Hit::Down { top, bottom: end, band, first: first.line })
 }
 
 /// A pie, its larger slices with their percents on them, and beside or under it a list of each slice's name, value and
@@ -905,7 +948,7 @@ fn paint_slices(b: &mut Brush, plot: &Plot, s: &Slices, shown: Option<chart::Hov
 
 /// A heatmap: a line for each value of the series column, a cell for each X place, with its value where there is room.
 /// The shades' ends stand over it.
-fn paint_grid(b: &mut Brush, plot: &Plot, g: &Grid, shown: Option<chart::Hover>, first: &mut usize, area: Area) -> Option<Hit> {
+fn paint_grid(b: &mut Brush, plot: &Plot, g: &Grid, shown: Option<chart::Hover>, first: &mut Corner, area: Area) -> Option<Hit> {
     let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
     let all = g.cells.first().map_or(0, Vec::len).max(1);
     let label_w = g.lines.iter().map(|n| b.width(n)).fold(char_w, f32::max).min(area.width() * 0.35);
@@ -917,44 +960,149 @@ fn paint_grid(b: &mut Brush, plot: &Plot, g: &Grid, shown: Option<chart::Hover>,
     let band = ((bottom - top) / g.lines.len().max(1) as f32).clamp(line_h * 1.15, line_h * 2.2).min(bottom - top);
     let fits = (((bottom - top) / band + 0.01) as usize).max(1);
     let mut title = plot.drawn_titles().0.to_owned();
-    if let Some(more) = scrolled(first, g.lines.len(), fits) { title += &format!("  {more}"); }
+    if let Some(more) = scrolled(&mut first.line, g.lines.len(), fits) { title += &format!("  {more}"); }
     if all > columns { title += &format!(" · {} more at the right", all - columns); }
     // What is shown, then the scale at the right.
-    let (lo, hi) = (chart::short(g.range.0), chart::short(g.range.1));
-    let scale = 96.0;
-    let scale_x = area.right - char_w - b.width(&hi) - char_w * 0.6 - scale;
-    let title = b.cut(&title, scale_x - b.width(&lo) - char_w * 2.0 - area.left);
+    let to = paint_scale(b, plot, g.range, "", area);
+    let title = b.cut(&title, to - char_w * 2.0 - area.left);
     b.text(area.left, area.top, &title, pal.dim);
-    b.text_to(scale_x - char_w * 0.6, area.top, &lo, pal.dim);
-    b.text(scale_x + scale + char_w * 0.6, area.top, &hi, pal.dim);
-    for n in 0..24 {
-        let shade = plot.shade(pal, g.range.0 + (g.range.1 - g.range.0) * f64::from(n) / 23.0);
-        b.fill(scale_x + n as f32 * scale / 24.0, area.top + line_h * 0.25, scale / 24.0 + 0.5, line_h * 0.5, shade);
-    }
     let gap = if width > 10.0 { 2.0 } else { 0.0 };
     let over = match shown.as_ref().map(|h| h.at) { Some(Spot::Cell(x, line)) => Some((x, line)), _ => None };
-    for (line, (name, cells)) in g.lines.iter().zip(&g.cells).skip(*first).take(fits).enumerate() {
+    for (line, (name, cells)) in g.lines.iter().zip(&g.cells).skip(first.line).take(fits).enumerate() {
         let y = top + line as f32 * band;
         let name = b.cut(name, label_w);
-        b.text_to(left - char_w * 0.6, y + (band - line_h) / 2.0, &name, if over.is_some_and(|o| o.1 == *first + line) { pal.fg } else { pal.dim });
+        b.text_to(left - char_w * 0.6, y + (band - line_h) / 2.0, &name, if over.is_some_and(|o| o.1 == first.line + line) { pal.fg } else { pal.dim });
         for (n, cell) in cells.iter().take(columns).enumerate() {
             let Some(cell) = cell else { continue };
             let shade = plot.shade(pal, cell.value);
-            let shade = if b.left_out(Spot::Cell(n, *first + line)) { mix(pal.bg, shade, FADED) } else { shade };
+            let shade = if b.left_out(Spot::Cell(n, first.line + line)) { mix(pal.bg, shade, FADED) } else { shade };
             let x = left + n as f32 * width;
-            if over == Some((n, *first + line)) { b.fill(x - 1.0, y - 1.0, width - gap + 2.0, band, pal.fg); }
+            if over == Some((n, first.line + line)) { b.fill(x - 1.0, y - 1.0, width - gap + 2.0, band, pal.fg); }
             b.fill(x, y, width - gap, band - 2.0, shade);
             let value = chart::short(cell.value);
             if b.width(&value) + 6.0 <= width - gap { b.centred(x, width - gap, y + (band - 2.0 - line_h) / 2.0, &value, chart::ink(pal, shade)); }
         }
     }
     let right = left + columns as f32 * width;
-    let end = top + band * fits.min(g.lines.len().saturating_sub(*first)) as f32;
+    let end = top + band * fits.min(g.lines.len().saturating_sub(first.line)) as f32;
     x_labels(b, plot, &|x| left + (x as f32 + 0.5) * width - gap / 2.0, (left, area.right - char_w), end + line_h * 0.3, None, area);
     if let (Some(h), Some((x, line))) = (&shown, over) {
-        tooltip(b, plot, h, (left + (x as f32 + 1.0) * width, top + (line.saturating_sub(*first)) as f32 * band), Area { left: area.left, top, right: area.right, bottom });
+        tooltip(b, plot, h, (left + (x as f32 + 1.0) * width, top + (line.saturating_sub(first.line)) as f32 * band), Area { left: area.left, top, right: area.right, bottom });
     }
-    Some(Hit::Cells { left, top, right, bottom: end, cell: (width, band), first: *first })
+    Some(Hit::Cells { left, top, right, bottom: end, cell: (width, band), first: first.line })
+}
+
+/// The shades from the least to the greatest at the right of the top line; returns where it starts.
+fn paint_scale(b: &mut Brush, plot: &Plot, range: (f64, f64), unit: &str, area: Area) -> f32 {
+    let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
+    let (lo, hi) = (chart::short(range.0) + unit, chart::short(range.1) + unit);
+    let scale = 96.0;
+    let x = area.right - char_w - b.width(&hi) - char_w * 0.6 - scale;
+    b.text_to(x - char_w * 0.6, area.top, &lo, pal.dim);
+    b.text(x + scale + char_w * 0.6, area.top, &hi, pal.dim);
+    for n in 0..24 {
+        let shade = plot.shade(pal, range.0 + (range.1 - range.0) * f64::from(n) / 23.0);
+        b.fill(x + n as f32 * scale / 24.0, area.top + line_h * 0.25, scale / 24.0 + 0.5, line_h * 0.5, shade);
+    }
+    x - b.width(&lo)
+}
+
+/// A pivot table: its headings and the names of its lines stay while its cells scroll.
+fn paint_pivot(b: &mut Brush, plot: &Plot, t: &Table, over: Option<chart::Hover>, first: &mut Corner, area: Area) -> Option<Hit> {
+    let (pal, line_h, char_w) = (b.pal, b.m.line_h, b.char_w());
+    let (cell_w, band) = ((t.width + 2) as f32 * char_w, line_h * 1.3);
+    let full = t.names() as f32 * char_w;
+    let names_w = full.min(area.width() * 0.42).max(char_w * 4.0).min((area.width() - cell_w - char_w).max(char_w * 4.0));
+    let columns = (((area.width() - names_w - char_w) / cell_w + 0.01).max(0.0) as usize).clamp(1, t.heads.len().max(1));
+    // What the columns leave over goes to names that were cut.
+    let names_w = names_w.max(full.min(area.width() - columns as f32 * cell_w - char_w));
+    let left = area.left + names_w + char_w;
+    if area.right - left < char_w * 3.0 { return None; }
+    let two = t.two_heads();
+    let head_h = band * if two { 2.0 } else { 1.0 };
+    let room = |head: f32| (((area.bottom - head - head_h) / band + 0.01).max(0.0)) as usize;
+    // The line over the headings: what the cells are, what is scrolled away, and the shades.
+    let title = if t.heads.iter().any(|h| h.group.is_some()) && !two { plot.drawn_titles().0 } else { "" };
+    // With no room for two lines under it, the lines come first.
+    let bare = title.is_empty() && !t.shaded && room(area.top) >= t.lines.len() && columns == t.heads.len() || room(area.top + line_h * 1.4) < 2.min(t.lines.len());
+    let head = if bare { area.top } else { area.top + line_h * 1.4 };
+    let fits = room(head);
+    if fits == 0 { return None; }
+    *first = first.kept((t.lines.len(), t.heads.len()), (fits, columns));
+    if !bare {
+        let mut said = vec![title.to_owned()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>();
+        said.extend(scrolled(&mut first.line, t.lines.len(), fits));
+        if columns < t.heads.len() { said.push(format!("columns {}–{} of {}", first.column + 1, first.column + columns, t.heads.len())); }
+        let to = if t.shaded { paint_scale(b, plot, t.range, if t.percent { "%" } else { "" }, area) } else { area.right };
+        let said = b.cut(&said.join(" · "), to - char_w * 2.0 - area.left);
+        b.text(area.left, area.top, &said, pal.dim);
+    }
+    let top = head + head_h;
+    let right = (left + columns as f32 * cell_w).min(area.right);
+    let shown = first.column..(first.column + columns).min(t.heads.len());
+    let x_of = |c: usize| left + (c - first.column) as f32 * cell_w;
+    let text_y = |y: f32| y + (band - line_h) / 2.0;
+    let rule = mix(pal.bg, pal.dim, 0.35);
+    let room = cell_w - char_w * 1.5;
+    let of = b.cut(&t.corner(), names_w);
+    b.text(area.left, text_y(top - band), &of, pal.dim);
+    if two {
+        // Each value across stands over its measures.
+        let mut at = first.column;
+        for same in t.heads[shown.clone()].chunk_by(|a, b| a.group == b.group && a.total == b.total) {
+            let (from, w) = (x_of(at), same.len() as f32 * cell_w);
+            at += same.len();
+            let name = b.cut(same[0].group.as_deref().unwrap_or_default(), w - char_w * 1.5);
+            b.centred(from, w, text_y(head), &name, pal.fg);
+            b.fill(from + char_w, top - band, w - char_w * 1.5, 1.0, rule);
+        }
+    }
+    for c in shown.clone() {
+        let (over, under) = t.head(c);
+        let sign = match t.order { Some((o, up)) if o == c => if up { " ↑" } else { " ↓" }, _ => "" };
+        let name = b.cut(under.unwrap_or(over), room - b.width(sign)) + sign;
+        b.text_to(x_of(c) + cell_w - char_w * 0.5, text_y(top - band), &name, if sign.is_empty() { pal.dim } else { pal.fg });
+    }
+    b.fill(area.left, top - 1.0, right - area.left, 1.0, rule);
+    let pointed = match over.as_ref().map(|h| h.at) { Some(Spot::Cell(c, l)) => Some((c, l)), _ => None };
+    let inner = t.levels.len() - 1;
+    let mut cut = None;
+    for (n, line) in t.lines.iter().enumerate().skip(first.line).take(fits) {
+        let y = top + (n - first.line) as f32 * band;
+        let sums = line.total || line.open.is_some();
+        let tint = if pointed.is_some_and(|p| p.1 == n) { 0.08 } else if sums { 0.04 } else { 0.0 };
+        if tint > 0.0 { b.fill(area.left, y, right - area.left, band, mix(pal.bg, pal.fg, tint)); }
+        if line.total { b.fill(area.left, y, right - area.left, 1.0, rule); }
+        let x = area.left + t.indent(line) as f32 * char_w;
+        // On a dashboard its lines stay as they were saved.
+        if let Some(open) = line.open.filter(|_| !plot.bare) { b.text(x - 2.0 * char_w, text_y(y), if open { "▾" } else { "▸" }, pal.dim); }
+        let name = b.cut(&line.name, (left - char_w - x).max(char_w));
+        if name != line.name && pointed.is_some_and(|p| p.1 == n) { cut = Some(y); }
+        b.text(x, text_y(y), &name, if line.null { pal.dim } else { pal.fg });
+        for c in shown.clone() {
+            let x = x_of(c);
+            let mut under = mix(pal.bg, pal.fg, tint);
+            let cell = line.cell(c);
+            if t.shaded && line.depth == inner && !line.total && !t.heads[c].total && let Some(cell) = cell {
+                under = plot.shade(pal, cell.at);
+                b.fill(x + 1.0, y + 1.0, cell_w - 2.0, band - 2.0, under);
+            }
+            if b.marks.iter().any(|m| m.holds(Spot::Cell(c, n))) {
+                under = mix(under, pal.accent, 0.3);
+                b.fill(x, y, cell_w, band, under);
+            }
+            let Some(cell) = cell else { continue };
+            // In the grid's font wherever it is: the digits of a column stand under each other.
+            let text = t.text(cell);
+            let text = lenz_content::display::field_clip(&text, ((room / char_w).round() as usize).max(1));
+            let at = x + cell_w - char_w * (0.5 + field_width(&text) as f32);
+            lenz_gpui::text(b.window, b.cx, b.m, at, text_y(y), &text, if under == pal.bg { pal.fg } else { chart::ink(pal, under) });
+        }
+    }
+    let end = top + band * fits.min(t.lines.len() - first.line) as f32;
+    // A name with no room for all of it is read here.
+    if let (Some(h), Some(y)) = (&over, cut) { tooltip(b, plot, h, (left, y), Area { left: area.left, top, right: area.right, bottom: area.bottom }); }
+    Some(Hit::Table { names: area.left, indent: char_w, head: if two { top - band } else { head }, left, top, right, bottom: end, cell: (cell_w, band), first: *first })
 }
 
 /// One large value, with its period over it and its change under it.

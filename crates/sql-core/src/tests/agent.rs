@@ -495,7 +495,7 @@ fn an_agent_shows_rows_it_may_not_read() {
     let agent = f.agent("Shop");
     f.run(Command::AgentRows);
     let (said, refused) = f.ask(&agent, "show_result", json!({ "title": "Names", "sql": "select name, id from customers", "chart": { "x": "name", "y": ["id"] } }));
-    assert!(!refused && said.contains("They see a chart: Bar.") && said.contains("The columns are name (TEXT), id (INTEGER). There were rows.") && !said.contains("Ada") && !said.contains("2 rows"), "{said}");
+    assert!(!refused && said.contains("They see a Bar chart.") && said.contains("The columns are name (TEXT), id (INTEGER). There were rows.") && !said.contains("Ada") && !said.contains("2 rows"), "{said}");
     f.shows();
     assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().plotted, 2, "the user sees them all the same");
     let (said, _) = f.ask(&agent, "show_result", json!({ "title": "None", "sql": "select name from customers where 0" }));

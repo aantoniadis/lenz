@@ -170,8 +170,8 @@ for memory, workload scope and unverified platforms.
   or Rollback, and a **Production** connection asks for its name first.
 - **Consoles** are `.sql` files edited by Lenz Code, with a **run gutter** (▶ per statement, then its outcome) and
   completion from the schema; the **Database panel** lists connections, their consoles and their schema.
-- **Results** as a table of 500-row pages with sort, filter, rectangle selection and tab-separated copy; eleven kinds of
-  chart; export to CSV, TSV, JSON or JSON Lines; per-connection query history.
+- **Results** as a table of 500-row pages with sort, filter, rectangle selection and tab-separated copy; twelve kinds of
+  chart, pivot tables among them; export to CSV, TSV, JSON or JSON Lines; per-connection query history.
 - **Dashboards** of saved charts, read together: point at a date and every chart marks it, click a bar and the others filter
   by it. Charts and dashboards are text files you can keep in git.
 - **Your agent**, Claude Code or pi, answers questions about the data with a chart beside its SQL, or makes a dashboard. It

@@ -14,6 +14,7 @@ mod agent;
 mod dash;
 mod extras;
 mod fields;
+mod pivot;
 mod resize;
 
 const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
@@ -990,7 +991,7 @@ fn every_kind_of_chart_draws_and_is_pointed_at(cx: &mut TestAppContext) {
                 let right = match kind {
                     Kind::Number => seen.is_empty(),
                     Kind::Pie | Kind::Donut => seen.iter().any(|s| matches!(s, Spot::Slice(_))),
-                    Kind::Heatmap => seen.iter().any(|s| matches!(s, Spot::Cell(..))),
+                    Kind::Heatmap | Kind::Pivot => seen.iter().any(|s| matches!(s, Spot::Cell(..))),
                     _ => seen.iter().any(|s| matches!(s, Spot::X(_))),
                 };
                 assert!(right, "{kind:?}: {seen:?}");

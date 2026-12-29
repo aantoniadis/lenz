@@ -31,11 +31,11 @@ SIL Open Font License 1.1 ([notice](../../LICENSE-FONTS)). Fetched 2026-12-22 fr
 
 # Lenz Icons
 
-`LenzIcons.ttf` (SHA-256 `3ff610a4a7bcd45c511c55f7d6733d6e5dc87e4a5c81c0ae80d7946de14f6127`) is embedded by
+`LenzIcons.ttf` (SHA-256 `2d5bd8edb7943be377085d0c6cfa08068a473212cb1dd40d61f024c0fa11ac42`) is embedded by
 `lenz_gpui::icon_font` for the windows of Lenz Diff, Lenz Code and Lenz SQL (`lenz_gpui::icons` names them), so their icons draw
 whatever fonts are installed. It is a modified subset of
 VS Code's codicons, licensed under CC BY 4.0 ([notice](../../LICENSE-FONTS)): only the glyphs Lenz draws are kept,
-the family is renamed "Lenz Icons", six chart glyphs drawn in codicons' style are added from U+E000, and a blank glyph
+the family is renamed "Lenz Icons", seven chart glyphs drawn in codicons' style are added from U+E000, and a blank glyph
 is mapped to space and `m`: GPUI's Linux text system takes a face as a primary font only when it maps `m`, and
 without one every icon would come from fallback, where an installed font with the same code point could win.
 

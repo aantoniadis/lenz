@@ -37,6 +37,7 @@ impl Plot {
     /// What `mark` marks, in words ("2026-03 – 2026-04 · revenue"); `None` when this plot has no such places.
     pub fn mark_name(&self, mark: &Marked) -> Option<String> {
         if self.problem.is_some() { return None; }
+        if let Shape::Table(t) = &self.shape { return t.mark_name(mark); }
         let series = match mark.series { Some(i) => format!(" · {}", self.series.get(i)?.name), None => String::new() };
         let label = |spot: Spot| self.hover(spot).filter(|h| h.at == spot).map(|h| h.label);
         let name = match (mark.from, mark.to) {
@@ -56,6 +57,7 @@ impl Plot {
     /// The points `mark` marks: where each is, its series and its value, `most` at most.
     pub fn marked_points(&self, mark: &Marked, most: usize) -> Vec<[String; 3]> {
         let spots: Vec<Spot> = match &self.shape {
+            Shape::Table(t) => return t.points(mark, most),
             Shape::Slices(s) => (0..s.slices.len()).map(Spot::Slice).collect(),
             Shape::Grid(g) => g.cells.iter().enumerate().flat_map(|(line, cells)| (0..cells.len()).map(move |x| Spot::Cell(x, line))).collect(),
             Shape::Axes => {
@@ -95,7 +97,7 @@ impl Plot {
 
     /// The line `spot` is on, of a chart that is read down.
     pub fn line_of(&self, spot: Spot) -> Option<usize> {
-        self.lines()?;
+        self.down()?;
         match spot { Spot::X(x) => Some(x as usize), Spot::Cell(_, line) => Some(line), Spot::Slice(_) => None }
     }
 
@@ -114,6 +116,10 @@ impl Plot {
         let next = |i: usize, n: usize| if forward { (i + 1).min(n.saturating_sub(1)) } else { i.saturating_sub(1) };
         match &self.shape {
             Shape::Number(_) => None,
+            Shape::Table(t) => {
+                let Some(Spot::Cell(x, line)) = mark.map(|m| m.to) else { return Some(Marked::at(Spot::Cell(0, 0))) };
+                Some(moved(if vertical { Spot::Cell(x, next(line, t.lines.len())) } else { Spot::Cell(next(x, t.heads.len()), line) }))
+            }
             Shape::Slices(s) => Some(moved(Spot::Slice(match mark.map(|m| m.to) {
                 Some(Spot::Slice(i)) => next(i, s.slices.len()),
                 _ if forward => 0,
@@ -151,11 +157,30 @@ impl Plot {
     }
 }
 
+/// Where a chart that scrolls starts: its first line, and a pivot table's first column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Corner { pub line: usize, pub column: usize }
+
+impl Corner {
+    /// Moved no further than it takes to show `spot` of `plot` among `shown` lines and columns.
+    pub fn follow(self, plot: &Plot, (lines, columns): (usize, usize), spot: Spot) -> Self {
+        let line = plot.line_of(spot).map_or(self.line, |l| follow(self.line, lines, l));
+        let column = match (&plot.shape, spot) { (Shape::Table(_), Spot::Cell(c, _)) => follow(self.column, columns, c), _ => self.column };
+        Self { line, column }
+    }
+
+    /// Within the lines and columns that so many shown at a time leave to scroll.
+    pub fn kept(self, (lines, columns): (usize, usize), (shown, across): (usize, usize)) -> Self {
+        Self { line: self.line.min(lines.saturating_sub(shown)), column: self.column.min(columns.saturating_sub(across)) }
+    }
+}
+
 /// The first line shown, moved no further than it takes to show `line` among `shown`.
 pub fn follow(first: usize, shown: usize, line: usize) -> usize { if line < first { line } else { first.max((line + 1).saturating_sub(shown)) } }
 
 /// The fetched rows of `order` behind `mark` on `plot`, which is `chart` drawn from them, ascending.
 pub(crate) fn rows_behind(chart: &Chart, plot: &Plot, mark: &Marked, rows: &Rows, order: &[usize]) -> Vec<u32> {
+    if let Shape::Table(t) = &plot.shape { return t.rows_behind(mark); }
     let columns = chart.plotted().len().max(1);
     let part = mark.series.map(|i| i / columns);
     let mut behind: Vec<u32> = if plot.kind == Kind::Histogram {
@@ -177,7 +202,7 @@ pub(crate) fn rows_behind(chart: &Chart, plot: &Plot, mark: &Marked, rows: &Rows
             Shape::Slices(_) => slices.iter().position(|at| at == x).is_some_and(|i| mark.holds(Spot::Slice(i))),
             Shape::Grid(_) => mark.holds(Spot::Cell(*x as usize, *k)),
             Shape::Axes => mark.holds(Spot::X(*x)),
-            Shape::Number(_) => false,
+            Shape::Number(_) | Shape::Table(_) => false,
         }).filter_map(|(r, ..)| u32::try_from(r).ok()).collect()
     };
     behind.sort_unstable();

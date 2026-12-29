@@ -4,6 +4,28 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Lenz SQL: pivot tables — 2026-12-29
+
+Computing a pivot beside charts of the same rows: 200,000 rows of 12 columns, release build of `sql-core`, the medians of three
+runs of five each, on the same container as the entry below. It was busy with other work in the third run. Raw output in the
+ignored `perf-results/`.
+
+| | Lines | Medians |
+| --- | ---: | ---: |
+| Stacked bars; heatmap; bars by month | – | 36–46; 35–40; 43–82 ms |
+| Pivot of 40 lines by 6 columns | 41 | 58, 59, 92 ms |
+| Two levels | 2,041 | 82, 87, 88 ms |
+| Three levels, four values | 44,041 | 266, 273, 272 ms |
+| A line for every row, to the limit | 50,001 | 162, 167, 252 ms |
+
+- **Kept: each value column read once, side by side**, not again for every group it is summed in (cell, subtotal, totals). The first
+  version took about twice a chart's time for the smallest pivot; it now takes about one and a half times.
+- **Accepted: the largest ones take a quarter of a second** on the UI thread, once for each change of a setting. They are at
+  the limits of 200,000 rows and 50,000 lines. A worker would need its own copy of the rows or a lock on them, as for charts.
+- **Painting** draws the lines and columns in view alone: 0.9 ms a frame at 50,000 rows, as the other kinds take; a dashboard of
+  20 pivots follows the pointer in 1.3 ms with 8 in view and 2.3 ms with all.
+- **Not measured:** a real graphics card, the terminal's painting on its own, native macOS and Windows.
+
 ## Lenz SQL: charts that group rows — 2026-12-28
 
 Computing a chart's points, before and after rows are grouped, in release builds of `sql-core`'s ignored `plot_bench`: three

@@ -98,7 +98,7 @@ line **Each Row**; **Auto** draws each row until two share a place, then sums th
 day, week (from Monday), month, quarter or year, in the time the rows show; a period without rows stays as a gap. A bar
 chart's categories **Sort** by value or name, and **Top** keeps the greatest 5, 10 or 20 and puts the rest in **Other**.
 
-There are eleven kinds, by their icons in the side bar (**Chart Kind…** in the F7 menu lists them with what each is for):
+There are twelve kinds, by their icons in the side bar (**Chart Kind…** in the F7 menu lists them with what each is for):
 
 | Kind | Draws |
 | --- | --- |
@@ -109,6 +109,7 @@ There are eleven kinds, by their icons in the side bar (**Chart Kind…** in the
 | Heatmap | A shade for each pair of the X and series columns' values; scrolls when its lines do not fit |
 | Number | One value; with dates on X and a **By**, the last period and its change from the one before |
 | Scatter, Histogram | Points without lines; how often values occur |
+| Pivot Table | Totals by one column down and another across ([below](#pivot-tables)) |
 
 Only sums and counts have parts: stacked bars, areas, pies and donuts refuse an average, a least or a greatest value, and values
 below zero where they cannot be shown, and say why.
@@ -127,6 +128,25 @@ another X column, takes the mark too.
 tabs with its rows, sort, filter and chart, so an earlier answer can be looked at beside a later one. After that run it
 fetches no more rows and its cells are not edited. The same command lets it go; its × or closing the file ends it. Kept
 results take 256 MiB together at most, and nothing of them is written to disk.
+
+### Pivot tables
+
+`p` in the results, or the table icon among the kinds, turns the rows into totals: say countries down, order states across, and
+the sum of the orders in each cell. Lenz proposes one, and the side bar changes it:
+
+- **Rows** goes down the side, with **Inside** and **Inside 2** as further steps within each line; **Columns** goes across. Dates take
+  **By** in both. Tick up to four Y columns, each with its own Sum, Average, Count, Count Distinct, Min or Max; with none
+  ticked the cells count the rows. A ticked column is skipped by the other settings until you untick it.
+- **Show** gives each number as it is, or as a part of its line, its column or everything.
+- **Click a heading** (`s` on a cell) to sort by it, again to turn the order round. **Click the sign before a name** (Space) to close
+  or open the lines inside it. **Shade** colors the cells by their size. **Totals** takes the totals away.
+- **Copy** and **Export** give the pivot itself: a column for each step down the side, so it goes into a spreadsheet as it is. The
+  export also offers the pivot with its totals, or the fetched rows.
+
+A total is counted from the rows, not from the cells, so an average or a distinct count is right there too. An empty cell had no
+rows, which is not the same as 0. Click a cell or a name and **Show These Rows** shows what is behind it. The first 100 columns and
+50,000 lines are drawn: the smallest columns after them become **Other**, and the line under the pivot counts the lines left
+out. A saved pivot goes on a dashboard, where a click on a cell, a name or a heading filters the other charts.
 
 **Colors.** A chart takes the theme's colors, or one of five palettes: Vivid, Color-Blind Safe, Warm, Cool and Muted. Click the
 palette's name in the side bar, or choose **Chart Colors…**, for the list; under the palettes it has each series, bar column

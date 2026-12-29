@@ -4,7 +4,7 @@
 use lenz_content::theme::{Palette, mix};
 use ratatui::{buffer::Buffer, layout::Rect, style::{Color, Modifier, Style}};
 use sql_core::{
-    Command, Sql, Statement, mark::Marked,
+    Command, Sql, Statement, mark::{Corner, Marked}, pivot::{Part, Table},
     chart::{self, Axis, Grid, Kind, Number, Plot, Shape, Slices, Spot},
 };
 use std::ops::Range;
@@ -24,6 +24,8 @@ pub(crate) enum Hit {
     Slices { round: Option<(Rect, f64, f64)>, bar: Option<Rect>, list: Rect },
     /// A heatmap's cells, `width` by `band`, from line `first`.
     Cells { at: Rect, width: u16, band: u16, first: usize },
+    /// A pivot table's cells, `width` wide, its lines' names from `names` and its headings on line `head`.
+    Table { at: Rect, names: u16, head: u16, width: u16, first: Corner },
 }
 
 pub(crate) type PlotAt = Option<Hit>;
@@ -56,7 +58,7 @@ pub(crate) fn controls(sql: &Sql, session: &code_core::session::Session, s: &Sta
 /// line (`edge`) dragged to resize it; above a narrow chart; none when hidden or in a tiny pane (Enter's Edit Chart…
 /// still changes it).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw(sql: &Sql, session: &code_core::session::Session, s: &Statement, plot: &Plot, hover: Option<Spot>, first: &mut usize, buf: &mut Buffer, area: Rect,
+pub(crate) fn draw(sql: &Sql, session: &code_core::session::Session, s: &Statement, plot: &Plot, hover: Option<Spot>, first: &mut Corner, buf: &mut Buffer, area: Rect,
     p: &Palette, at: &mut Vec<(Rect, Command)>, edge: &mut Rect) -> PlotAt {
     *edge = Rect::default();
     let Some(c) = &s.chart else { return None };
@@ -109,14 +111,17 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
     // Wide: a row each, the names in a column. Narrow: over the lines above the Y columns', each as long as it needs.
     let mut line = 0;
     let mut x = area.x;
+    // A pivot's settings have longer names, some of them columns'.
+    let names = if c.kind == Kind::Pivot { 10 } else { 8 };
     for (setting, chart::Picker { label, shown, back, next }, ready) in pickers {
         let label = format!(" {label}");
+        let label = clip(&label, usize::from(names) - 1);
         let fg = if ready { p.fg } else { off };
         let (cell, name_w) = if tall {
             if line >= area.height { break; }
             let cell = row(area, line);
             line += 1;
-            (cell, area.width.saturating_sub(12))
+            (cell, area.width.saturating_sub(names + 4))
         } else {
             let name_w = (shown.width() as u16).min(14);
             let w = label.width() as u16 + 6 + name_w;
@@ -126,7 +131,7 @@ fn side_bar(sql: &Sql, session: &code_core::session::Session, s: &Statement, c: 
             (cell, name_w)
         };
         if cell.width < 10 { cut = true; continue; }
-        let label_w = if tall { 8 } else { label.width() as u16 + 1 };
+        let label_w = if tall { names } else { label.width() as u16 + 1 };
         put(buf, cell, &label, style(p.dim, bg));
         let back_at = Rect { x: cell.x + label_w, width: 2, ..cell };
         let name_at = Rect { x: back_at.right(), width: name_w.min(cell.right().saturating_sub(back_at.right() + 2)), ..cell };
@@ -241,19 +246,20 @@ fn ticks_in(range: (f64, f64), lines: u16) -> Vec<f64> {
 
 /// The plot in `area`, each shape in its own way. `first` is the first line of one that scrolls, kept within it.
 /// Returns where it went, for the pointer; none when there is nothing to point at, which it says.
-pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (hover, marks): (Option<Spot>, &[Marked]), first: &mut usize, p: &Palette) -> PlotAt {
-    let hit = draw_shape(buf, area, plot, hover, first, p)?;
-    if !marks.is_empty() { show_marks(buf, area, plot, hit, marks, p); }
+pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (hover, marks): (Option<Spot>, &[Marked]), first: &mut Corner, p: &Palette) -> PlotAt {
+    let hit = draw_shape(buf, area, plot, (hover, marks), first, p)?;
+    if !marks.is_empty() && !matches!(hit, Hit::Table { .. }) { show_marks(buf, area, plot, hit, marks, p); }
     Some(hit)
 }
 
-fn draw_shape(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, first: &mut usize, p: &Palette) -> PlotAt {
+fn draw_shape(buf: &mut Buffer, area: Rect, plot: &Plot, (hover, marks): (Option<Spot>, &[Marked]), first: &mut Corner, p: &Palette) -> PlotAt {
     if let Some(problem) = plot.problem {
         if area.height > 0 { centred(buf, row(area, area.height / 2), problem, style(p.dim, p.bg)); }
         return None;
     }
     if area.height < 4 || area.width < 12 { return None; }
     match &plot.shape {
+        Shape::Table(t) => draw_pivot(buf, area, plot, t, (hover, marks), first, p),
         Shape::Axes if plot.kind == Kind::HorizontalBar => draw_lines(buf, area, plot, hover, first, p),
         Shape::Axes => draw_axes(buf, area, plot, hover, p),
         Shape::Slices(s) => draw_slices(buf, area, plot, s, hover, p),
@@ -341,7 +347,7 @@ fn draw_axes(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, p: 
         }
         Kind::Line | Kind::Scatter => {}
         // Drawn by their shape, not here.
-        Kind::HorizontalBar | Kind::Pie | Kind::Donut | Kind::Heatmap | Kind::Number => {}
+        Kind::HorizontalBar | Kind::Pie | Kind::Donut | Kind::Heatmap | Kind::Number | Kind::Pivot => {}
     }
     if matches!(plot.kind, Kind::Line | Kind::Scatter | Kind::BarLine) { draw_strokes(buf, plot_at, plot, p); }
     // The ticks' rules and the pointer's column behind the series: on the cells they left blank.
@@ -435,7 +441,7 @@ fn scrolled(first: &mut usize, lines: usize, shown: usize) -> Option<String> {
 }
 
 /// Horizontal bars: a line or more for each category, its name before its bars, and the values under them.
-fn draw_lines(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, first: &mut usize, p: &Palette) -> PlotAt {
+fn draw_lines(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, first: &mut Corner, p: &Palette) -> PlotAt {
     let dim = style(p.dim, p.bg);
     let names = plot.lines()?;
     let (value_title, name_title) = plot.drawn_titles();
@@ -449,7 +455,7 @@ fn draw_lines(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, fi
     let least = (bars as u16).div_ceil(2);
     let band = (at.height / names.len().max(1) as u16).clamp(least, least.max(3)).min(at.height);
     let shown = usize::from(at.height / band);
-    if let Some(more) = scrolled(first, names.len(), shown) {
+    if let Some(more) = scrolled(&mut first.line, names.len(), shown) {
         let w = more.width() as u16;
         put(buf, Rect { x: area.right().saturating_sub(w), width: w, ..row(area, 0) }, &more, dim);
     }
@@ -459,14 +465,14 @@ fn draw_lines(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, fi
     let mut pixels = Pixels::new(at);
     for (i, s) in plot.series.iter().enumerate() {
         for (n, &(x, y)) in s.points.iter().enumerate() {
-            let Some(line) = (x as usize).checked_sub(*first).filter(|l| *l < shown) else { continue };
+            let Some(line) = (x as usize).checked_sub(first.line).filter(|l| *l < shown) else { continue };
             let top = line as i32 * i32::from(band) * 2 + if stacked { 0 } else { i as i32 * thick };
             let (a, b) = (column(s.from.get(n).copied().unwrap_or(0.0)), column(y));
             pixels.fill(a.min(b)..a.max(b), top..top + thick, plot.color(p, i));
         }
     }
     pixels.draw(buf);
-    let last = shown.min(names.len() - (*first).min(names.len()));
+    let last = shown.min(names.len() - (first.line).min(names.len()));
     let rule = mix(p.bg, p.dim, 0.3);
     for v in &ticks {
         let x = at.x + (column(*v).clamp(0, i32::from(at.width) - 1)) as u16;
@@ -475,10 +481,10 @@ fn draw_lines(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, fi
             if cell.symbol() == " " { cell.set_symbol("┊").set_style(style(rule, p.bg)); }
         }
     }
-    for (line, name) in names.iter().skip(*first).take(shown).enumerate() {
+    for (line, name) in names.iter().skip(first.line).take(shown).enumerate() {
         let name = clip(name, usize::from(label_w));
         let w = name.width() as u16;
-        let on = hover == Some(Spot::X((*first + line) as f64));
+        let on = hover == Some(Spot::X((first.line + line) as f64));
         put(buf, Rect { x: area.x + 1 + label_w - w, y: at.y + line as u16 * band, width: w, height: 1 }, &name, if on { style(p.fg, p.bg).add_modifier(Modifier::BOLD) } else { dim });
     }
     // The values on the last line, then what they are.
@@ -495,7 +501,7 @@ fn draw_lines(buf: &mut Buffer, area: Rect, plot: &Plot, hover: Option<Spot>, fi
         put(buf, Rect { x, width: w, ..labels_at }, &label, dim);
         end = x + w + 1;
     }
-    Some(Hit::Down { at, first: *first, band })
+    Some(Hit::Down { at, first: first.line, band })
 }
 
 /// A pie as round as cells allow, with each slice's name. Where both do not fit, one bar in the same parts.
@@ -573,7 +579,7 @@ fn draw_slices(buf: &mut Buffer, area: Rect, plot: &Plot, s: &Slices, hover: Opt
 
 /// A heatmap: a line for each value of the series column, a cell for each X place, two columns wide at least where they
 /// fit, with its value once there is room. The shades' ends stand over it.
-fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<Spot>, first: &mut usize, p: &Palette) -> PlotAt {
+fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<Spot>, first: &mut Corner, p: &Palette) -> PlotAt {
     let dim = style(p.dim, p.bg);
     let columns = g.cells.first().map_or(0, Vec::len).max(1);
     let label_w = g.lines.iter().map(|n| n.width()).max().unwrap_or(1).min(usize::from(area.width / 3)).max(1) as u16;
@@ -584,23 +590,13 @@ fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<
     let at = Rect { x: area.x + label_w + 2, y: area.y + 1, width: columns as u16 * width, height: area.height - 2 };
     let band = (at.height / g.lines.len().clamp(1, usize::from(at.height)) as u16).clamp(1, 3);
     let shown = usize::from(at.height / band);
-    let more = scrolled(first, g.lines.len(), shown).unwrap_or_default();
+    let more = scrolled(&mut first.line, g.lines.len(), shown).unwrap_or_default();
     // What is shown, then the scale at the right.
-    let (lo, hi) = (chart::short(g.range.0), chart::short(g.range.1));
-    let scale_w = (lo.width() + hi.width() + 10) as u16;
+    let scale_w = draw_scale(buf, area, plot, g.range, "", p);
     let cut = g.cells.first().map_or(0, Vec::len) - columns;
     let cut = if cut > 0 { format!(" · {cut} more at the right") } else { String::new() };
     put(buf, Rect { width: area.width.saturating_sub(scale_w), ..row(area, 0) }, &clip(&format!(" {}{more}{cut}", plot.drawn_titles().0), usize::from(area.width.saturating_sub(scale_w))), dim);
-    if scale_w < area.width {
-        let x = area.right() - scale_w;
-        put(buf, Rect { x, width: lo.width() as u16, ..row(area, 0) }, &lo, dim);
-        for n in 0..8 {
-            let shade = plot.shade(p, g.range.0 + (g.range.1 - g.range.0) * f64::from(n) / 7.0);
-            buf[(x + lo.width() as u16 + 1 + n, area.y)].set_symbol(" ").set_bg(Color::from_u32(shade));
-        }
-        put(buf, Rect { x: x + lo.width() as u16 + 10, width: hi.width() as u16, ..row(area, 0) }, &hi, dim);
-    }
-    for (line, (name, cells)) in g.lines.iter().zip(&g.cells).skip(*first).take(shown).enumerate() {
+    for (line, (name, cells)) in g.lines.iter().zip(&g.cells).skip(first.line).take(shown).enumerate() {
         let y = at.y + line as u16 * band;
         let text = clip(name, usize::from(label_w));
         put(buf, Rect { x: area.x + 1 + label_w - text.width() as u16, y, width: text.width() as u16, height: 1 }, &text, dim);
@@ -608,7 +604,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<
             let Some(cell) = cell else { continue };
             let shade = plot.shade(p, cell.value);
             // A column free between cells wide enough.
-            let over = hover == Some(Spot::Cell(n, *first + line));
+            let over = hover == Some(Spot::Cell(n, first.line + line));
             let place = Rect { x: at.x + n as u16 * width, y, width: if width > 2 { width - 1 } else { width }, height: band };
             fill(buf, place, style(chart::ink(p, shade), shade));
             let value = chart::short(cell.value);
@@ -618,7 +614,105 @@ fn draw_grid(buf: &mut Buffer, area: Rect, plot: &Plot, g: &Grid, hover: Option<
         }
     }
     x_labels(buf, area, plot, &|x| f64::from(at.x) + (x + 0.5) * f64::from(width), at.width, None, p);
-    Some(Hit::Cells { at, width, band, first: *first })
+    Some(Hit::Cells { at, width, band, first: first.line })
+}
+
+/// A pivot table: its headings and the names of its lines stay while its cells scroll.
+fn draw_pivot(buf: &mut Buffer, area: Rect, plot: &Plot, t: &Table, (hover, marks): (Option<Spot>, &[Marked]), first: &mut Corner, p: &Palette) -> PlotAt {
+    let dim = style(p.dim, p.bg);
+    let width = (t.width + 2).min(usize::from(area.width - 6)) as u16;
+    let full = (t.names() + 1).min(usize::from(area.width)) as u16;
+    let names_w = full.min((area.width * 2 / 5).max(6)).min(area.width - width - 1).max(4);
+    let columns = usize::from((area.width - 1 - names_w) / width).clamp(1, t.heads.len().max(1));
+    // What the columns leave over goes to names that were cut.
+    let names_w = names_w.max(full.min((area.width - 1).saturating_sub(columns as u16 * width)));
+    let (x, left) = (area.x + 1, area.x + 1 + names_w);
+    let two = t.two_heads() && area.height >= 6;
+    let top = area.y + 2 + u16::from(two);
+    let fits = usize::from(area.bottom() - top);
+    *first = first.kept((t.lines.len(), t.heads.len()), (fits, columns));
+    // What the cells are, what is scrolled away, and the shades.
+    let mut said: Vec<String> = Vec::new();
+    if t.heads.iter().any(|h| h.group.is_some()) && !t.two_heads() && !plot.drawn_titles().0.is_empty() { said.push(plot.drawn_titles().0.to_owned()); }
+    said.extend(scrolled(&mut first.line, t.lines.len(), fits).map(|s| s.trim().to_owned()));
+    if columns < t.heads.len() { said.push(format!("columns {}–{} of {}", first.column + 1, first.column + columns, t.heads.len())); }
+    let scale_w = if t.shaded { draw_scale(buf, area, plot, t.range, if t.percent { "%" } else { "" }, p) } else { 0 };
+    put(buf, Rect { width: area.width.saturating_sub(scale_w), ..row(area, 0) }, &clip(&format!(" {}", said.join(" · ")), usize::from(area.width.saturating_sub(scale_w))), dim);
+    let shown = first.column..(first.column + columns).min(t.heads.len());
+    let at = Rect { x: left, y: top, width: shown.len() as u16 * width, height: fits.min(t.lines.len() - first.line) as u16 };
+    let place = |c: usize, y: u16| Rect { x: left + (c - first.column) as u16 * width, y, width, height: 1 };
+    let to_right = |buf: &mut Buffer, at: Rect, text: &str, look: Style| {
+        let text = clip(text, usize::from(at.width.saturating_sub(1)));
+        let w = text.width() as u16;
+        put(buf, Rect { x: at.right() - w, width: w, ..at }, &text, look);
+    };
+    let head = top - 1;
+    let under = |look: Style| look.add_modifier(Modifier::UNDERLINED);
+    put(buf, Rect { x, y: head, width: at.right() - x, height: 1 }, &" ".repeat(usize::from(at.right() - x)), under(dim));
+    put(buf, Rect { x, y: head, width: names_w, height: 1 }, &clip(&t.corner(), usize::from(names_w - 1)), under(dim));
+    if two {
+        // Each value across stands over its measures.
+        let mut c = first.column;
+        for same in t.heads[shown.clone()].chunk_by(|a, b| a.group == b.group && a.total == b.total) {
+            let over = Rect { width: same.len() as u16 * width, ..place(c, head - 1) };
+            centred(buf, Rect { x: over.x + 1, width: over.width - 1, ..over }, same[0].group.as_deref().unwrap_or_default(), style(p.fg, p.bg));
+            c += same.len();
+        }
+    }
+    for c in shown.clone() {
+        let (group, measure) = t.head(c);
+        let sign = match t.order { Some((o, up)) if o == c => if up { " ↑" } else { " ↓" }, _ => "" };
+        // With no line for the values across, each stands before its measure.
+        let name = match measure { Some(m) if !two => format!("{group} {m}"), Some(m) => m.to_owned(), None => group.to_owned() };
+        let name = clip(&name, usize::from(width - 1).saturating_sub(sign.width())) + sign;
+        to_right(buf, place(c, head), &name, under(if sign.is_empty() { dim } else { style(p.fg, p.bg) }));
+    }
+    let pointed = match hover { Some(Spot::Cell(c, l)) => Some((c, l)), _ => None };
+    let inner = t.levels.len() - 1;
+    for (n, line) in t.lines.iter().enumerate().skip(first.line).take(fits) {
+        let y = top + (n - first.line) as u16;
+        let sums = line.total || line.open.is_some();
+        let bg = mix(p.bg, p.fg, if pointed.is_some_and(|o| o.1 == n) { 0.12 } else if sums { 0.06 } else { 0.0 });
+        fill(buf, Rect { x, y, width: at.right() - x, height: 1 }, style(p.fg, bg));
+        let indent = (t.indent(line) as u16).min(names_w - 2);
+        // On a dashboard its lines stay as they were saved.
+        if let Some(open) = line.open.filter(|_| !plot.bare) { put(buf, Rect { x: x + indent.saturating_sub(2), y, width: 1, height: 1 }, if open { "▾" } else { "▸" }, style(p.dim, bg)); }
+        let look = style(if line.null { p.dim } else { p.fg }, bg);
+        put(buf, Rect { x: x + indent, y, width: names_w - indent, height: 1 }, &clip(&line.name, usize::from(names_w - indent - 1)), if line.total { look.add_modifier(Modifier::BOLD) } else { look });
+        for c in shown.clone() {
+            let place = place(c, y);
+            let mut bg = bg;
+            let cell = line.cell(c);
+            if t.shaded && line.depth == inner && !line.total && !t.heads[c].total && let Some(cell) = cell { bg = plot.shade(p, cell.at); }
+            let marked = marks.iter().any(|m| m.holds(Spot::Cell(c, n)));
+            if marked { bg = mix(bg, p.accent, 0.35); }
+            // A column of the background between shades.
+            let own = Rect { x: place.x + 1, width: place.width - 1, ..place };
+            let look = style(if bg == p.bg { p.fg } else { chart::ink(p, bg) }, bg);
+            fill(buf, own, look);
+            if let Some(cell) = cell {
+                let look = if pointed == Some((c, n)) { look.add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else if line.total { look.add_modifier(Modifier::BOLD) } else { look };
+                to_right(buf, own, &t.text(cell), look);
+            }
+        }
+    }
+    Some(Hit::Table { at, names: x, head, width, first: *first })
+}
+
+/// The shades from the least to the greatest at the right of the first line; the cells they take.
+fn draw_scale(buf: &mut Buffer, area: Rect, plot: &Plot, range: (f64, f64), unit: &str, p: &Palette) -> u16 {
+    let (lo, hi) = (chart::short(range.0) + unit, chart::short(range.1) + unit);
+    let dim = style(p.dim, p.bg);
+    let w = (lo.width() + hi.width() + 10) as u16;
+    if w >= area.width { return w; }
+    let x = area.right() - w;
+    put(buf, Rect { x, width: lo.width() as u16, ..row(area, 0) }, &lo, dim);
+    for n in 0..8 {
+        let shade = plot.shade(p, range.0 + (range.1 - range.0) * f64::from(n) / 7.0);
+        buf[(x + lo.width() as u16 + 1 + n, area.y)].set_symbol(" ").set_bg(Color::from_u32(shade));
+    }
+    put(buf, Rect { x: x + lo.width() as u16 + 10, width: hi.width() as u16, ..row(area, 0) }, &hi, dim);
+    w
 }
 
 /// The digits of a large number, five half-blocks high and three wide, a bit for each from the left.
@@ -678,7 +772,7 @@ fn draw_number(buf: &mut Buffer, area: Rect, plot: &Plot, n: &Number, p: &Palett
 /// The values under the pointer, for the summary line: the place, then each series' value.
 pub(crate) fn readout(plot: &Plot, hover: Option<Spot>) -> Option<String> {
     let h = plot.hover(hover?)?;
-    let values: Vec<String> = h.values.iter().map(|(i, v)| format!("{} {v}", plot.name(*i))).collect();
+    let values: Vec<String> = h.values.iter().map(|(i, v)| format!("{} {v}", plot.name(*i)).trim_start().to_owned()).collect();
     Some(format!("{} · {}", h.label, values.join(" · ")))
 }
 
@@ -696,6 +790,7 @@ fn under(plot: &Plot, at: Hit, column: u16, line: u16) -> Option<Spot> {
             Spot::X(n as f64)
         }
         Hit::Cells { at, width, band, first } if inside(at) => Spot::Cell(usize::from((column - at.x) / width), first + usize::from((line - at.y) / band)),
+        Hit::Table { at, width, first, .. } if inside(at) => Spot::Cell(first.column + usize::from((column - at.x) / width), first.line + usize::from(line - at.y)),
         Hit::Slices { list, .. } if inside(list) => Spot::Slice(usize::from(line - list.y)),
         Hit::Slices { round: Some((r, radius, hole)), .. } if inside(r) => {
             let Shape::Slices(s) = &plot.shape else { return None };
@@ -710,9 +805,23 @@ fn under(plot: &Plot, at: Hit, column: u16, line: u16) -> Option<Spot> {
     })
 }
 
-/// How many lines of a chart that is read down are shown.
-pub(crate) fn lines_shown(at: PlotAt) -> Option<usize> {
-    match at? { Hit::Down { at, band, .. } | Hit::Cells { at, band, .. } => Some(usize::from(at.height / band.max(1)).max(1)), Hit::Across(..) | Hit::Slices { .. } => None }
+/// How many lines and columns of a chart that scrolls are shown.
+pub(crate) fn shown(at: PlotAt) -> Option<(usize, usize)> {
+    match at? {
+        Hit::Down { at, band, .. } | Hit::Cells { at, band, .. } => Some((usize::from(at.height / band.max(1)).max(1), 1)),
+        Hit::Table { at, width, .. } => Some((usize::from(at.height.max(1)), usize::from(at.width / width.max(1)).max(1))),
+        Hit::Across(..) | Hit::Slices { .. } => None,
+    }
+}
+
+/// What of a pivot table beside its cells is at a cell of the screen.
+pub(crate) fn part(plot: &Plot, at: PlotAt, column: u16, line: u16) -> Option<(&Table, Part)> {
+    let (Shape::Table(t), Hit::Table { at, names, head, width, first }) = (&plot.shape, at?) else { return None };
+    if line == head && column >= at.x && column < at.right() { return Some((t, Part::Head(first.column + usize::from((column - at.x) / width)))); }
+    if column < names || column >= at.x || line < at.y || line >= at.bottom() { return None; }
+    let n = first.line + usize::from(line - at.y);
+    let one = t.lines.get(n)?;
+    Some((t, if one.open.is_some() && usize::from(column - names) < t.indent(one) { Part::Fold(n) } else { Part::Name(n) }))
 }
 
 /// Fades what `marks` leave out of the plot drawn at `hit` in `area`, and shades the marked parts of an X axis.
@@ -784,7 +893,7 @@ mod tests {
         ]
     }
 
-    fn drawn(plot: &Plot, w: u16, h: u16, hover: Option<Spot>, first: &mut usize) -> (Vec<String>, PlotAt) {
+    fn drawn(plot: &Plot, w: u16, h: u16, hover: Option<Spot>, first: &mut Corner) -> (Vec<String>, PlotAt) {
         let area = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(area);
         let at = draw_plot(&mut buf, area, plot, (hover, &[]), first, &lenz_content::theme::DARCULA);
@@ -799,7 +908,7 @@ mod tests {
             let plot = chart.plot(&rows, &order);
             assert_eq!(plot.problem, None, "{name}");
             for (w, h) in [(120, 40), (76, 18), (34, 11), (20, 8), (12, 4), (11, 9), (3, 2), (1, 1), (0, 0)] {
-                let mut first = usize::MAX;
+                let mut first = Corner { line: usize::MAX, column: usize::MAX };
                 let (screen, at) = drawn(&plot, w, h, None, &mut first);
                 if w >= 34 { assert!(screen.iter().any(|l| l.contains("sum of total")) || chart.kind == Kind::Scatter || chart.kind == Kind::Histogram, "{name} {w}x{h}: {screen:#?}"); }
                 let spots: Vec<Spot> = (0..w * h).filter_map(|n| hovered(&plot, at, n % w, n / w)).collect();
@@ -820,7 +929,7 @@ mod tests {
         let (pie, donut) = (of(Kind::Pie), of(Kind::Donut));
         let Shape::Slices(s) = &donut.shape else { panic!("slices") };
         for (w, h, whole) in [(76, 18, true), (34, 11, false), (24, 20, true), (44, 6, true), (18, 6, false)] {
-            let (screen, at) = drawn(&pie, w, h, None, &mut 0);
+            let (screen, at) = drawn(&pie, w, h, None, &mut Corner::default());
             for slice in &s.slices {
                 assert!(screen.iter().any(|l| l.contains(&slice.name) && l.contains(&slice.percent) && (!whole || l.contains(&slice.value))), "{w}x{h} {slice:?}: {screen:#?}");
             }
@@ -831,7 +940,7 @@ mod tests {
             if let Some((r, ..)) = round { assert_eq!(hovered(&pie, at, r.x + r.width / 2 + 1, r.y + r.height / 2 - 3), Some(Spot::Slice(0))); }
         }
         // A donut's middle has the whole, or the slice pointed at.
-        let middle = |hover| drawn(&donut, 76, 18, hover, &mut 0).0[9].chars().take(50).collect::<String>();
+        let middle = |hover| drawn(&donut, 76, 18, hover, &mut Corner::default()).0[9].chars().take(50).collect::<String>();
         assert!(middle(None).contains(&s.total), "{}", middle(None));
         assert!(middle(Some(Spot::Slice(1))).contains(&s.slices[1].value));
     }
@@ -841,16 +950,16 @@ mod tests {
         let mut rows = Rows::new(["k", "v"].map(|name| Column { name: name.into(), declared: None }).to_vec());
         rows.add((0..40).map(|i| vec![Value::Text(format!("name {i:02}")), Value::Integer(i + 1)]).collect(), false);
         let plot = Chart { kind: Kind::HorizontalBar, x: 0, ys: vec![1], ..Chart::default() }.plot(&rows, &(0..40).collect::<Vec<_>>());
-        let mut first = 0;
+        let mut first = Corner::default();
         let (screen, at) = drawn(&plot, 50, 12, None, &mut first);
         assert!(screen[1].contains("name 00") && screen[0].contains("↑0 ↓30"), "{screen:#?}");
         assert_eq!(hovered(&plot, at, 20, 3), Some(Spot::X(2.0)));
-        first = sql_core::chart::scroll(first, 40, sql_core::GridMove::Last).unwrap();
+        first.line = sql_core::chart::scroll(first.line, 40, sql_core::GridMove::Last).unwrap();
         let (screen, at) = drawn(&plot, 50, 12, None, &mut first);
-        assert_eq!(first, 30, "kept where lines are left");
+        assert_eq!(first.line, 30, "kept where lines are left");
         assert!(screen[10].contains("name 39") && screen[0].contains("↑30 ↓0"), "{screen:#?}");
         assert_eq!(hovered(&plot, at, 20, 3), Some(Spot::X(32.0)));
         drawn(&plot, 50, 50, None, &mut first);
-        assert_eq!(first, 0, "a taller window shows them all");
+        assert_eq!(first.line, 0, "a taller window shows them all");
     }
 }

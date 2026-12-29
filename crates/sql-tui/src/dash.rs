@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use lenz_content::theme::{Palette, mix};
 use lenz_terminal_ui::frame::{self, Button, look};
 use ratatui::{buffer::Buffer, layout::Rect, style::{Color, Modifier, Style}};
-use sql_core::{Area, Command, GridMove, Statement, chart::{Kind, Shape, Spot}, dash::{self, Dash, board::{Board, LEAST, Side, View}, file::{Change, Place, Show, Slot}}, mark::Marked, result::Value};
+use sql_core::{Area, Command, GridMove, Statement, chart::{Kind, Shape, Spot}, dash::{self, Dash, board::{Board, LEAST, Side, View}, file::{Change, Place, Show, Slot}}, mark::{Corner, Marked}, result::Value};
 use unicode_width::UnicodeWidthStr;
 
 use super::{App, chart::{self, PlotAt}, clip, fill, put, row, style};
@@ -20,9 +20,9 @@ pub(crate) struct Page {
     /// The page, and its charts' part under the heading; empty while no dashboard shows.
     pub(crate) at: Rect,
     body: Rect,
-    tiles: Vec<Drawn>,
+    pub(crate) tiles: Vec<Drawn>,
     /// The first line of the chart over the whole page, when it scrolls.
-    first: usize,
+    pub(crate) first: Corner,
     /// The chart under the pointer.
     over: Option<usize>,
     drag: Option<Drag>,
@@ -32,7 +32,7 @@ pub(crate) struct Page {
 
 /// A chart as drawn: its cells on the screen, the line of the screen its first one would be on, and its plot, from its own
 /// first cell.
-struct Drawn { tile: usize, at: Rect, top: i32, plot: PlotAt }
+pub(crate) struct Drawn { pub(crate) tile: usize, at: Rect, top: i32, pub(crate) plot: PlotAt }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
@@ -44,7 +44,7 @@ enum Drag {
 
 impl Drawn {
     /// A cell of the screen in the chart's own.
-    fn local(&self, x: u16, y: u16) -> Option<(u16, u16)> { self.at.contains((x, y).into()).then(|| (x - self.at.x, (i32::from(y) - self.top) as u16)) }
+    pub(crate) fn local(&self, x: u16, y: u16) -> Option<(u16, u16)> { self.at.contains((x, y).into()).then(|| (x - self.at.x, (i32::from(y) - self.top) as u16)) }
 }
 
 /// The columns of a chart in a page `width` wide with its margins: where it starts and how wide it is.
@@ -129,7 +129,7 @@ impl App {
                 let mut own = Buffer::empty(Rect::new(0, 0, w, slot.height));
                 let on = page.over == Some(slot.tile) || live && b.selected == slot.tile;
                 let shown = Rect { x: area.x + x, y: from as u16, width: w, height: (to - from) as u16 };
-                let plot = draw_tile(&mut own, b, slot.tile, (on, live && b.selected == slot.tile), &mut 0, p, &mut |r: Rect, d| {
+                let plot = draw_tile(&mut own, b, slot.tile, (on, live && b.selected == slot.tile), &mut Corner::default(), p, &mut |r: Rect, d| {
                     let y = top + i32::from(r.y);
                     if y >= from && y < to { at.push((Rect { x: shown.x + r.x, y: y as u16, ..r }, Command::Dash(d))); }
                 });
@@ -163,8 +163,8 @@ impl App {
         };
         // A chart that scrolls, over the page: the keys its places do not take.
         if let (Some(false), Some(to @ (GridMove::PageUp(_) | GridMove::PageDown(_) | GridMove::First | GridMove::Last)), false) = (b.full, to, ctrl || alt)
-            && let Some(lines) = b.plot(b.selected).and_then(|p| p.lines()).map(<[String]>::len) && let Some(first) = sql_core::chart::scroll(self.page.first, lines, to) {
-            self.page.first = first;
+            && let Some(lines) = b.plot(b.selected).and_then(|p| p.down()) && let Some(first) = sql_core::chart::scroll(self.page.first.line, lines, to) {
+            self.page.first.line = first;
             return;
         }
         let side = match to { Some(GridMove::Up) => Some(Side::Up), Some(GridMove::Down) => Some(Side::Down), Some(GridMove::Left) => Some(Side::Left), Some(GridMove::Right) => Some(Side::Right), _ => None };
@@ -185,12 +185,12 @@ impl App {
             }
         };
         let moved = matches!(d, Dash::Go(_));
-        if matches!(d, Dash::Full | Dash::Rows) { self.page.first = 0; }
+        if matches!(d, Dash::Full | Dash::Rows) { self.page.first = Corner::default(); }
         self.command(Command::Dash(d));
         // The place pointed at stays in view.
         if moved && let Some(b) = self.sql.board(self.editor.session()) && b.full == Some(false) && let Some((tile, spot)) = b.at
-            && let Some(line) = b.plot(tile).and_then(|p| p.line_of(spot)) && let Some(shown) = self.page.tiles.first().and_then(|t| chart::lines_shown(t.plot)) {
-            self.page.first = sql_core::mark::follow(self.page.first, shown, line);
+            && let Some(plot) = b.plot(tile) && let Some(shown) = self.page.tiles.first().and_then(|t| chart::shown(t.plot)) {
+            self.page.first = self.page.first.follow(plot, shown, spot);
         }
     }
 
@@ -200,6 +200,13 @@ impl App {
         let (lx, ly) = t.local(x, y)?;
         let plot = self.sql.board(self.editor.session())?.plot(t.tile);
         Some((t.tile, plot.and_then(|plot| chart::hovered(plot, t.plot, lx, ly))))
+    }
+
+    /// The line or column of a pivot table whose name is under the pointer.
+    fn page_part(&self, x: u16, y: u16) -> Option<Marked> {
+        let t = self.page.tiles.iter().find(|t| t.at.contains((x, y).into()))?;
+        let (lx, ly) = t.local(x, y)?;
+        chart::part(self.sql.board(self.editor.session())?.plot(t.tile)?, t.plot, lx, ly).map(|(table, part)| table.mark_of(part))
     }
 
     /// The pointer over the page; whether it was the page's.
@@ -237,10 +244,11 @@ impl App {
                 // Over nothing, a chart opened by the keys keeps the place they moved to.
                 if at != pointed && (at.is_some() || full.is_none()) { self.command(Command::Dash(Dash::Point(at))); }
             }
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight if full == Some(false) => slide(&mut self.page.first, mouse.kind == MouseEventKind::ScrollRight, true),
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = mouse.kind == MouseEventKind::ScrollDown;
                 match full {
-                    Some(false) => self.page.first = if down { self.page.first + 3 } else { self.page.first.saturating_sub(3) },
+                    Some(false) => slide(&mut self.page.first, down, mouse.modifiers.contains(KeyModifiers::SHIFT)),
                     Some(true) => self.command(Command::Dash(Dash::Top(if down { (top + 3).min(self.page_last()) } else { top.saturating_sub(3) }))),
                     None => self.command(Command::Dash(Dash::Scroll(if down { scroll.saturating_add(3) } else { scroll.saturating_sub(3) }))),
                 }
@@ -270,6 +278,7 @@ impl App {
                 match spot {
                     _ if editing && full.is_none() => self.page.drag = Some(Drag::Move { tile, change: None, on: None }),
                     Some(from) => self.page.drag = Some(Drag::Pick { tile, from, to: from, add: extend }),
+                    None if let Some(mark) = self.page_part(x, y) => self.command(Command::Dash(Dash::Pick { tile, mark, add: extend })),
                     None => {
                         let now = std::time::Instant::now();
                         let twice = self.page.pressed.is_some_and(|(at, t)| t == tile && now.duration_since(at).as_millis() < 500);
@@ -376,9 +385,15 @@ fn draw_head(buf: &mut Buffer, area: Rect, b: &Board, p: &Palette, at: &mut Vec<
     }
 }
 
+/// Three lines or a column of the chart over the page.
+pub(crate) fn slide(first: &mut Corner, on: bool, across: bool) {
+    let (at, by) = if across { (&mut first.column, 1) } else { (&mut first.line, 3) };
+    *at = if on { *at + by } else { at.saturating_sub(by) };
+}
+
 /// Chart `i` from the first cell of `buf`: its title with what it shows, or with its controls while it is `on`, and under it the
 /// chart, table, figures or text. `press` takes each control's cells.
-fn draw_tile(buf: &mut Buffer, b: &Board, i: usize, (on, keys): (bool, bool), first: &mut usize, p: &Palette, press: &mut dyn FnMut(Rect, Dash)) -> PlotAt {
+fn draw_tile(buf: &mut Buffer, b: &Board, i: usize, (on, keys): (bool, bool), first: &mut Corner, p: &Palette, press: &mut dyn FnMut(Rect, Dash)) -> PlotAt {
     let area = buf.area;
     let (base, dim) = (style(p.fg, p.bg), style(p.dim, p.bg));
     fill(buf, area, base);
@@ -397,7 +412,7 @@ fn draw_tile(buf: &mut Buffer, b: &Board, i: usize, (on, keys): (bool, bool), fi
                 let legend = b.legend(i);
                 // The plot's first line is its title's, which stands above already: the names of the series take it, or it is
                 // the title's line itself.
-                let spare = plot.bare && plot.second.is_none() && legend.is_empty() && !matches!(plot.shape, Shape::Grid(_)) && (plot.kind != Kind::HorizontalBar || plot.lines().is_some_and(|l| l.len() + 2 <= usize::from(body.height)));
+                let spare = plot.bare && plot.second.is_none() && legend.is_empty() && !matches!(plot.shape, Shape::Grid(_) | Shape::Table(_)) && (plot.kind != Kind::HorizontalBar || plot.lines().is_some_and(|l| l.len() + 2 <= usize::from(body.height)));
                 plot_at = chart::draw_plot(buf, if spare { area } else { body }, plot, (b.hover(i).map(|h| h.at), &b.marks(i)), first, p);
                 let mut x = body.x;
                 for (series, name) in legend {

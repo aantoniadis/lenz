@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::{Results, answer::{Answer as Shown, CHECKS, Check}, chart::{Kind as Draws, Measure, Stack, TOPS}, colors::{Colors, Hue}, dates::Period, group::Aggregate,
+use crate::{Results, answer::{Answer as Shown, CHECKS, Check}, chart::{Kind as Draws, Measure, Stack, TOPS}, colors::{Colors, Hue}, dates::Period, group::Aggregate, pivot::Share,
     saved::{self, Named, SORTS, Wish}, statement::{MAX_KEPT, Statement}};
 
 /// The Agent Console's file name.
@@ -36,9 +36,14 @@ Give a chart when the answer is a trend, a comparison or a distribution, and let
             "assumptions": { "type": "array", "items": { "type": "string" }, "maxItems": ASSUMES, "description": "What you took for granted that would change the answer: Revenue is the sum of orders.total. One short sentence each." },
             "chart": { "type": "object", "additionalProperties": false, "description": "How to draw it. Leave out what you do not need: Lenz SQL chooses it by the columns.", "properties": {
                 "kind": { "enum": words(Draws::ALL.map(|k| word(k.label())).to_vec()), "description": "Not pie or donut, unless the user asked for one." },
-                "x": { "type": "string", "description": "The column along X, or a pie's names." },
-                "y": { "type": "array", "items": { "type": "string" }, "description": "The columns drawn, of numbers." },
-                "series": { "type": "string", "description": "A column whose values split the rows into series." },
+                "x": { "type": "string", "description": "The column along X, a pie's names, or a pivot table's rows." },
+                "y": { "type": "array", "items": { "type": "string" }, "description": "The columns drawn, of numbers. A pivot table without them counts the rows." },
+                "series": { "type": "string", "description": "A column whose values split the rows into series, or are a pivot table's columns." },
+                "inside": { "type": "array", "items": { "type": "string" }, "maxItems": 2, "description": "Pivot table only: the row columns inside x, the outer one first." },
+                "values": { "type": "object", "additionalProperties": { "enum": words(Aggregate::ALL.map(|a| word(a.label())).to_vec()) }, "description": "Pivot table only: how a y column's rows become one value, by its name, where they differ." },
+                "show": { "enum": words(Share::ALL.map(|s| s.word().to_owned()).to_vec()), "description": "Pivot table only: the values, or their part of the row's, the column's or all of the total." },
+                "totals": { "type": "boolean", "description": "Pivot table only: totals and subtotals, there unless false." },
+                "shade": { "type": "boolean", "description": "Pivot table only: colors the cells by their size." },
                 "value": { "enum": words(["each".to_owned()].into_iter().chain(Aggregate::ALL.map(|a| word(a.label()))).collect()), "description": "How rows at one place become one value." },
                 "by": { "enum": words(Period::ALL.map(|p| word(p.label())).to_vec()), "description": "Groups dates on X." },
                 "sort": { "enum": words(SORTS.map(|s| s.0.to_owned()).to_vec()), "description": "The order of bars." },
@@ -85,6 +90,13 @@ fn wish(given: &Json) -> Result<Wish, String> {
             "x" => wish.x = Some(text(name, given)?),
             "y" => wish.ys = match given.as_array() { Some(list) => list.iter().map(|y| text(name, y)).collect::<Result<_, _>>()?, None => vec![text(name, given)?] },
             "series" => wish.series = Some(text(name, given)?),
+            "inside" => wish.within = given.as_array().ok_or("`chart.inside` is a list of columns.")?.iter().map(|c| text(name, c)).collect::<Result<_, _>>()?,
+            "values" => for (y, how) in given.as_object().ok_or("`chart.values` is an object: a column's name and how its rows become one.")? {
+                wish.hows.push((Named::Name(y.clone()), one(name, how, Aggregate::ALL.map(|a| (word(a.label()), a)))?));
+            },
+            "show" => wish.share = Some(one(name, given, Share::ALL.map(|s| (s.word().to_owned(), s)))?),
+            "totals" => wish.bare = !given.as_bool().ok_or("`chart.totals` is true or false.")?,
+            "shade" => wish.shaded = given.as_bool().ok_or("`chart.shade` is true or false.")?,
             "value" => wish.value = Some(one(name, given, [("each".to_owned(), Measure::Each)].into_iter().chain(Aggregate::ALL.map(|a| (word(a.label()), Measure::With(a)))))?),
             "by" => wish.by = Some(one(name, given, Period::ALL.map(|p| (word(p.label()), p)))?),
             "sort" => wish.sort = Some(one(name, given, SORTS.map(|(w, s)| (w.to_owned(), s)))?),
@@ -374,9 +386,9 @@ impl Sql {
         let n = s.rows.len();
         let rows = connection.agent_rows();
         if let Some(plot) = &s.plot {
-            let kind = plot.kind.label();
-            if !rows { said += &format!(" They see a chart: {kind}."); } else {
-                said += &format!(" Its {kind} chart is");
+            let kind = if plot.kind == Draws::Pivot { "pivot table".to_owned() } else { format!("{} chart", plot.kind.label()) };
+            if !rows { said += &format!(" They see a {kind}."); } else {
+                said += &format!(" Its {kind} is");
                 said += &if coming { format!(" of the first {n} rows so far: the rest still comes.") } else if s.rows.truncated { format!(" of the first {n} rows only: the result is larger than Lenz SQL holds. Group the rows in the database.") }
                     else if s.rows.cut { format!(" of the first {n} rows only: reading the rest was stopped.") } else { format!(" of all {n} rows.") };
             }
