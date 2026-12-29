@@ -200,6 +200,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   or Shift with it, and by the arrow keys. The GUI shows a name in full in a box when it is cut; the terminal gives names the
   width its columns leave over, and the line under the chart names the cell under the pointer. In a terminal of fewer
   than six lines for the table, several values across share one heading line. **More…** has the settings a short side bar leaves out.
+- **Comparing two results** (F7 **Compare with Another Result…**, or `d` in the results) is a tab with the same rows, signs, counts and dialogs
+  in both. The GUI's line of counts scrolls sideways in a narrow pane; the terminal's takes a second line, and what does not fit there
+  is in F7 (`d` and `m` work as well). A terminal pane under five lines leaves the counts out to keep its rows.
 - **Show These Rows** (F7, `r` on the chart, or its button in the pane's last row while something is marked): a click, a
   drag, Shift+click or the arrow keys mark places on the chart in both, and the table then has only the rows behind them.
   The GUI fades the rest and frames the marked range; the terminal fades the rest and tints the range. **×** beside the button and Escape

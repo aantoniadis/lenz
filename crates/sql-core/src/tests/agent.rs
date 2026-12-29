@@ -698,6 +698,30 @@ fn asking_about_a_result_gives_no_value_where_rows_are_kept_from_agents() {
 }
 
 #[test]
+fn asking_about_a_comparison_gives_its_changed_rows_only_where_both_connections_do() {
+    let mut f = fixture(&[("Shop", SHOP), ("Other", SHOP)]);
+    let mut agent = f.agent("Shop");
+    f.open(&f.console("Other"), "select id, total from orders;");
+    f.run(Command::Run);
+    f.run(Command::KeepResult);
+    f.open(&f.console("Shop"), "select id, total + (id = 2) * 7 as total from orders where id > 1;");
+    f.run(Command::Run);
+    f.run(Command::Diff(crate::diff::Step::With));
+    f.sql.area = Area::Results;
+    let title = "comparison, orders: Other → Shop";
+    let said = f.asks_about(&mut agent, title, None);
+    for part in ["Before, on the connection `Other`:", "After, on the connection `Shop`:", "select id, total from orders", "1 changed · 1 gone · 1 the same. Rows were matched by id.", "\"before\":20", "\"after\":27", "You also reach `Other`"] { assert!(said.contains(part), "no {part}: {said}"); }
+    // One of the two keeps its rows: no value goes along, the counts do.
+    f.open(&f.console("Other"), "select id, total from orders;");
+    f.sql.run(Command::AgentRows, &mut f.editor).unwrap();
+    f.settle(|s, _| s.connections.iter().any(|c| !c.agent_rows()));
+    f.open(&f.console("Shop"), "select id, total + (id = 2) * 7 as total from orders where id > 1;");
+    f.sql.area = Area::Results;
+    let said = f.asks_about(&mut agent, title, None);
+    assert!(said.contains("1 changed") && said.contains("keeps the rows of one of these connections from you") && !said.contains("27") && !said.contains("before\":"), "{said}");
+}
+
+#[test]
 fn a_large_selection_and_a_long_statement_are_cut_and_say_so() {
     let mut f = fixture(&[("Shop", SHOP)]);
     let mut agent = f.agent("Shop");

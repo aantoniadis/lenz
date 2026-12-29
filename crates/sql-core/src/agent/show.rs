@@ -278,14 +278,14 @@ impl Sql {
 
     /// Before another statement runs in this session, whose database keeps one result open: the others end.
     pub(super) fn agent_cursors_end(&mut self, session: u64) {
-        for s in self.agent_statements().filter(|s| s.answer.as_ref().is_some_and(|a| a.session == session)) { s.rows.end(); }
+        for s in self.agent_statements().filter(|s| s.answer.as_ref().is_some_and(|a| a.session == session)) { s.end_rows(); }
     }
 
     /// The results whose session closed fetch no more.
     pub(super) fn agent_ended(&mut self) {
         let open: Vec<u64> = self.desk.seats.iter().map(|s| s.serial).collect();
         for s in self.agent_statements().filter(|s| (s.rows.more || s.fetching) && s.answer.as_ref().is_some_and(|a| !open.contains(&a.session))) {
-            s.rows.end();
+            s.end_rows();
             (s.fetching, s.fetch_all) = (false, false);
         }
     }

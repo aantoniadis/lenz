@@ -1034,3 +1034,64 @@ fn a_dashboard_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     gui.settle();
     assert_eq!(std::fs::read(gui_page).unwrap(), std::fs::read(tui_page).unwrap());
 }
+
+/// What both must agree on of a comparison: what is counted, matched by and left out, each shown row's cells, and the dialog.
+fn diffed(sql: &Sql, session: &Session) -> impl PartialEq + std::fmt::Debug + use<> {
+    let s = sql.results(session).and_then(|r| r.shown()).expect("a result");
+    let diff = s.diff.as_ref().map(|d| (d.verdict(), d.chips().into_iter().map(|c| (c.label, c.on)).collect::<Vec<_>>()));
+    let cells: Vec<Vec<_>> = s.order.iter().map(|&r| (0..s.rows.columns().len()).map(|c| (s.shown_value(r, c).cloned(), s.was(r, c).cloned(), s.mark(r, c))).collect()).collect();
+    ((s.title(), diff, cells), (s.cursor, s.view.sort, s.view.filter.clone()), (sql.area(), sql.notice().map(untimed)), sql.checklist(session).map(|c| c.1))
+}
+
+#[gpui::test]
+fn a_comparison_of_two_results_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    const DATA: &str = "create table old(id integer, city text, total real); insert into old values (1, 'Athens', 1.5), (2, 'Volos', 2), (3, null, 3), (4, 'Chania', 4);
+        create table new(id integer, city text, total real); insert into new values (4, 'Chania', 4.001), (3, '', 3), (2, 'Volos', 20), (5, 'Rome', 5);";
+    let space = || {
+        let dir = folder(Some(DATA));
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, "select * from old;\nselect * from new;\n").unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let (base, path) = (gui_dir.path().to_owned(), gui_console.clone());
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(1100.0), px(900.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    use KeyCode as K;
+    let none = KeyModifiers::NONE;
+    let typed = |text: &str| text.chars().map(|c| (K::Char(c), none)).collect::<Keys>();
+    let steps: Vec<(&str, Keys)> = vec![
+        ("ctrl-shift-enter", vec![(K::F(9), KeyModifiers::SHIFT)]), ("f6", vec![(K::F(6), none)]), ("d", typed("d")), ("enter", vec![(K::Enter, none)]),
+        ("d", typed("d")), ("d", typed("d")), ("d", typed("d")), ("d", typed("d")), ("d", typed("d")),
+        ("right right", vec![(K::Right, none), (K::Right, none)]), ("s", typed("s")), ("down", vec![(K::Down, none)]), ("v", typed("v")), ("escape", vec![(K::Esc, none)]),
+        ("m", typed("m")), ("space", typed(" ")), ("end enter", vec![(K::End, none), (K::Enter, none)]), ("m", typed("m")), ("enter end enter", vec![(K::Enter, none), (K::End, none), (K::Enter, none)]), ("k", typed("k")), ("e", typed("e")),
+    ];
+    for (n, (gui_key, tui_key)) in steps.into_iter().enumerate() {
+        if gui_key.chars().count() == 1 { gui.v.simulate_input(gui_key) } else { gui.v.simulate_keystrokes(gui_key) }
+        tui_keys(&mut tui, &tui_key);
+        gui.settle();
+        crate::tests::settle(&mut tui);
+        crate::tests::screen(&mut tui, 150, 44);
+        let g = gui.window.read_with(&gui.v, |w, cx| format!("{:#?}", diffed(w.sql(), w.session(cx)))).unwrap();
+        let t = format!("{:#?}", diffed(&tui.sql, tui.editor.session()));
+        assert!(g == t, "after step {n}, {gui_key}:\n{}", g.lines().zip(t.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("GUI {a}\nTUI {b}")).collect::<Vec<_>>().join("\n"));
+    }
+    // The export is open in both: each its own path, then the same file.
+    let file = |sql: &Sql| match sql.dialog() { Some(Dialog::Export(e)) => PathBuf::from(&e.path), other => panic!("{other:?}") };
+    let (gui_file, tui_file) = (gui.window.read_with(&gui.v, |w, _| file(w.sql())).unwrap(), file(&tui.sql));
+    gui.v.simulate_keystrokes("down down enter");
+    tui_keys(&mut tui, &[(K::Down, none), (K::Down, none), (K::Enter, none)]);
+    gui.settle();
+    crate::tests::settle(&mut tui);
+    let text = std::fs::read_to_string(gui_file).unwrap();
+    assert_eq!(text.lines().next().map(str::trim_end), Some("change,id,city before,city after,total before,total after"));
+    assert_eq!((text.lines().count(), &text), (6, &std::fs::read_to_string(tui_file).unwrap()));
+}

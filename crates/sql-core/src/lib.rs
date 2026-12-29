@@ -13,6 +13,8 @@ use std::{
 };
 
 pub mod answer;
+pub mod diff;
+mod diff_tab;
 pub mod chart;
 pub mod colors;
 pub mod compare;
@@ -411,6 +413,8 @@ pub enum Command {
     NewConsole,
     /// Select the active console in the Database panel.
     LocateConsole,
+    /// Compare the shown result with another, or a step on the comparison shown.
+    Diff(diff::Step),
     /// Compare two connections' schemas, or one with a folder of `.sql` files, in Lenz Diff.
     CompareSchemas,
     /// The compare dialog's folder path is now this.
@@ -596,7 +600,9 @@ pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
     Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ChooseColors, Command::ShowPivot, Command::SortLines, Command::FoldLine, Command::ShowTheseRows, Command::ShowTable,
-    Command::KeepResult, Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
+    Command::KeepResult, Command::Diff(diff::Step::With), Command::Diff(diff::Step::Show(None)), Command::Diff(diff::Step::Show(Some(diff::Sign::Changed))), Command::Diff(diff::Step::Show(Some(diff::Sign::New))),
+    Command::Diff(diff::Step::Show(Some(diff::Sign::Gone))), Command::Diff(diff::Step::Show(Some(diff::Sign::Same))), Command::Diff(diff::Step::Match), Command::Diff(diff::Step::Under), Command::Diff(diff::Step::About),
+    Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows, Command::RevertEdits,
     Command::PreviewChanges, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
     Command::OpenTable, Command::ObjectDetails, Command::FindObject, Command::SchemaDiagram, Command::CompareData, Command::Sessions,
@@ -636,7 +642,7 @@ pub fn menu_group(command: &Command) -> &'static str {
 pub const GRID_MENU: &[Command] = &[
     Command::Copy, Command::CopyWithHeaders, Command::CopyAs, Command::ViewValue, Command::FilterByValue, Command::FilterColumn,
     Command::ClearColumnFilters, Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows,
-    Command::RevertEdits, Command::FollowReference, Command::KeepResult, Command::ExportResult, Command::AskAgent,
+    Command::RevertEdits, Command::FollowReference, Command::KeepResult, Command::Diff(diff::Step::With), Command::ExportResult, Command::AskAgent,
 ];
 
 impl Command {
@@ -783,6 +789,18 @@ impl Command {
             Command::DeleteChart => "Move Chart to Trash",
             Command::ShowTheseRows => "Show These Rows",
             Command::KeepResult => "Keep / Let Go of Result",
+            Command::Diff(step) => match step {
+                diff::Step::With => "Compare with Another Result…",
+                diff::Step::Show(None) => "Show Every Difference",
+                diff::Step::Show(Some(diff::Sign::Changed)) => "Show Changed Rows",
+                diff::Step::Show(Some(diff::Sign::New)) => "Show New Rows",
+                diff::Step::Show(Some(diff::Sign::Gone)) => "Show Gone Rows",
+                diff::Step::Show(Some(diff::Sign::Same)) => "Show Rows That Are the Same",
+                diff::Step::Next => "Show Next Kind of Difference",
+                diff::Step::Match => "Match Rows By…",
+                diff::Step::Under => "Ignore Differences Under…",
+                diff::Step::About => "How It Was Compared",
+            },
             Command::AskAgent => "Ask Agent About This",
             Command::DropAbout => "Take Back What Goes with the Prompt",
             Command::ShowAnswer => "Show Agent's Answer",
@@ -851,6 +869,9 @@ impl Command {
             Command::ObjectDetails => Some("F3 in the panel"),
             Command::FilterColumn => Some("F in the grid"),
             Command::KeepResult => Some("k in the grid"),
+            Command::Diff(diff::Step::With) => Some("d in the grid"),
+            Command::Diff(diff::Step::Next) => Some("d in the comparison"),
+            Command::Diff(diff::Step::Match) => Some("m in the comparison"),
             Command::ShowTheseRows => Some("r on the chart"),
             Command::SaveChart => Some("S on the chart"),
             Command::Dash(d) => d.key(),
@@ -886,6 +907,7 @@ impl Command {
             Command::FollowReference => Some("g"),
             Command::ExportResult => Some("e"),
             Command::KeepResult => Some("k"),
+            Command::Diff(diff::Step::With) => Some("d"),
             Command::PreviewChanges => Some("P"),
             _ => None,
         }
@@ -945,6 +967,9 @@ pub enum Dialog {
     /// Choose Schemas: "All schemas", then a row per schema of the connection, each checked when the panel shows it,
     /// then Done ([`Sql::checklist`]). Choosing a row toggles it; Done closes.
     Schemas { selected: usize, connection: String },
+    /// Match Rows By: a row per column two compared results share, checked when rows are matched by it, then what the
+    /// boxes come to ([`Sql::checklist`]).
+    MatchBy { selected: usize, by: Vec<bool> },
     /// Agent Connections: a row per connection, checked when agents reach it, then Done ([`Sql::checklist`]).
     AgentConnections { selected: usize },
     About,
@@ -1012,6 +1037,8 @@ pub enum PickKind {
     Sessions,
     /// The connections to compare the selected table's data with.
     CompareData,
+    /// The results to compare the shown one with.
+    Compared,
     /// The kinds of chart; Edit Chart… comes back after one is chosen when it asked.
     ChartKind { editing: bool },
     /// The dashboards, to add a saved chart to one.
@@ -1073,6 +1100,8 @@ pub enum PromptKind {
     Import { connection: String, table: Option<meta::TableRef> },
     /// The text a column of result `statement` must hold.
     ColumnFilter { statement: u64, column: usize },
+    /// How small a difference between numbers is none in comparison `statement`.
+    Under { statement: u64 },
     /// End session `pid` on link `link`?
     Terminate { link: u64, pid: String },
     /// A name for a new dashboard, with this chart in it.
@@ -1402,6 +1431,8 @@ pub struct Sql {
     diagramming: Option<work::Diagramming>,
     /// Compare Data on its way.
     data_compare: Option<work::DataCompare>,
+    /// What was chosen for the last comparison, with its earlier result.
+    wished: Option<(u64, diff::Wish)>,
     /// The open dashboards.
     dash: dash::Desk,
 }
@@ -1487,7 +1518,7 @@ impl Sql {
             comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None, ai: false, terminal: false,
             #[cfg(all(feature = "ai", unix))]
             desk: agent::Desk::default(),
-            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None, dash: dash::Desk::default(),
+            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None, wished: None, dash: dash::Desk::default(),
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -1640,7 +1671,7 @@ impl Sql {
         self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none() || l.ending.is_some())
             || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
             || !self.reads.is_empty() || self.applying.is_some() || self.importing.is_some() || self.pending_run.is_some()
-            || self.diagramming.is_some() || self.data_compare.is_some() || self.agent_busy() || self.dash_busy()
+            || self.diagramming.is_some() || self.data_compare.is_some() || self.diff_busy() || self.agent_busy() || self.dash_busy()
     }
 
     /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
@@ -1840,7 +1871,7 @@ impl Sql {
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
-            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. } | Dialog::AgentConnections { .. }
+            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. }
             | Dialog::Pick(_) | Dialog::Prompt(_) | Dialog::GridMenu { .. } | Dialog::Diagram(_)));
         match command {
             Command::Quit => Ok(()),
@@ -1854,7 +1885,7 @@ impl Sql {
                     (Command::MenuPick(i), _) => *i,
                     (_, Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                         | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
+                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::MatchBy { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
@@ -1874,7 +1905,7 @@ impl Sql {
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
                     Some(Dialog::RunTargets { targets, .. }) => targets.get(pick).map_or(Err("No such choice"), |_| self.run_target_ready(editor)),
-                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. }) => self.checklist(editor).filter(|(_, rows)| pick < rows.len()).map(|_| ()).ok_or("No such choice"),
+                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. }) => self.checklist(editor).filter(|(_, rows)| pick < rows.len()).map(|_| ()).ok_or("No such choice"),
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) =>
                         self.choices(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.1)).unwrap_or(Err("No such choice")),
                     _ => Err("No list is open"),
@@ -1977,7 +2008,7 @@ impl Sql {
                 self.gutters.get(&file).and_then(|g| g.at(*line)).map(|_| ()).ok_or("No statement starts on this line")
             }),
             Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
-                || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
+                || shown.and_then(|s| s.diff.as_ref()).is_some_and(|d| d.working.is_some()) || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
             Command::Stop => Err("Nothing is running"),
             Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => self.agent_ready(command, editor),
             Command::FetchMore => match shown {
@@ -1997,6 +2028,8 @@ impl Sql {
             Command::ExtendTo { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
             Command::SelectRow(row) => shown.filter(|s| *row < s.order.len() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No such row"),
             Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
+            Command::Diff(step) => self.diff_ready(*step, editor),
+            Command::ShowChart | Command::ChartResult | Command::ChooseChartKind | Command::ShowPivot if shown.is_some_and(|s| s.diff.is_some()) => Err("A comparison has no chart: show one of its results first"),
             Command::ShowChart | Command::ChartResult | Command::ChooseChartKind => {
                 let s = shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).ok_or("No result rows to chart")?;
                 if *command == Command::ShowChart && s.plot.is_some() { return Err("The chart is shown"); }
@@ -2149,8 +2182,7 @@ impl Sql {
                 Some(s) if s.kept => Ok(()),
                 Some(s) if s.rows.columns().is_empty() || s.state != State::Done => Err("Only a result with rows is kept"),
                 Some(s) => {
-                    let kept: usize = self.results.values().flat_map(|r| &r.statements).filter(|s| s.kept).map(|s| s.rows.held()).sum();
-                    if kept + s.rows.held() > statement::MAX_KEPT { Err("Kept results may take 256 MiB: close one first") } else { Ok(()) }
+                    if self.kept_bytes() + s.rows.held() > statement::MAX_KEPT { Err("Kept results may take 256 MiB: close one first") } else { Ok(()) }
                 }
             },
             Command::CollapseAll => if self.panel.shown { Ok(()) } else { Err(PANEL_HIDDEN) },
@@ -2276,13 +2308,13 @@ impl Sql {
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::RunTargets { targets, .. }) => targets.len(),
-                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. }) => self.checklist(editor.session()).map_or(0, |(_, rows)| rows.len()),
+                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. }) => self.checklist(editor.session()).map_or(0, |(_, rows)| rows.len()),
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
                 if let Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                     | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
+                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::MatchBy { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
                     = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match command {
@@ -2311,6 +2343,10 @@ impl Sql {
             Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Schemas { .. })) => {
                 if let (Command::MenuPick(i), Some(Dialog::Schemas { selected, .. })) = (&command, &mut self.dialog) { *selected = *i; }
                 self.choose_schema();
+            }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::MatchBy { .. })) => {
+                if let (Command::MenuPick(i), Some(Dialog::MatchBy { selected, .. })) = (&command, &mut self.dialog) { *selected = *i; }
+                self.choose_match(editor.session());
             }
             Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::AgentConnections { .. })) => {
                 if let (Command::MenuPick(i), Some(Dialog::AgentConnections { selected })) = (&command, &mut self.dialog) { *selected = *i; }
@@ -2654,6 +2690,7 @@ impl Sql {
             Command::DeleteChart => self.delete_chart(),
             Command::Dash(d) => self.dash_run(d, editor),
             Command::ShowTheseRows => self.with_shown(editor.session(), Statement::show_marked),
+            Command::Diff(step) => self.diff_run(step, editor.session()),
             Command::KeepResult => {
                 self.with_shown(editor.session(), |s| s.kept = !s.kept);
                 let kept = self.results(editor.session()).and_then(Results::shown).is_some_and(|s| s.kept);
@@ -2996,6 +3033,7 @@ impl Sql {
             rows.push(("Done".to_owned(), None));
             return Some(("Connections the Agent May Use".to_owned(), rows));
         }
+        if let Some(Dialog::MatchBy { by, .. }) = &self.dialog { return self.match_rows(editor, by); }
         let Some(Dialog::Schemas { connection, .. }) = &self.dialog else { return None };
         let name = self.connections.iter().find(|c| &c.id == connection)?.name.clone();
         let schemas = self.schemas_of(connection).unwrap_or_default();
@@ -3183,7 +3221,7 @@ impl Sql {
     /// The results run on connection `name` fetch no more: their cursors ended, the rows fetched stay.
     fn end_cursors(&mut self, name: &str) {
         for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()).filter(|s| s.answer.is_none()) {
-            s.rows.end();
+            s.end_rows();
             s.fetching = false;
         }
     }
@@ -3225,7 +3263,7 @@ impl Sql {
             Dialog::Export(e) => {
                 let target = export_target(&e.path, self.config.exports.as_deref()).map(|_| ());
                 let whole = if self.result_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
-                    else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
+                    else if s.diff.is_some() { Err(statement::COMPARED) } else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
                 let go = target.and_then(|()| if e.rows != Taken::Whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
                     else if let Some(why) = s.unlinked() { Err(why) }
                     else if self.result_link(editor).is_none() { Err("The result's connection is closed: run it again") }
@@ -3439,6 +3477,16 @@ impl Sql {
             match export::write(&target, e.format, &names, rows.iter().map(Vec::as_slice)) {
                 Ok(n) => {
                     self.notice = Some(format!("Exported a pivot table of {n} {} to {}", if n == 1 { "line" } else { "lines" }, target.display()));
+                    self.dialog = None;
+                }
+                Err(error) => self.notice = Some(format!("Cannot export: {error}")),
+            }
+            return;
+        }
+        if let Some((names, rows)) = self.diff_table(editor) {
+            match export::write(&target, e.format, &names, rows.iter().map(Vec::as_slice)) {
+                Ok(n) => {
+                    self.notice = Some(format!("Exported a comparison of {n} {} to {}", rows_word(n), target.display()));
                     self.dialog = None;
                 }
                 Err(error) => self.notice = Some(format!("Cannot export: {error}")),
@@ -3770,6 +3818,7 @@ impl Sql {
             self.notice = Some("Schema compare stopped".into());
             stopped = true;
         }
+        if let Some(id) = self.results(editor).and_then(Results::shown).map(|s| s.id) && self.stop_diff(id) { return; }
         if let Some((id, link, _)) = &self.exporting {
             if let Some(link) = self.links.iter().find(|l| l.serial == *link) { link.db.stop(*id..=*id); }
             self.notice = Some("Stopping the export…".into());
@@ -3796,6 +3845,7 @@ impl Sql {
     }
 
     fn apply_event(&mut self, event: Event) {
+        let event = match event { Event::Compared { statement, request, made, elapsed } => return self.diff_made(statement, request, *made, elapsed), other => other };
         let Some(event) = self.agent_event(event) else { return };
         let Some(event) = self.dash_event(event) else { return };
         let serial = match &event {
@@ -3825,7 +3875,7 @@ impl Sql {
                 });
                 return;
             }
-            Event::Woke | Event::Due => return,
+            Event::Woke | Event::Due | Event::Compared { .. } => return,
             Event::Tested { .. } => {
                 let Event::Tested { test, outcome, databases } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
@@ -3915,7 +3965,7 @@ impl Sql {
                 if all { self.fetch_next(at, statement); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke | Event::Due => {}
+            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke | Event::Due | Event::Compared { .. } => {}
             Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);
@@ -4006,7 +4056,7 @@ pub fn at_caret(statements: &[Range<usize>], caret: usize) -> Option<Range<usize
 fn value(s: &Statement) -> Option<(String, String)> {
     let (row, column) = s.cursor;
     let index = *s.order.get(row)?;
-    let value = s.rows.rows().get(index)?.get(column)?;
+    let value = if s.diff.is_some() { s.shown_value(index, column)? } else { s.rows.rows().get(index)?.get(column)? };
     let name = s.rows.columns().get(column).map_or("", |c| c.name.as_str());
     Some((format!("{name} · row {}", index + 1), value.full()))
 }

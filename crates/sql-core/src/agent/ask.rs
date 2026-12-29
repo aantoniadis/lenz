@@ -14,8 +14,8 @@ pub(super) struct About {
     words: String,
 }
 
-/// What is asked about: the connection it is of, and the lines that show it.
-struct Asked { about: About, connection: String, lines: Option<(PathBuf, (u32, u32))> }
+/// What is asked about: the connections it is of, and the lines that show it.
+struct Asked { about: About, connections: Vec<String>, lines: Option<(PathBuf, (u32, u32))> }
 
 fn fenced(sql: &str) -> String {
     let sql = sql.trim();
@@ -77,13 +77,14 @@ impl Sql {
         let at = if first == last { format!("line {}", first + 1) } else { format!("lines {}–{}", first + 1, last + 1) };
         let words = format!("They ask about this SQL, {at} of {}:\n{}{}", file.display(), fenced(&sql), failed.as_ref().map_or(String::new(), |f| format!("\n{f}")));
         let title = format!("{}{name}, {at}", if failed.is_some() { "failed statement, " } else { "" });
-        Ok(Asked { about: About { title, words }, connection: connection.id.clone(), lines: Some((file, (first, last))) })
+        Ok(Asked { about: About { title, words }, connections: vec![connection.id.clone()], lines: Some((file, (first, last))) })
     }
 
     fn asked_result(&self, editor: &Session) -> Result<Asked, &'static str> {
         let file = active_file(editor).ok_or("This file has no result yet")?;
         let connection = self.connection_of(&file).ok_or("This file has no connection")?;
         let s = self.results(editor).and_then(Results::shown).ok_or("This file has no result yet")?;
+        if let Some(diff) = &s.diff { return self.asked_diff(s, diff); }
         let name = short(&s.title(), 30);
         let rows = connection.agent_rows();
         let kept = "The user keeps this connection's rows from you, so no value is here.";
@@ -118,7 +119,34 @@ impl Sql {
         };
         // The file has the statement still, where the run read it.
         let lines = editor_text(editor).filter(|t| !s.earlier && t.get(s.range.clone()) == Some(s.sql.as_str())).map(|t| (file, lines(&t, &s.range)));
-        Ok(Asked { about: About { title, words }, connection: connection.id.clone(), lines })
+        Ok(Asked { about: About { title, words }, connections: vec![connection.id.clone()], lines })
+    }
+
+    /// A comparison goes along as its two statements, what differs in numbers, and the rows pointed at or the first.
+    fn asked_diff(&self, s: &Statement, diff: &crate::diff::Diff) -> Result<Asked, &'static str> {
+        let of = |side: &crate::diff::Side| self.connections.iter().find(|c| c.id == side.connection.0);
+        let [before, after] = &diff.sides;
+        let mut words = "They ask about a comparison of two results.".to_owned();
+        for (word, side) in [("Before", before), ("After", after)] { words += &format!("\n{word}, on the connection `{}`:\n{}", side.connection.0, fenced(&side.sql)); }
+        let key = diff.key_names();
+        words += &format!("\nOf its rows: {}. {}", diff.verdict(), if key.is_empty() { "Whole rows were matched.".to_owned() } else { format!("Rows were matched by {}.", key.join(", ")) });
+        if [before, after].into_iter().all(|side| of(side).is_some_and(Connection::agent_rows)) {
+            let (rows, columns) = s.selection();
+            // One value pointed at says little of a difference: then its rows go along from the first.
+            let lines: Vec<usize> = if rows.len() * columns.len() > 1 { s.order.get(rows).unwrap_or_default().to_vec() } else { s.order.clone() };
+            let width = s.rows.columns().len();
+            let given: Vec<String> = lines.iter().take((CELLS / width.max(1)).max(1)).map(|&r| Json::Array((0..width.min(CELLS)).map(|c| {
+                let value = s.shown_value(r, c).map_or(Json::Null, told);
+                match s.was(r, c) { Some(was) => json!({ "before": told(was), "after": value }), None => value }
+            }).collect()).to_string()).collect();
+            let names: Vec<&str> = s.rows.columns().iter().take(CELLS).map(|c| c.name.as_str()).collect();
+            let less = if given.len() < lines.len() { format!("\nThese are the first {} of {} rows.", given.len(), lines.len()) } else { String::new() };
+            words += &format!("\n{DATA}\n{{\"columns\":{},\"rows\":[\n{}]}}{less}", json!(names), given.join(",\n"));
+        } else { words += "\nThe user keeps the rows of one of these connections from you, so no value is here."; }
+        let mut connections = vec![after.connection.0.clone(), before.connection.0.clone()];
+        connections.retain(|id| self.connections.iter().any(|c| c.id == *id));
+        connections.dedup();
+        Ok(Asked { about: About { title: format!("comparison, {}", short(s.title().trim_start_matches("± "), 40)), words }, connections, lines: None })
     }
 
     fn asked_panel(&self) -> Result<Asked, &'static str> {
@@ -135,7 +163,7 @@ impl Sql {
             _ => format!("connection {}", self.connections.iter().find(|c| c.id == row.connection).map_or(row.connection.as_str(), |c| c.name.as_str())),
         };
         let words = format!("They ask about the {title}, on the connection `{}`.", row.connection);
-        Ok(Asked { about: About { title: short(&title, 48), words }, connection: row.connection.clone(), lines: None })
+        Ok(Asked { about: About { title: short(&title, 48), words }, connections: vec![row.connection.clone()], lines: None })
     }
 
     pub(crate) fn agent_ask_ready(&self, editor: &Session) -> Ready {
@@ -147,7 +175,7 @@ impl Sql {
     /// Attaches what the user points at to their next prompt, and puts them where they write it.
     pub(crate) fn agent_ask_about(&mut self, editor: &mut dyn Editor) {
         let Ok(asked) = self.asked(editor.session()) else { return };
-        if !self.agent_reaches(&asked.connection, editor.session()) { self.agent_reach_toggle(&asked.connection, editor.session()); }
+        for id in &asked.connections { if !self.agent_reaches(id, editor.session()) { self.agent_reach_toggle(id, editor.session()); } }
         self.desk.about = Some(asked.about);
         self.area = Area::Editor;
         editor.dispatch(Code::PointAgent(asked.lines));

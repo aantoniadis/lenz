@@ -129,6 +129,25 @@ tabs with its rows, sort, filter and chart, so an earlier answer can be looked a
 fetches no more rows and its cells are not edited. The same command lets it go; its × or closing the file ends it. Kept
 results take 256 MiB together at most, and nothing of them is written to disk.
 
+### Comparing two results
+
+Does the rewritten query give the same rows? Keep a result (`k`), change the query or the data, run again and press `d`: a tab
+of its own shows what is different, or **Same**. With one kept result it is the one compared; otherwise Lenz lists every
+other result, those of other files and connections too, so Staging compares with Production. The one that ran first is *before*.
+
+- **Each row has a sign**: `~` changed, `+` new, `−` gone. A changed cell shows `120 → 135`; press `v` on it for both values and the
+  difference. Rows that are the same are hidden at first.
+- **The line above** counts each kind. Click a count (`d` goes through them) to see those rows alone, again for all of them.
+- **Rows are matched** by the primary key, else an id both have, else the first columns that name each row once, else as whole
+  rows; order never matters. Click **Matched by…** (`m`) to choose the columns. A key that is there twice is told.
+- **Columns are matched by name.** Those that only one result has are counted, and named in **How It Was Compared** (F7).
+- Values are compared as values: `1.0` and `1.00` are the same number, and NULL is not empty text. **Ignore Differences Under…**
+  leaves out small ones, such as 0.01.
+
+It compares the rows fetched and says so when there are more. Sort, filter, Copy, **Export** (each changed column before and after)
+and **Ask Agent About This** work on it; the agent gets values only when both connections let it see rows. Large results
+are compared in the background, and Stop ends that.
+
 ### Pivot tables
 
 `p` in the results, or the table icon among the kinds, turns the rows into totals: say countries down, order states across, and

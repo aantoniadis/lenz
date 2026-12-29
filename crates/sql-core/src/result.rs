@@ -206,6 +206,11 @@ impl Rows {
         Self { columns, ..Self::default() }
     }
 
+    /// Columns without rows of their own, their values' `counts` as another's: a comparison's.
+    pub(crate) fn headed(columns: Vec<Column>, counts: Vec<[usize; 5]>) -> Self { Self { columns, counts, ..Self::default() } }
+    /// Column `i`'s fetched integers, reals, texts, blobs and booleans.
+    pub(crate) fn counts(&self, i: usize) -> [usize; 5] { self.counts.get(i).copied().unwrap_or_default() }
+
     pub fn columns(&self) -> &[Column] { &self.columns }
     pub fn rows(&self) -> &[Vec<Value>] { &self.rows }
     pub fn len(&self) -> usize { self.rows.len() }
@@ -351,13 +356,20 @@ fn passes(value: &Value, filter: &str) -> bool {
 impl View {
     /// The fetched rows in this view's order, as indices.
     pub fn order(&self, rows: &Rows) -> Vec<usize> {
-        let filter = self.filter.to_lowercase();
         let shown = |r: usize| self.only.as_ref().is_none_or(|o| u32::try_from(r).is_ok_and(|r| o.rows.binary_search(&r).is_ok()));
-        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| shown(r)).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter)))
-            .filter(|&r| self.columns.iter().all(|(c, f)| rows.rows[r].get(*c).is_some_and(|v| passes(v, f)))).collect();
+        self.order_of((0..rows.len()).filter(|&r| shown(r)), rows.columns.len(), |r, c| rows.rows[r].get(c), |_, _| None)
+    }
+
+    /// As [`View::order`], of `lines` whose values `value` gives, `width` of each; `was` gives an earlier value shown
+    /// beside one, which a filter finds too.
+    pub(crate) fn order_of<'a>(&self, lines: impl Iterator<Item = usize>, width: usize, value: impl Fn(usize, usize) -> Option<&'a Value>, was: impl Fn(usize, usize) -> Option<&'a Value>) -> Vec<usize> {
+        let filter = self.filter.to_lowercase();
+        let holds = |v: &Value| *v != Value::Null && v.display().to_lowercase().contains(&filter);
+        let mut order: Vec<usize> = lines.filter(|&r| filter.is_empty() || (0..width).any(|c| value(r, c).is_some_and(holds) || was(r, c).is_some_and(holds)))
+            .filter(|&r| self.columns.iter().all(|(c, f)| value(r, *c).is_some_and(|v| passes(v, f)) || was(r, *c).is_some_and(|v| passes(v, f)))).collect();
         if let Some((column, ascending)) = self.sort {
             order.sort_by(|&a, &b| {
-                let (x, y) = (rows.rows[a].get(column).unwrap_or(&Value::Null), rows.rows[b].get(column).unwrap_or(&Value::Null));
+                let (x, y) = (value(a, column).unwrap_or(&Value::Null), value(b, column).unwrap_or(&Value::Null));
                 let o = x.compare(y);
                 if ascending { o } else { o.reverse() }
             });

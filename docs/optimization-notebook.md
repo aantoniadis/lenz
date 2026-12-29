@@ -4,6 +4,24 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Lenz SQL: comparing two results — 2026-12-29
+
+200,000 rows of 12 columns against as many in the reverse order with 4,000 changed; release build of `sql-core`, five runs each,
+same container as the entry below. Raw output in the ignored `perf-results/`.
+
+| Rows matched | Median (range) |
+| --- | ---: |
+| By itself: finds the key first | 271 (258–280) ms |
+| By `id` | 237 (223–242) ms |
+| By three columns | 276 (267–278) ms |
+| As whole rows | 219 (211–221) ms |
+| By `id`, differences under 0.5 left out | 240 (234–300) ms |
+
+- **Kept: off the UI thread above 20,000 rows of both together.** Under that it is made at once, so a small one never shows as running.
+- **Kept: the two results are shared, not copied.** A comparison adds 12 bytes a row. The cost: fetching more rows into a
+  result while a comparison shares it copies those rows once.
+- **Not measured:** native macOS and Windows.
+
 ## Lenz SQL: pivot tables — 2026-12-29
 
 Computing a pivot beside charts of the same rows: 200,000 rows of 12 columns, release build of `sql-core`, the medians of three

@@ -186,7 +186,10 @@ impl Sql {
                 let r = &mut self.dash.readings[at];
                 let s = r.sent.as_mut()?;
                 let mut keep = !r.dropped && s.page(columns, rows, more, changes, elapsed);
-                if keep && held + s.rows.held() > MOST { (s.rows.truncated, s.rows.more, keep) = (true, false, false); }
+                if keep && held + s.rows.held() > MOST {
+                    let rows = Arc::make_mut(&mut s.rows);
+                    (rows.truncated, rows.more, keep) = (true, false, false);
+                }
                 if keep {
                     (s.fetching, s.fetch) = (true, fetch);
                     seat.db.fetch(statement, fetch);

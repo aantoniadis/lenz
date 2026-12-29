@@ -3,10 +3,12 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use crate::{Command, answer::{ANSWERED, Answer}, chart::{Chart, Plot}, export, mark::Marked, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
+use crate::{Command, answer::{ANSWERED, Answer}, chart::{Chart, Plot}, diff::Diff, export, mark::Marked, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
 
 /// Why a result kept through a run of its file cannot reach its table or fetch.
 pub(crate) const EARLIER: &str = "Kept from an earlier run";
+/// Why a comparison cannot do what a statement's own result does.
+pub(crate) const COMPARED: &str = "This is a comparison: show one of its results first";
 /// The memory a window's kept results take together at most.
 pub(crate) const MAX_KEPT: usize = 256 << 20;
 
@@ -22,7 +24,8 @@ pub struct Statement {
     pub range: std::ops::Range<usize>,
     pub sql: String,
     pub state: State,
-    pub rows: Rows,
+    /// Shared with the comparisons made of them.
+    pub rows: Arc<Rows>,
     pub view: View,
     /// The fetched rows in the view's order, as indices; kept current with the rows and the view.
     pub order: Vec<usize>,
@@ -66,6 +69,11 @@ pub struct Statement {
     pub at: Instant,
     /// What an agent said of it, when it is an agent's.
     pub answer: Option<Box<Answer>>,
+    /// The two results it compares, when it is a comparison: its rows are lines of this, and [`Statement::rows`] has
+    /// its columns alone.
+    pub diff: Option<Box<Diff>>,
+    /// Its table's primary key, as columns of it, kept when nothing reaches its table any more.
+    pub(crate) key: Vec<usize>,
     /// The chart the lines above it in its file hold, which it draws.
     pub saved: Option<Box<Saved>>,
     /// Its text in the file, where values were put in for its parameters.
@@ -85,14 +93,15 @@ pub enum State {
 
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String, at: Instant) -> Self {
-        Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None, saved: None, written: None }
+        Self { id, range, sql, state: State::Queued, rows: Arc::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
+            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None, diff: None, key: Vec::new(), saved: None, written: None }
     }
 
     /// Its file runs again while it is kept: its rows, view and chart stay, and nothing reaches its table any more.
     pub(crate) fn outlive(&mut self) {
         self.earlier = true;
-        self.rows.end();
+        self.key = self.primary_key();
+        self.end_rows();
         (self.fetching, self.fetch_all) = (false, false);
         (self.edit, self.edit_error) = (None, Some(EARLIER));
         if !self.edits.is_empty() || self.edits.typing.is_some() {
@@ -101,16 +110,29 @@ impl Statement {
         }
     }
 
+    /// No more rows come: those fetched stay.
+    pub(crate) fn end_rows(&mut self) {
+        // Rows a comparison shares are not copied for nothing.
+        if self.rows.more { Arc::make_mut(&mut self.rows).end(); }
+    }
+
+    /// The columns that are its table's primary key, when it shows the whole of it.
+    pub(crate) fn primary_key(&self) -> Vec<usize> {
+        let Some(e) = &self.edit else { return self.key.clone() };
+        let key: Vec<usize> = (0..self.rows.columns().len()).filter(|c| matches!(self.column_role(*c), Some(Role::Key(_)))).collect();
+        if key.len() == e.info.primary_key.len() { key } else { Vec::new() }
+    }
+
     /// Its first page (with `columns`) or a later one; whether more can be fetched and held.
     pub(crate) fn page(&mut self, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration) -> bool {
         if let Some(columns) = columns {
-            self.rows = Rows::new(columns);
+            self.rows = Arc::new(Rows::new(columns));
             (self.state, self.elapsed, self.changes) = (State::Done, Some(elapsed), changes);
         } else {
             self.fetched = Some(self.fetched.unwrap_or_default() + elapsed);
             self.fetching = false;
         }
-        let keep = self.rows.add(rows, more);
+        let keep = Arc::make_mut(&mut self.rows).add(rows, more);
         self.reorder();
         keep
     }
@@ -118,7 +140,7 @@ impl Statement {
     /// A fetch that failed or was stopped: the rows fetched stay. What to say of it.
     pub(crate) fn fetch_failed(&mut self, error: &str) -> String {
         (self.fetching, self.fetch_all) = (false, false);
-        self.rows.end();
+        self.end_rows();
         match crate::restarted(error) {
             Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
             None if error.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
@@ -127,11 +149,11 @@ impl Statement {
     }
 
     /// Why what needs the session of the user's own run cannot reach its table, if not.
-    pub(crate) fn unlinked(&self) -> Option<&'static str> { if self.earlier { Some(EARLIER) } else { self.answer.as_ref().map(|_| ANSWERED) } }
+    pub(crate) fn unlinked(&self) -> Option<&'static str> { if self.diff.is_some() { Some(COMPARED) } else if self.earlier { Some(EARLIER) } else { self.answer.as_ref().map(|_| ANSWERED) } }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
     pub(crate) fn reorder(&mut self) {
-        self.order = self.view.order(&self.rows);
+        self.order = match &self.diff { Some(diff) => diff.order(&self.view), None => self.view.order(&self.rows) };
         // Rows to insert follow the fetched ones, whatever the order.
         self.order.extend(self.rows.len()..self.rows.len() + self.edits.added.len());
         self.cursor.0 = self.cursor.0.min(self.order.len().saturating_sub(1));
@@ -164,13 +186,27 @@ impl Statement {
 
     /// The value fetched row `row` shows in column `column`: an edit staged on it, else as fetched.
     pub fn shown_value(&self, row: usize, column: usize) -> Option<&Value> {
+        if let Some(diff) = &self.diff { return diff.value(row, column); }
         if let Some(added) = row.checked_sub(self.rows.len()) { return self.edits.added.get(added)?.get(column); }
         self.edits.cells.get(&(row, column)).or_else(|| self.rows.rows().get(row)?.get(column))
     }
 
+    /// The value a comparison's changed cell had before, shown as `before → after`.
+    pub fn was(&self, row: usize, column: usize) -> Option<&Value> { self.diff.as_ref()?.was(row, column) }
+
+    /// What fetched row `row` holds in `column` as a value to copy: a changed cell has both of its values.
+    pub(crate) fn copied_value(&self, row: usize, column: usize) -> Option<std::borrow::Cow<'_, Value>> {
+        let value = self.shown_value(row, column)?;
+        Some(match self.was(row, column) { Some(was) => std::borrow::Cow::Owned(Value::Text(format!("{} → {}", was.display(), value.display()))), None => std::borrow::Cow::Borrowed(value) })
+    }
+
+    /// What it is, in full, for its tab under the pointer: its text on one line, or the results it compares.
+    pub fn tip(&self) -> String { if self.diff.is_some() { self.title() } else { self.sql.split_whitespace().collect::<Vec<_>>().join(" ") } }
+
     /// The tab's title: an answer's, its table's name for a plain SELECT of one table, else its text on one line.
     pub fn title(&self) -> String {
         if let Some(answer) = &self.answer { return format!("{} {}", answer.mark, answer.title); }
+        if let Some(diff) = &self.diff { return diff.title(); }
         if let Some(saved) = self.saved.as_ref().filter(|s| !s.title.is_empty()) { return saved.title.clone(); }
         if let Some(source) = &self.source { return source.table.name().to_owned(); }
         self.sql.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -304,6 +340,7 @@ impl Statement {
 
     /// How fetched row `row`'s cell in `column` shows its staged edit.
     pub fn mark(&self, row: usize, column: usize) -> Mark {
+        if let Some(diff) = &self.diff { return diff.mark(row, column); }
         if row >= self.rows.len() { Mark::Added } else if self.edits.deleted.contains(&row) { Mark::Deleted }
         else if self.edits.cells.contains_key(&(row, column)) { Mark::Edited } else { Mark::None }
     }
@@ -335,7 +372,7 @@ impl Statement {
     pub fn copy_text(&self, headers: bool) -> String {
         let (rows, columns) = self.selection();
         let columns = columns.start..columns.end.min(self.rows.columns().len());
-        let cell = |r: usize, c: usize| self.order.get(r).and_then(|&r| self.rows.rows().get(r)?.get(c)).map_or(String::new(), export::text);
+        let cell = |r: usize, c: usize| self.order.get(r).and_then(|&r| if self.diff.is_some() { self.copied_value(r, c) } else { self.rows.rows().get(r)?.get(c).map(std::borrow::Cow::Borrowed) }).map_or(String::new(), |v| export::text(&v));
         if !headers && rows.len() == 1 && columns.len() == 1 { return cell(rows.start, columns.start); }
         let field = |text: String| export::field(&text, '\t');
         let names = headers.then(|| columns.clone().map(|c| field(self.rows.columns()[c].name.clone())).collect::<Vec<_>>().join("\t"));
@@ -351,6 +388,10 @@ impl Statement {
 
     /// The line under the result: rows, its client time, and later fetches.
     pub fn summary(&self) -> String {
+        if let Some(diff) = self.diff.as_ref().filter(|_| self.state == State::Done) {
+            let stats = self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));
+            return diff.summary(self.order.len(), !self.view.columns.is_empty() || !self.view.filter.is_empty()) + &stats;
+        }
         let time = self.elapsed.map(seconds).unwrap_or_default();
         let fetched = self.fetched.map(|f| format!(" + fetched in {}", seconds(f))).unwrap_or_default();
         match &self.state {

@@ -126,6 +126,7 @@ impl Sql {
                 ("Chart Kind".to_owned(), rows)
             }
             PickKind::Sessions | PickKind::CompareData => self.pick_extra(p.kind)?,
+            PickKind::Compared => ("Compare With".to_owned(), self.rival_rows(editor)),
             PickKind::Colors(_) | PickKind::Ink { .. } => self.pick_colors(p, editor)?,
             PickKind::Dashboards | PickKind::DashCharts | PickKind::DashEvery => {
                 let (title, rows) = self.dash_rows(p.kind, &p.filter)?;
@@ -173,6 +174,7 @@ impl Sql {
                 self.apply(Command::ChartKind(kind), editor);
             }
             PickKind::Colors(_) | PickKind::Ink { .. } => self.choose_color(&p, editor),
+            PickKind::Compared => self.choose_rival(p.selected, editor.session()),
             // Enter cancels the selected session's query; the list stays.
             PickKind::Sessions => self.session_action(false),
             PickKind::CompareData => {
@@ -192,7 +194,7 @@ impl Sql {
         let table = s.source.as_ref().map_or_else(|| "result".to_owned(), |src| src.table.sql.clone());
         let written = export::Writer::new(Vec::new(), format, &names, &table).and_then(|mut w| {
             for r in rows.filter_map(|r| s.order.get(r).copied()) {
-                let values: Vec<_> = columns.clone().map(|c| s.shown_value(r, c).cloned().unwrap_or(crate::result::Value::Null)).collect();
+                let values: Vec<_> = columns.clone().map(|c| s.copied_value(r, c).map_or(crate::result::Value::Null, std::borrow::Cow::into_owned)).collect();
                 w.row(&values)?;
             }
             w.finish()
@@ -248,6 +250,7 @@ impl Sql {
                 if name.is_empty() { return Err("Give the chart a name"); }
                 match self.chart_file(file, name) { None => Err("Its connection is gone"), Some(f) if f.exists() => Err("There is a chart of this name"), Some(_) => Ok(()) }
             }
+            PromptKind::Under { .. } => Self::under_ready(p.fields.first().map_or("", |f| f.value.as_str())),
             PromptKind::ColumnFilter { .. } | PromptKind::Terminate { .. } => Ok(()),
             PromptKind::NewDashboard { .. } | PromptKind::DashText { .. } | PromptKind::DashValues { .. } => self.dash_prompt_ready(p),
             PromptKind::Import { connection, table } => {
@@ -279,6 +282,7 @@ impl Sql {
             }
             PromptKind::SaveChart { file, statement } => self.save_chart(&file, statement, p.fields.first().map_or("", |f| f.value.trim())),
             PromptKind::Import { connection, table } => self.start_import(&connection, table, &p.fields),
+            PromptKind::Under { statement } => self.set_under(statement, p.fields.first().map_or("", |f| f.value.as_str())),
             PromptKind::ColumnFilter { statement, column } => {
                 let text = p.fields.first().map_or(String::new(), |f| f.value.trim().to_owned());
                 if let Some(s) = self.results.values_mut().flat_map(|r| r.statements.iter_mut()).find(|s| s.id == statement) {

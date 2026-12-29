@@ -53,6 +53,8 @@ pub enum Event {
     Read { connection: u64, request: u64, tables: Result<Vec<Table>, String> },
     /// Time passed that nobody waits on: the core looks for sessions to close.
     Woke,
+    /// The comparison in result `statement`, numbered `request`, is made.
+    Compared { statement: u64, request: u64, made: Box<crate::diff::Made>, elapsed: Duration },
     /// A dashboard may be due to be read again.
     Due,
     /// A writable connection's transaction is now `tx`: sent before the Page or Failed of the statement that changed

@@ -172,6 +172,7 @@ for memory, workload scope and unverified platforms.
   completion from the schema; the **Database panel** lists connections, their consoles and their schema.
 - **Results** as a table of 500-row pages with sort, filter, rectangle selection and tab-separated copy; twelve kinds of
   chart, pivot tables among them; export to CSV, TSV, JSON or JSON Lines; per-connection query history.
+- **Compare two results**: keep one, change the query, run again, and see which rows changed, are new or are gone.
 - **Dashboards** of saved charts, read together: point at a date and every chart marks it, click a bar and the others filter
   by it. Charts and dashboards are text files you can keep in git.
 - **Your agent**, Claude Code or pi, answers questions about the data with a chart beside its SQL, or makes a dashboard. It

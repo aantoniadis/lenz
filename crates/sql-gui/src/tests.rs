@@ -12,6 +12,7 @@ mod chart_bench;
 #[cfg(all(feature = "ai", unix))]
 mod agent;
 mod dash;
+mod diff;
 mod extras;
 mod fields;
 mod pivot;

@@ -233,6 +233,10 @@ _Avoid_: widget, visualization, question
 A chart kind that is a table: totals of the fetched rows by one to three columns down the side and one across the top.
 _Avoid_: cross-tab, matrix, summary table
 
+**Comparison**:
+A result tab with the rows that differ between two results already fetched, one before and one after.
+_Avoid_: diff (that is Lenz Diff's), Compare Data (that is two whole tables), Compare Schemas
+
 **Dashboard**:
 A page of **Saved Charts** read together, with what is pointed at or picked in one shown in all.
 _Avoid_: report, board (that is its code's name)

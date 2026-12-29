@@ -202,7 +202,7 @@ impl Board {
     }
 
     /// Gives every chart read with `key` its rows, or why there are none.
-    pub(crate) fn arrived(&mut self, key: (&str, &str), read: Result<&Rows, &str>, id: u64, at: Instant) {
+    pub(crate) fn arrived(&mut self, key: (&str, &str), read: Result<&Arc<Rows>, &str>, id: u64, at: Instant) {
         for cell in self.cells.iter_mut().filter(|c| c.source.as_ref().is_some_and(|s| s.key() == key)) {
             cell.reading = false;
             match read {
