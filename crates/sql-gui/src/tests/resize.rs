@@ -131,12 +131,14 @@ fn the_chart_bar_resizes_from_its_edge_resets_on_a_double_click_and_hides_from_t
 fn drawn_icons() -> Vec<char> {
     use lenz_content::find::FindOption;
     use lenz_gpui::find::Control;
-    let panel = ['\u{eaf7}', '\u{ea83}', '\u{eae9}', '\u{eace}', '\u{ea8b}', '\u{ebb7}', '\u{ea70}', '\u{ea90}', '\u{eb8d}', '\u{eab0}', '\u{ea8f}',
-        '\u{ea91}', '\u{eae8}', '\u{eb5f}', '\u{ea60}'];
+    // The panel's from its source, so a row added there cannot be left out here.
+    let panel: Vec<char> = include_str!("../../../sql-core/src/panel.rs").split("#[cfg(test)]").next().unwrap_or("").split("'\\u{").skip(1).filter_map(|s| char::from_u32(u32::from_str_radix(s.split('}').next()?, 16).ok()?))
+        .filter(|c| ('\u{e000}'..'\u{f8ff}').contains(c)).collect();
+    assert!(panel.contains(&'\u{eacd}') && panel.len() > 15, "{panel:?}");
     let controls = [Control::Option(FindOption::Case), Control::Option(FindOption::Word), Control::Option(FindOption::Regex), Control::Previous,
         Control::Next, Control::InSelection, Control::Close, Control::PreserveCase, Control::Replace, Control::ReplaceAll];
     let find = controls.iter().map(|c| c.glyph(false).0).chain([Control::ToggleReplace.glyph(true).0, Control::ToggleReplace.glyph(false).0]);
-    let pane = [crate::chart::TABLE, crate::chart::CHART, crate::glyphs::EXPORT].into_iter().chain(crate::chart::KINDS.iter().map(|(_, g)| *g));
+    let pane = [crate::chart::TABLE, crate::chart::CHART, crate::glyphs::EXPORT].into_iter().chain(sql_core::chart::Kind::ALL.map(crate::chart::kind_glyph));
     panel.into_iter().chain(find).chain(pane).chain(crate::EDIT_GLYPH.chars()).chain(crate::glyphs::ALL.iter().copied()).collect()
 }
 
@@ -150,8 +152,8 @@ fn every_icon_the_window_draws_is_in_the_embedded_font() {
     let font = skrifa::FontRef::new(LENZ_ICONS).expect("a font");
     let missing: Vec<char> = drawn_icons().into_iter().filter(|g| font.charmap().map(*g).is_none()).collect();
     assert!(missing.is_empty(), "{missing:?}");
-    let kinds: std::collections::BTreeSet<char> = crate::chart::KINDS.iter().map(|(_, g)| *g).collect();
-    assert_eq!(kinds.len(), 4, "a glyph of its own for each kind");
+    let kinds: std::collections::BTreeSet<char> = sql_core::chart::Kind::ALL.map(crate::chart::kind_glyph).into_iter().collect();
+    assert_eq!(kinds.len(), sql_core::chart::Kind::ALL.len(), "a glyph of its own for each kind");
 }
 
 /// On the Linux text system itself, with no installed fonts but a text face, Lenz Icons resolves as a font of its own

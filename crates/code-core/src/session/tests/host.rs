@@ -11,7 +11,7 @@ fn orders() -> Arc<Catalog> {
 }
 
 fn sql_host() -> Host {
-    Host { hidden_groups: vec![CommandGroup::Git, CommandGroup::Metadata, CommandGroup::Dialect, CommandGroup::Terminal], hidden: vec![CommandId::About], plain: true, panel: false }
+    Host { hidden_groups: vec![CommandGroup::Git, CommandGroup::Metadata, CommandGroup::Dialect, CommandGroup::Terminal], hidden: vec![CommandId::About], plain: true, panel: false, ..Default::default() }
 }
 
 /// A project with two SQL files, its first open.
@@ -86,7 +86,7 @@ fn no_page_under_a_host() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, _) = consoles(d.path());
     assert!(s.disabled(CommandId::LanguageTools).is_none() && !s.state().hidden(CommandId::LanguageTools));
-    s.dispatch(Command::SetHost(Some(Host { hidden_groups: vec![], hidden: vec![], plain: true, panel: false })));
+    s.dispatch(Command::SetHost(Some(Host { hidden_groups: vec![], hidden: vec![], plain: true, panel: false, #[cfg(all(feature = "ai", unix))] agents: None })));
     for id in [CommandId::LanguageTools, CommandId::InstallMissing] {
         assert!(s.state().hidden(id) && s.disabled(id).is_some());
         assert!(matches!(s.action(id), crate::actions::CatalogAction::Disabled(_)));

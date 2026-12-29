@@ -12,15 +12,27 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod answer;
+pub mod diff;
+mod diff_tab;
 pub mod chart;
+pub mod colors;
 pub mod compare;
 pub mod connections;
 pub mod consoles;
+pub mod dash;
+pub mod dates;
+#[cfg(all(feature = "ai", unix))]
+pub mod agent;
+#[cfg(not(all(feature = "ai", unix)))]
+#[path = "agent_none.rs"]
+mod agent;
 pub mod db;
 pub mod duckdb;
 pub mod export;
 mod extras;
 pub mod format;
+pub mod group;
 mod gutter;
 pub mod highlight;
 pub mod history;
@@ -29,13 +41,16 @@ pub mod meta;
 pub mod layout;
 pub mod panel;
 pub mod params;
+pub mod pivot;
 pub mod postgres;
 pub mod result;
-pub mod secrets;
+pub mod saved;
+mod secrets;
 pub mod split;
 pub mod snippets;
 pub mod sqlite;
 pub mod ssh;
+pub mod mark;
 pub mod statement;
 pub mod table;
 pub mod targets;
@@ -75,13 +90,13 @@ impl Editor for Session {
 }
 
 /// What Lenz SQL keeps of Lenz Code's view: editing, find, files, tabs, splits, themes, keymaps, Vim and completion.
-/// Version control, language servers, Lenz Code's own SQL dialect and metadata, its terminal, tests, project tabs,
-/// CSV and Markdown tools and its About are hidden from both menus and keys, as are its status items. So are the AI
-/// features and their setting: they ask about a project folder, and Lenz SQL opens none.
+/// Version control, language servers, Lenz Code's own SQL dialect and metadata, the user's shells, tests, project
+/// tabs, CSV and Markdown tools and its About are hidden from both menus and keys, as are its status items. The agents'
+/// panel stays, with tools of Lenz SQL's own ([`agent`]).
 pub fn host() -> code_core::host::Host {
     use code_core::actions::CommandGroup as G;
     let mut host = code_core::host::Host {
-        hidden_groups: vec![G::Terminal, G::Git, G::Run, G::Debug, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
+        hidden_groups: vec![G::Git, G::Run, G::Debug, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
             G::Annotations, G::Branches, G::GitCompare, G::Changes, G::Projects, G::CodeNavigation],
         hidden: vec![CommandId::About, CommandId::OpenFolder, CommandId::OpenRecent, CommandId::OpenFolderInProjectTab, CommandId::CloseProjectTab,
             CommandId::NewWindow, CommandId::FolderTrust, CommandId::TrustProjectTools, CommandId::UntrustProjectTools, CommandId::MarkdownSource,
@@ -94,8 +109,23 @@ pub fn host() -> code_core::host::Host {
             CommandId::CompareSelected, CommandId::FoldersFirst, CommandId::AlwaysSelectOpenedFile, CommandId::AllByName, CommandId::RunExplorerTests],
         plain: true,
         panel: true,
+        #[cfg(all(feature = "ai", unix))]
+        agents: None,
     };
-    host.hidden.extend(CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures));
+    #[cfg(all(feature = "ai", unix))]
+    {
+        use CommandId as C;
+        // Its panel and the commands that start an agent; canvases and walkthroughs are of code.
+        let kept = [C::StartClaudeCode, C::StartPi, C::StartAgent, C::ShowAgentPanel, C::MoveAgentPanel, C::AgentPanelLeft, C::AgentPanelRight, C::AgentPanelBottom,
+            C::WidenAgentPanel, C::NarrowAgentPanel, C::FocusAgent];
+        host.hidden.extend(CommandId::ALL.into_iter().filter(|id| id.is_ai() && !kept.contains(id)));
+        host.agents = Some(agent::offered());
+    }
+    #[cfg(not(all(feature = "ai", unix)))]
+    {
+        host.hidden_groups.push(G::Terminal);
+        host.hidden.extend(CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures));
+    }
     host
 }
 
@@ -129,6 +159,9 @@ pub struct Config {
     pub compare: PathBuf,
     /// This executable, beside which Lenz Diff is found; the terminal app opens Lenz Diff's terminal app.
     pub exe: Option<PathBuf>,
+    /// For adapter tests: a folder to keep AI Features' files in, which turns them on, and Claude Code's program there.
+    #[cfg(all(feature = "test-support", feature = "ai", unix))]
+    pub claude: Option<(PathBuf, PathBuf)>,
     pub terminal: bool,
 }
 
@@ -167,6 +200,8 @@ impl Config {
             snippets: config.as_ref().map(|d| d.join("snippets.json")),
             compare: at(&cache, "compare"),
             exe: std::env::current_exe().and_then(std::fs::canonicalize).ok(),
+            #[cfg(all(feature = "test-support", feature = "ai", unix))]
+            claude: None,
             terminal: false,
         }
     }
@@ -251,10 +286,37 @@ pub enum Command {
     ShowTable,
     /// The shown chart drawn as this kind.
     ChartKind(chart::Kind),
+    /// Opens the list of chart kinds.
+    ChooseChartKind,
     /// The shown chart's X column.
     ChartX(usize),
     /// The shown chart's column whose values split its rows into series, or none.
     ChartSeries(Option<usize>),
+    /// How the chart's rows at one place become one value.
+    ChartValue(chart::Measure),
+    /// Groups the chart's dates by a calendar period, or not.
+    ChartBy(Option<dates::Period>),
+    /// Orders a bar chart's categories.
+    ChartSort(chart::Sort),
+    /// Draws a bar chart's greatest categories, the rest as one, or all of them.
+    ChartTop(Option<usize>),
+    /// How the chart's series share a place.
+    ChartStack(chart::Stack),
+    ChartColors(colors::Colors),
+    /// The colour of the shown chart's series, bars or slice named so; `None`: the palette's.
+    ChartInk { part: String, hue: Option<colors::Hue> },
+    /// The palettes and the parts of the shown chart, in a list.
+    ChooseColors,
+    /// The colours for part `0` of the shown chart, in a list.
+    ChooseInk(usize),
+    /// The shown result as a pivot table.
+    ShowPivot,
+    /// Changes a setting only a pivot table has.
+    Pivot(pivot::Set),
+    /// Closes the marked line of the pivot table over the ones inside it, or opens it.
+    FoldLine,
+    /// Orders the pivot table's lines by the marked column: the greatest first, then the least, then by name.
+    SortLines,
     /// Plot this column on the shown chart, or stop plotting it.
     ChartY(usize),
     /// Write the shown result to a file.
@@ -352,6 +414,8 @@ pub enum Command {
     NewConsole,
     /// Select the active console in the Database panel.
     LocateConsole,
+    /// Compare the shown result with another, or a step on the comparison shown.
+    Diff(diff::Step),
     /// Compare two connections' schemas, or one with a folder of `.sql` files, in Lenz Diff.
     CompareSchemas,
     /// The compare dialog's folder path is now this.
@@ -427,8 +491,40 @@ pub enum Command {
     GridMenu { row: usize, column: usize },
     /// Close the active file's result tab at this index.
     CloseResult(usize),
+    /// Mark places on the shown chart, or none.
+    MarkChart(Option<mark::Marked>),
+    /// Move the chart's mark by an arrow key; `extend` moves one end of it.
+    MoveMark { to: GridMove, extend: bool },
+    /// Keep the shown chart with its statement as a file of the connection's charts: asks for its name.
+    SaveChart,
+    /// What a dashboard can do.
+    Dash(dash::Dash),
+    /// Move the selected saved chart's file to the trash.
+    DeleteChart,
+    /// The table with only the rows behind the chart's mark; the chart comes back with its mark.
+    ShowTheseRows,
+    /// Keep the shown result through later runs of its file, or let it go.
+    KeepResult,
     /// Show page `i` of the open paged dialog (Object Details, a plan, pending changes).
     ShowPage(usize),
+    /// Stop the queries agents run, and the ones that wait.
+    StopAgentQuery,
+    /// Let agents read the files of the folder one asked for last.
+    AllowFolder,
+    /// Which connections agents reach, as a checklist: the active one at first.
+    AgentConnections,
+    /// Ask Agent About This: the statement, cells, chart or table with the keys goes along with the next prompt.
+    AskAgent,
+    /// Take back what Ask Agent About This attached.
+    DropAbout,
+    /// Adds the panel's connection, or the active one, to those agents reach, or takes it from them.
+    ToggleAgentConnection,
+    /// Show the target connection's rows to agents, or keep them.
+    AgentRows,
+    /// Bring the agents' answers that wait to the front.
+    ShowAnswer,
+    /// The shown answer's title, assumptions and SQL, and the queries the agent ran before it.
+    AboutAnswer,
     /// Collapse every node of the Database panel but the connections.
     CollapseAll,
     /// A new row in the shown result's table, its values typed then inserted on Apply.
@@ -504,7 +600,9 @@ pub enum Move {
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql,
     Command::FetchMore, Command::FetchAll, Command::CountRows, Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
-    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ShowTable,
+    Command::FilterColumn, Command::FilterByValue, Command::ClearColumnFilters, Command::ShowChart, Command::ChartResult, Command::ChooseChartKind, Command::ChooseColors, Command::ShowPivot, Command::SortLines, Command::FoldLine, Command::ShowTheseRows, Command::ShowTable,
+    Command::KeepResult, Command::Diff(diff::Step::With), Command::Diff(diff::Step::Show(None)), Command::Diff(diff::Step::Show(Some(diff::Sign::Changed))), Command::Diff(diff::Step::Show(Some(diff::Sign::New))),
+    Command::Diff(diff::Step::Show(Some(diff::Sign::Gone))), Command::Diff(diff::Step::Show(Some(diff::Sign::Same))), Command::Diff(diff::Step::Match), Command::Diff(diff::Step::Under), Command::Diff(diff::Step::About),
     Command::ExportResult, Command::MaximizeResults, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows, Command::RevertEdits,
     Command::PreviewChanges, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
@@ -513,9 +611,12 @@ pub const MENU: &[Command] = &[
     Command::NewConsole, Command::LocateConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::CompareSchemas,
     Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::Connect, Command::Disconnect, Command::ConnectionProblem, Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback, Command::Reload,
-    Command::History, Command::Snippets, Command::SaveSnippet,
+    Command::History, Command::Snippets, Command::SaveSnippet, Command::SaveChart, Command::Dash(dash::Dash::AddTo), Command::Dash(dash::Dash::New),
     Command::About, Command::Quit,
 ];
+
+/// The commands about agents, before [`MENU`]'s last group while AI Features are on.
+pub const AGENT_MENU: &[Command] = &[Command::AskAgent, Command::DropAbout, Command::ShowAnswer, Command::AboutAnswer, Command::StopAgentQuery, Command::AgentConnections, Command::ToggleAgentConnection, Command::AgentRows, Command::AllowFolder];
 
 /// The heading [`MENU`]'s commands are grouped under, in the menu's order.
 pub fn menu_group(command: &Command) -> &'static str {
@@ -530,17 +631,19 @@ pub fn menu_group(command: &Command) -> &'static str {
         Command::ChooseConnection | Command::AddConnection | Command::EditConnection | Command::DeleteConnection | Command::Connect
             | Command::Disconnect | Command::ConnectionProblem | Command::AllowWrites
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
-        Command::History | Command::Snippets | Command::SaveSnippet => "Library",
+        Command::History | Command::Snippets | Command::SaveSnippet | Command::SaveChart | Command::DeleteChart | Command::Dash(dash::Dash::AddTo | dash::Dash::New | dash::Dash::Delete) => "Library",
+        Command::Dash(_) => "Dashboard",
+        Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
     }
 }
 
-/// The grid's menu ([`Dialog::GridMenu`]), each on the grid's selection.
+/// The grid's menu ([`Dialog::GridMenu`]), each on the grid's selection; the last only with AI Features on.
 pub const GRID_MENU: &[Command] = &[
     Command::Copy, Command::CopyWithHeaders, Command::CopyAs, Command::ViewValue, Command::FilterByValue, Command::FilterColumn,
     Command::ClearColumnFilters, Command::EditCell, Command::SetNull, Command::InsertRow, Command::DuplicateRow, Command::DeleteRows,
-    Command::RevertEdits, Command::FollowReference, Command::ExportResult,
+    Command::RevertEdits, Command::FollowReference, Command::KeepResult, Command::Diff(diff::Step::With), Command::ExportResult, Command::AskAgent,
 ];
 
 impl Command {
@@ -575,9 +678,21 @@ impl Command {
             Command::ChartResult => "Edit Chart…",
             Command::ShowTable => "Show Table",
             Command::ChartKind(_) => "Chart Kind",
+            Command::ChooseChartKind => "Chart Kind…",
             Command::ChartX(_) => "Chart X Column",
             Command::ChartSeries(_) => "Chart Series Column",
+            Command::ChartValue(_) => "Chart Value",
+            Command::ChartBy(_) => "Chart Dates By",
+            Command::ChartSort(_) => "Chart Sort",
+            Command::ChartTop(_) => "Chart Top Categories",
+            Command::ChartStack(_) => "Chart Stack",
+            Command::ChartColors(_) | Command::ChooseColors => "Chart Colors…",
+            Command::ChartInk { .. } | Command::ChooseInk(_) => "Color of a Series…",
             Command::ChartY(_) => "Chart Y Column",
+            Command::ShowPivot => "Show Pivot Table",
+            Command::Pivot(_) => "Pivot Table Setting",
+            Command::FoldLine => "Open / Close Pivot Line",
+            Command::SortLines => "Sort Pivot by This Column",
             Command::ExportResult => "Export Result…",
             Command::MenuCycle(_) => "Change Value",
             Command::ExportPath(_) => "Type File Path",
@@ -667,6 +782,35 @@ impl Command {
             Command::PromptFocus(_) => "Focus Field",
             Command::GridMenu { .. } => "Grid Menu",
             Command::CloseResult(_) => "Close Result",
+            Command::MarkChart(Some(_)) => "Mark on Chart",
+            Command::MarkChart(None) => "Clear Chart Mark",
+            Command::MoveMark { .. } => "Move Chart Mark",
+            Command::SaveChart => "Save Chart…",
+            Command::Dash(d) => d.label(),
+            Command::DeleteChart => "Move Chart to Trash",
+            Command::ShowTheseRows => "Show These Rows",
+            Command::KeepResult => "Keep / Let Go of Result",
+            Command::Diff(step) => match step {
+                diff::Step::With => "Compare with Another Result…",
+                diff::Step::Show(None) => "Show Every Difference",
+                diff::Step::Show(Some(diff::Sign::Changed)) => "Show Changed Rows",
+                diff::Step::Show(Some(diff::Sign::New)) => "Show New Rows",
+                diff::Step::Show(Some(diff::Sign::Gone)) => "Show Gone Rows",
+                diff::Step::Show(Some(diff::Sign::Same)) => "Show Rows That Are the Same",
+                diff::Step::Next => "Show Next Kind of Difference",
+                diff::Step::Match => "Match Rows By…",
+                diff::Step::Under => "Ignore Differences Under…",
+                diff::Step::About => "How It Was Compared",
+            },
+            Command::AskAgent => "Ask Agent About This",
+            Command::DropAbout => "Take Back What Goes with the Prompt",
+            Command::ShowAnswer => "Show Agent's Answer",
+            Command::AboutAnswer => "About This Answer",
+            Command::StopAgentQuery => "Stop Agent Query",
+            Command::AllowFolder => "Allow This Folder",
+            Command::AgentConnections => "Agent Connections…",
+            Command::ToggleAgentConnection => "Add to / Remove from the Agent",
+            Command::AgentRows => "Show / Hide Rows from Agents",
             Command::ShowPage(_) => "Show Page",
             Command::CollapseAll => "Collapse All",
             Command::InsertRow => "Insert Row",
@@ -695,9 +839,15 @@ impl Command {
             Command::Stop => Some("Ctrl+F2"),
             Command::SwitchArea => Some("F6"),
             Command::FocusPanel => Some("Alt+1"),
+            // As in Lenz Code.
+            Command::AskAgent => Some("Alt+Shift+A"),
             _ => None,
         }
     }
+
+    /// Whether its key is Lenz SQL's too while an agent's terminal has the keys; the run keys are the agent's then, where
+    /// Ctrl+Enter may be a new line.
+    pub fn from_terminal(&self) -> bool { !matches!(self, Command::Run | Command::RunFile) }
 
     /// The key that runs it where it applies, the results grid or the Database panel, as the menus show it beside
     /// the label; [`Command::key`]'s keys work everywhere.
@@ -719,6 +869,13 @@ impl Command {
             Command::PreviewChanges => Some("P in the grid"),
             Command::ObjectDetails => Some("F3 in the panel"),
             Command::FilterColumn => Some("F in the grid"),
+            Command::KeepResult => Some("k in the grid"),
+            Command::Diff(diff::Step::With) => Some("d in the grid"),
+            Command::Diff(diff::Step::Next) => Some("d in the comparison"),
+            Command::Diff(diff::Step::Match) => Some("m in the comparison"),
+            Command::ShowTheseRows => Some("r on the chart"),
+            Command::SaveChart => Some("S on the chart"),
+            Command::Dash(d) => d.key(),
             _ => None,
         }
     }
@@ -750,6 +907,8 @@ impl Command {
             Command::RevertEdits => Some("u"),
             Command::FollowReference => Some("g"),
             Command::ExportResult => Some("e"),
+            Command::KeepResult => Some("k"),
+            Command::Diff(diff::Step::With) => Some("d"),
             Command::PreviewChanges => Some("P"),
             _ => None,
         }
@@ -807,8 +966,13 @@ pub enum Dialog {
     /// the choice stale.
     RunTargets { selected: usize, file: PathBuf, key: code_core::text::SnapshotKey, targets: Vec<targets::Target> },
     /// Choose Schemas: "All schemas", then a row per schema of the connection, each checked when the panel shows it,
-    /// then Done ([`Sql::schema_choices`]). Choosing a row toggles it; Done closes.
+    /// then Done ([`Sql::checklist`]). Choosing a row toggles it; Done closes.
     Schemas { selected: usize, connection: String },
+    /// Match Rows By: a row per column two compared results share, checked when rows are matched by it, then what the
+    /// boxes come to ([`Sql::checklist`]).
+    MatchBy { selected: usize, by: Vec<bool> },
+    /// Agent Connections: a row per connection, checked when agents reach it, then Done ([`Sql::checklist`]).
+    AgentConnections { selected: usize },
     About,
 }
 
@@ -874,6 +1038,20 @@ pub enum PickKind {
     Sessions,
     /// The connections to compare the selected table's data with.
     CompareData,
+    /// The results to compare the shown one with.
+    Compared,
+    /// The kinds of chart; Edit Chart… comes back after one is chosen when it asked.
+    ChartKind { editing: bool },
+    /// The dashboards, to add a saved chart to one.
+    Dashboards,
+    /// The saved charts, to add one to the dashboard in front.
+    DashCharts,
+    /// How often the dashboard in front is read again.
+    DashEvery,
+    /// Palettes, and the parts whose own colour can be chosen.
+    Colors(colors::Painted),
+    /// Colours for one part; `back`: the list it came from opens again.
+    Ink { of: colors::Painted, part: usize, back: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -889,7 +1067,10 @@ pub struct PickRow {
     pub label: String,
     pub detail: String,
     pub ready: Ready,
+    pub inks: colors::Inks,
 }
+
+impl Default for PickRow { fn default() -> Self { Self { label: String::new(), detail: String::new(), ready: Ok(()), inks: colors::Inks::None } } }
 
 /// A run waiting on a [`Prompt`]: its file as it was, and its statements (bytes and text).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -899,6 +1080,8 @@ pub struct Waiting {
     pub statements: Vec<(Range<usize>, String)>,
     /// The bind parameters' values, once typed.
     pub values: Option<Vec<(String, String)>>,
+    /// The chart the lines above each hold.
+    saved: Vec<Option<saved::Saved>>,
 }
 
 /// What a [`Dialog::Prompt`] asks for.
@@ -912,12 +1095,22 @@ pub enum PromptKind {
     ConfirmApply,
     /// A name for this SQL.
     SaveSnippet { sql: String },
+    /// A name for the chart of result `statement` of this file.
+    SaveChart { file: PathBuf, statement: u64 },
     /// A file to import into connection `connection`'s `table`, or into a new table.
     Import { connection: String, table: Option<meta::TableRef> },
     /// The text a column of result `statement` must hold.
     ColumnFilter { statement: u64, column: usize },
+    /// How small a difference between numbers is none in comparison `statement`.
+    Under { statement: u64 },
     /// End session `pid` on link `link`?
     Terminate { link: u64, pid: String },
+    /// A name for a new dashboard, with this chart in it.
+    NewDashboard { chart: Option<PathBuf> },
+    /// The words of the dashboard's text `tile`, or of a new one.
+    DashText { tile: Option<usize> },
+    /// The values of the dashboard's parameters, a field each.
+    DashValues { parameters: Vec<dash::file::Parameter> },
 }
 
 /// A dialog of fields, then its button and Cancel: [`Prompt::focus`] counts both.
@@ -954,10 +1147,21 @@ pub struct Export {
     pub selected: usize,
     pub path: String,
     pub format: export::Format,
-    /// Run the statement again for every row, rather than write the fetched ones.
-    pub whole: bool,
+    pub rows: Taken,
     /// The file exists and Export was chosen once: the next replaces it.
     pub replace: bool,
+}
+
+/// What an export writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The pivot table's innermost lines.
+    Pivot,
+    /// With the totals and subtotals.
+    PivotTotals,
+    Fetched,
+    /// Every row: the statement runs again.
+    Whole,
 }
 
 /// The compare dialog's choices.
@@ -1081,6 +1285,8 @@ pub struct Results {
 impl Results {
     pub fn shown(&self) -> Option<&Statement> { self.statements.get(self.shown) }
     fn shown_mut(&mut self) -> Option<&mut Statement> { self.statements.get_mut(self.shown) }
+    /// The last run's own, without those kept from earlier ones.
+    fn run(&self) -> impl Iterator<Item = &Statement> { self.statements.iter().filter(|s| !s.earlier) }
 }
 
 /// A run in progress.
@@ -1149,6 +1355,8 @@ struct Told {
 }
 
 pub struct Sql {
+    /// The series, bars and slices an open list of colours names.
+    parts: Vec<String>,
     config: Settings,
     consoles: PathBuf,
     connections: Vec<Connection>,
@@ -1206,6 +1414,13 @@ pub struct Sql {
     applying: Option<work::Applying>,
     /// A CSV import on its way.
     importing: Option<tools::Importing>,
+    /// Whether AI Features are on, as of the last sync.
+    ai: bool,
+    /// Whether a terminal had the keys at the last sync: one that takes them brings them back to Lenz Code's view.
+    terminal: bool,
+    /// The agents' sessions and what they asked.
+    #[cfg(all(feature = "ai", unix))]
+    desk: agent::Desk,
     snippets: snippets::Snippets,
     /// The values last typed for bind parameters, by name.
     params: HashMap<String, String>,
@@ -1217,6 +1432,10 @@ pub struct Sql {
     diagramming: Option<work::Diagramming>,
     /// Compare Data on its way.
     data_compare: Option<work::DataCompare>,
+    /// What was chosen for the last comparison, with its earlier result.
+    wished: Option<(u64, diff::Wish)>,
+    /// The open dashboards.
+    dash: dash::Desk,
 }
 
 /// A schema compare on its way: its number, the connections it reads (each with its link serial, once written its
@@ -1248,8 +1467,8 @@ const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
 const NO_ROW: &str = "No such row in the Database panel";
 const EXPORTING: &str = "An export is in progress: Stop it first";
 /// Why a chart's settings cannot change: the table is shown.
+const NO_MARK: &str = "Nothing is marked on the chart: click it, or use the arrow keys";
 const CHART_HIDDEN: &str = "The table is shown: show the chart first";
-const HISTOGRAM_X: &str = "A histogram bins its Y columns";
 const COMPARING: &str = "A schema compare is reading its sides: wait for it or Stop it";
 const NO_COMPARE: &str = "No schema compare is open";
 pub const COMPARE_IN_TRANSACTION: &str = "A side has a write transaction open: Commit or Rollback it first";
@@ -1276,21 +1495,31 @@ impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, snippets, compare, exe, terminal } = config;
+        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, snippets, compare, exe, terminal,
+            #[cfg(all(feature = "test-support", feature = "ai", unix))]
+            claude } = config;
         let config = Settings { connections: list, history, clock, trash, exports, editor: editor.settings.clone(), compare, exe, terminal };
         let (connections, mut problems) = connections::load(config.connections.as_deref()).unwrap_or_else(|e| (Vec::new(), vec![e]));
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
         editor.dispatch(Code::SetHost(Some(host())));
+        #[cfg(all(feature = "test-support", feature = "ai", unix))]
+        if let Some((runtime, program)) = claude {
+            editor.set_claude_folders(code_core::session::ClaudeFolders { claude: None, runtime });
+            editor.set_claude_program(program);
+        }
         let (outbox, inbox) = async_channel::unbounded();
         let notice = problems.first().map(|p| format!("connections: {p}"));
         let sql = Self {
+            parts: Vec::new(),
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), disconnected: HashSet::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), layout: layout::Layout::default(), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
-            comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None,
-            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None,
+            comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None, ai: false, terminal: false,
+            #[cfg(all(feature = "ai", unix))]
+            desk: agent::Desk::default(),
+            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None, wished: None, dash: dash::Desk::default(),
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -1373,7 +1602,7 @@ impl Sql {
         let Some(at) = self.panel.selected() else { return Effect::None };
         match row.item {
             _ if row.expanded.is_some() => { if !self.panel.is_expanded(&row.id) { self.panel_toggle(at); } }
-            panel::Item::Console(_) => return self.apply(Command::PanelActivate(at), editor),
+            panel::Item::Console(_) | panel::Item::Chart(_) | panel::Item::Dashboard(_) => return self.apply(Command::PanelActivate(at), editor),
             _ => {}
         }
         Effect::None
@@ -1391,7 +1620,7 @@ impl Sql {
                 self.describe(link, table, work::Then::Nothing);
             }
             if let Some(c) = id.strip_suffix("/schema") { self.open(c); }
-            if id.ends_with("/consoles") || self.connections.iter().any(|c| c.id == id) { self.panel.read_consoles(&self.consoles); }
+            if id == dash::FOLDER || id.ends_with("/consoles") || id.ends_with("/charts") || self.connections.iter().any(|c| c.id == id) { self.panel.read_consoles(&self.consoles); }
         }
         self.panel_dirty = true;
     }
@@ -1443,13 +1672,13 @@ impl Sql {
         self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none() || l.ending.is_some())
             || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
             || !self.reads.is_empty() || self.applying.is_some() || self.importing.is_some() || self.pending_run.is_some()
-            || self.diagramming.is_some() || self.data_compare.is_some()
+            || self.diagramming.is_some() || self.data_compare.is_some() || self.diff_busy() || self.agent_busy() || self.dash_busy()
     }
 
     /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
     /// connection and its state.
     pub fn status(&self, editor: &Session) -> String {
-        if let Some(running) = self.running_status() { return running; }
+        if let Some(running) = self.running_status().or_else(|| self.agent_status()) { return running; }
         let Some(file) = active_file(editor) else { return String::new() };
         if !is_sql(&file) { return String::new(); }
         let Some(c) = self.connection_of(&file) else { return "No connection".to_owned() };
@@ -1475,7 +1704,7 @@ impl Sql {
     pub fn running_status(&self) -> Option<String> {
         let run = self.run.as_ref()?;
         let now = (self.config.clock)();
-        let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.statements.len(), r.statements.iter().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
+        let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.run().count(), r.run().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
         let time = run.sent.map_or(Duration::ZERO, |(_, at)| now.saturating_duration_since(at));
         Some(format!("{} statement {k} of {n} · {}", if run.stopping { "Stopping" } else { "Running" }, statement::seconds(time)))
     }
@@ -1578,7 +1807,9 @@ impl Sql {
     /// The open link the active file's results came from: its pages and a whole export are its, also after Choose
     /// Connection gave the file another.
     fn result_link(&self, editor: &Session) -> Option<&Link> {
-        let name = &self.results(editor)?.connection;
+        let results = self.results(editor)?;
+        if results.shown().is_some_and(|s| s.unlinked().is_some()) { return None; }
+        let name = &results.connection;
         self.links.iter().find(|l| &l.connection.name == name)
     }
 
@@ -1595,7 +1826,7 @@ impl Sql {
         if l.tx != Tx::None { return Err(IN_TRANSACTION); }
         if self.comparing.is_some() || self.data_compare.is_some() { return Err(WORKING); }
         if l.catalog.is_some() && (self.run.is_some() || self.exporting.is_some() || !self.reads.is_empty() || self.applying.is_some()
-            || self.importing.is_some() || self.diagramming.is_some() || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))) { return Err(WORKING); }
+            || self.importing.is_some() || self.diagramming.is_some() || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching && s.answer.is_none()))) { return Err(WORKING); }
         Ok(())
     }
 
@@ -1641,7 +1872,7 @@ impl Sql {
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
-            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. }
+            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. }
             | Dialog::Pick(_) | Dialog::Prompt(_) | Dialog::GridMenu { .. } | Dialog::Diagram(_)));
         match command {
             Command::Quit => Ok(()),
@@ -1655,12 +1886,12 @@ impl Sql {
                     (Command::MenuPick(i), _) => *i,
                     (_, Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                         | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
+                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::MatchBy { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => self.menu(editor).get(pick).map_or(Err("No such command"), |(_, ready)| *ready),
-                    Some(Dialog::GridMenu { .. }) => GRID_MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
+                    Some(Dialog::GridMenu { .. }) => self.grid_menu().get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Diagram(d)) => d.tables.get(pick).map(|_| ()).ok_or("No such table"),
                     Some(Dialog::RowMenu { .. }) => self.row_commands().get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Pick(_)) => self.pick(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.ready)).unwrap_or(Err("No such row")),
@@ -1675,7 +1906,7 @@ impl Sql {
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
                     Some(Dialog::RunTargets { targets, .. }) => targets.get(pick).map_or(Err("No such choice"), |_| self.run_target_ready(editor)),
-                    Some(Dialog::Schemas { .. }) => self.schema_choices().filter(|(_, rows)| pick < rows.len()).map(|_| ()).ok_or("No such choice"),
+                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. }) => self.checklist(editor).filter(|(_, rows)| pick < rows.len()).map(|_| ()).ok_or("No such choice"),
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) =>
                         self.choices(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.1)).unwrap_or(Err("No such choice")),
                     _ => Err("No list is open"),
@@ -1720,7 +1951,8 @@ impl Sql {
                 _ => Err("Snippets is not open"),
             },
             Command::MenuCycle(_) => match (&self.dialog, self.choices(editor)) {
-                (Some(Dialog::Chart { .. }), Some((_, rows, at))) if at < 3 => rows[at].1,
+                (Some(Dialog::Chart { .. }), Some((_, rows, at)))
+                    if self.results(editor).and_then(Results::shown).and_then(|s| Some(at < s.chart.as_ref()?.settings(s.plot.as_ref()?).len())).unwrap_or(false) => rows[at].1,
                 (Some(Dialog::Compare(_)), Some((_, rows, at))) if at < 2 => rows[at].1,
                 (Some(Dialog::Export(_)), Some((_, rows, at))) if (1..3).contains(&at) => rows[at].1,
                 _ => Err("Nothing to change here"),
@@ -1777,11 +2009,14 @@ impl Sql {
                 self.gutters.get(&file).and_then(|g| g.at(*line)).map(|_| ()).ok_or("No statement starts on this line")
             }),
             Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
-                || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
+                || shown.and_then(|s| s.diff.as_ref()).is_some_and(|d| d.working.is_some()) || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
             Command::Stop => Err("Nothing is running"),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => self.agent_ready(command, editor),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
-                Some(s) if s.rows.more && self.result_link(editor).is_some() => Ok(()),
+                Some(s) if s.rows.more && (s.answer.is_some() || self.result_link(editor).is_some()) => Ok(()),
+                Some(s) if s.earlier && s.rows.cut => Err(statement::EARLIER),
+                Some(s) if s.rows.cut => Err("The database stopped reading this result: run it again"),
                 Some(s) if s.rows.truncated => Err("This result reached its bound of 200,000 rows or 64 MiB"),
                 _ => Err("This result has no more rows"),
             },
@@ -1794,21 +2029,33 @@ impl Sql {
             Command::ExtendTo { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
             Command::SelectRow(row) => shown.filter(|s| *row < s.order.len() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No such row"),
             Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
-            Command::ShowChart | Command::ChartResult => {
+            Command::Diff(step) => self.diff_ready(*step, editor),
+            Command::ShowChart | Command::ChartResult | Command::ChooseChartKind | Command::ShowPivot if shown.is_some_and(|s| s.diff.is_some()) => Err("A comparison has no chart: show one of its results first"),
+            Command::ShowChart | Command::ChartResult | Command::ChooseChartKind => {
                 let s = shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).ok_or("No result rows to chart")?;
                 if *command == Command::ShowChart && s.plot.is_some() { return Err("The chart is shown"); }
                 if s.chart.is_some() { Ok(()) } else { chart::chartable(&s.rows) }
             }
+            Command::ShowPivot => {
+                let s = shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).ok_or("No result rows for a pivot table")?;
+                if s.plot.as_ref().is_some_and(|p| p.kind == chart::Kind::Pivot) { Err("The pivot table is shown") } else { Ok(()) }
+            }
+            Command::FoldLine | Command::SortLines => {
+                let s = shown.filter(|s| s.plot.as_ref().is_some_and(|p| p.kind == chart::Kind::Pivot)).ok_or("No pivot table is shown")?;
+                let (plot, chart) = s.plot.as_ref().zip(s.chart.as_ref()).ok_or(CHART_HIDDEN)?;
+                let set = s.pivot_mark(*command == Command::FoldLine).ok_or("Select a cell of the pivot table first")?;
+                chart.setting_ready(&Command::Pivot(set), &s.rows, plot)
+            }
+            Command::ChooseColors | Command::ChooseInk(_) => {
+                let (plot, chart) = shown.and_then(|s| Some((s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
+                if let Command::ChooseInk(i) = command && *i >= plot.parts().len() { return Err("There is no such series"); }
+                if chart.colored() { Ok(()) } else { Err("A number alone has no colors") }
+            }
             Command::ShowTable => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("The table is shown"),
-            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) => {
-                let (s, chart) = shown.filter(|s| s.plot.is_some()).and_then(|s| Some((s, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
-                let width = s.rows.columns().len();
-                match command {
-                    Command::ChartX(_) if chart.kind == chart::Kind::Histogram => Err(HISTOGRAM_X),
-                    Command::ChartX(i) | Command::ChartSeries(Some(i)) if *i >= width => Err("No such column"),
-                    Command::ChartY(i) => chart.y_ready(&s.rows, *i),
-                    _ => Ok(()),
-                }
+            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. } | Command::Pivot(_) => {
+                let (s, plot, chart) = shown.and_then(|s| Some((s, s.plot.as_ref()?, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
+                chart.setting_ready(command, &s.rows, plot)
             }
             Command::ExportResult if self.exporting.is_some() => Err(EXPORTING),
             Command::ExportResult => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to export"),
@@ -1841,7 +2088,7 @@ impl Sql {
             Command::PanelSelect(i) => self.panel.rows().get(*i).map(|_| ()).ok_or(NO_ROW),
             Command::PanelMenu(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
-                Some(r) if r.connection.is_empty() => Err("This row belongs to no connection"),
+                Some(r) if r.connection.is_empty() && !matches!(r.item, panel::Item::Dashboards | panel::Item::Dashboard(_)) => Err("This row belongs to no connection"),
                 Some(_) => Ok(()),
             },
             Command::PanelEdit(i) => match self.panel.rows().get(*i) {
@@ -1859,7 +2106,7 @@ impl Sql {
                 None => Err(NO_ROW),
                 Some(r) if r.expanded.is_some() => Ok(()),
                 Some(r) => match r.item {
-                    panel::Item::Console(_) | panel::Item::Problem => Ok(()),
+                    panel::Item::Console(_) | panel::Item::Chart(_) | panel::Item::Dashboard(_) | panel::Item::Problem => Ok(()),
                     panel::Item::AddConnection => self.ready(&Command::AddConnection, editor),
                     panel::Item::Column(_) => Err("A column has nothing to open"),
                     _ => Err("Nothing to open here"),
@@ -1913,6 +2160,32 @@ impl Sql {
                 Some(_) if self.applying.is_some() => Err(work::APPLYING),
                 Some(_) => Ok(()),
             },
+            Command::MarkChart(None) => shown.filter(|s| s.mark.is_some() && s.plot.is_some()).map(|_| ()).ok_or(NO_MARK),
+            Command::MarkChart(Some(m)) => shown.and_then(|s| s.plot.as_ref()).ok_or(CHART_HIDDEN)?.mark_name(m).map(|_| ()).ok_or("Nothing to mark there"),
+            Command::MoveMark { to, extend } => {
+                let (s, plot) = shown.and_then(|s| Some((s, s.plot.as_ref()?))).ok_or(CHART_HIDDEN)?;
+                plot.step(s.mark.as_ref().map(|m| m.0), *to, *extend).map(|_| ()).ok_or("Nothing to mark on this chart")
+            }
+            Command::SaveChart => {
+                let s = shown.filter(|s| s.plot.is_some()).ok_or(CHART_HIDDEN)?;
+                if s.plot.as_ref().is_some_and(|p| p.problem.is_some()) { return Err("This chart draws nothing yet"); }
+                active_file(editor).and_then(|f| self.connection_of(&f)).map(|_| ()).ok_or("This file has no connection")
+            }
+            Command::Dash(d) => self.dash_ready(d, editor),
+            Command::DeleteChart => {
+                let Some(panel::Item::Chart(file)) = self.panel.selected_row().map(|r| &r.item) else { return Err("Select a saved chart in the Database panel first") };
+                if !cfg!(target_os = "linux") { return Err("This platform has no trash Lenz SQL can use"); }
+                if editor.state().tabs().iter().any(|t| t.is_file() && t.source() == file.as_path()) { Err("Close its tab first") } else { Ok(()) }
+            }
+            Command::ShowTheseRows => shown.filter(|s| s.plot.is_some()).ok_or(CHART_HIDDEN)?.mark.as_ref().map(|_| ()).ok_or(NO_MARK),
+            Command::KeepResult => match shown {
+                None => Err("This file has no result yet"),
+                Some(s) if s.kept => Ok(()),
+                Some(s) if s.rows.columns().is_empty() || s.state != State::Done => Err("Only a result with rows is kept"),
+                Some(s) => {
+                    if self.kept_bytes() + s.rows.held() > statement::MAX_KEPT { Err("Kept results may take 256 MiB: close one first") } else { Ok(()) }
+                }
+            },
             Command::CollapseAll => if self.panel.shown { Ok(()) } else { Err(PANEL_HIDDEN) },
             Command::InsertRow | Command::DuplicateRow | Command::PreviewChanges | Command::FilterColumn | Command::FilterByValue
                 | Command::ClearColumnFilters | Command::Sessions | Command::CompareData | Command::SchemaDiagram => self.work_ready(command, editor),
@@ -1960,7 +2233,9 @@ impl Sql {
                 let to = match command { Command::EditConnection => Choose::Edit, Command::DeleteConnection => Choose::Delete, _ => Choose::File(file) };
                 self.dialog = Some(Dialog::Connections { selected, to });
             }
-            Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add())),
+            Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add().with_agents(self.ai))),
+            Command::StopAgentQuery | Command::AllowFolder | Command::AgentRows | Command::ShowAnswer | Command::AboutAnswer | Command::AgentConnections | Command::ToggleAgentConnection | Command::DropAbout => self.agent_run(&command, editor.session()),
+            Command::AskAgent => self.agent_ask_about(editor),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) => {
                 let Some(Dialog::Form(form)) = &mut self.dialog else { return Effect::None };
                 match command {
@@ -2026,7 +2301,7 @@ impl Sql {
                 let rows = match &self.dialog {
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => self.menu(editor.session()).len(),
-                    Some(Dialog::GridMenu { .. }) => GRID_MENU.len(),
+                    Some(Dialog::GridMenu { .. }) => self.grid_menu().len(),
                     Some(Dialog::Diagram(d)) => d.tables.len(),
                     Some(Dialog::RowMenu { .. }) => self.row_commands().len(),
                     Some(Dialog::Pick(_)) => self.pick(editor.session()).map_or(0, |p| p.1.len()),
@@ -2034,13 +2309,13 @@ impl Sql {
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::RunTargets { targets, .. }) => targets.len(),
-                    Some(Dialog::Schemas { .. }) => self.schema_choices().map_or(0, |(_, rows)| rows.len()),
+                    Some(Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. }) => self.checklist(editor.session()).map_or(0, |(_, rows)| rows.len()),
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
                 if let Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                     | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
+                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::MatchBy { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
                     = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match command {
@@ -2070,6 +2345,18 @@ impl Sql {
                 if let (Command::MenuPick(i), Some(Dialog::Schemas { selected, .. })) = (&command, &mut self.dialog) { *selected = *i; }
                 self.choose_schema();
             }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::MatchBy { .. })) => {
+                if let (Command::MenuPick(i), Some(Dialog::MatchBy { selected, .. })) = (&command, &mut self.dialog) { *selected = *i; }
+                self.choose_match(editor.session());
+            }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::AgentConnections { .. })) => {
+                if let (Command::MenuPick(i), Some(Dialog::AgentConnections { selected })) = (&command, &mut self.dialog) { *selected = *i; }
+                let Some(Dialog::AgentConnections { selected }) = self.dialog else { return Effect::None };
+                match self.connections.get(selected).map(|c| c.id.clone()) {
+                    Some(id) => self.agent_reach_toggle(&id, editor.session()),
+                    None => self.dialog = None,
+                }
+            }
             Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_))) => {
                 if let (Command::MenuPick(i), Some(Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })))
                     = (&command, &mut self.dialog) { *selected = *i; }
@@ -2092,7 +2379,7 @@ impl Sql {
                         }
                     }
                     Some(Dialog::GridMenu { selected }) => {
-                        if let Some(chosen) = GRID_MENU.get(pick(selected)).cloned() {
+                        if let Some(chosen) = self.grid_menu().get(pick(selected)).cloned() {
                             return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
@@ -2110,7 +2397,7 @@ impl Sql {
                             Choose::Edit => {
                                 let path = self.config.connections.as_deref().and_then(|list| connections::written_path(list, &connection.id));
                                 let path = path.unwrap_or_else(|| connection.path.to_string_lossy().into_owned());
-                                self.dialog = Some(Dialog::Form(Form::edit(&connection, &path)));
+                                self.dialog = Some(Dialog::Form(Form::edit(&connection, &path).with_agents(self.ai)));
                             }
                             Choose::Delete => self.dialog = Some(Dialog::Delete { selected: 0, id: connection.id, name: connection.name }),
                         }
@@ -2156,8 +2443,9 @@ impl Sql {
                 let link = self.result_link(editor.session()).map(|l| l.serial);
                 if let Some(s) = self.shown_mut(editor.session()) {
                     (s.fetching, s.fetch) = (true, serial);
-                    let (id, fetch) = (s.id, s.fetch);
-                    if let Some(link) = link.and_then(|serial| self.links.iter().find(|l| l.serial == serial)) { link.db.fetch(id, fetch); }
+                    let (id, fetch, session) = (s.id, s.fetch, s.answer.as_ref().map(|a| a.session));
+                    if let Some(session) = session { self.agent_fetch(session, id, fetch); }
+                    else if let Some(link) = link.and_then(|serial| self.links.iter().find(|l| l.serial == serial)) { link.db.fetch(id, fetch); }
                 }
             }
             Command::ViewValue => self.open_viewer(editor.session()),
@@ -2203,31 +2491,32 @@ impl Sql {
                 self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((row, 0)), (row, s.rows.columns().len() - 1)));
             }
             Command::SelectAllValues => self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((0, 0)), (s.order.len() - 1, s.rows.columns().len() - 1))),
-            Command::ShowChart | Command::ChartResult => {
+            Command::ShowChart | Command::ChartResult | Command::ChooseChartKind => {
                 self.with_shown(editor.session(), |s| {
                     if s.chart.is_none() { s.chart = Some(s.first_chart()); }
+                    // The chart a mark's rows were shown from is of all of them.
+                    if s.view.only.take().is_some() { s.reorder(); }
                     s.replot();
                 });
                 if command == Command::ChartResult { self.dialog = Some(Dialog::Chart { selected: 0 }); }
+                if command == Command::ChooseChartKind { self.choose_chart_kind(false, editor.session()); }
             }
-            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) => self.with_shown(editor.session(), |s| {
-                let Some(chart) = &mut s.chart else { return };
-                match command {
-                    Command::ChartKind(kind) => chart.set_kind(kind),
-                    Command::ChartX(x) => chart.set_x(x),
-                    Command::ChartSeries(series) => chart.series = series,
-                    Command::ChartY(y) => chart.toggle_y(y),
-                    _ => {}
-                }
-                s.replot();
-            }),
+            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) | Command::ChartValue(_) | Command::ChartBy(_)
+            | Command::ChartSort(_) | Command::ChartTop(_) | Command::ChartStack(_) | Command::ChartColors(_) | Command::ChartInk { .. }
+            | Command::ShowPivot | Command::Pivot(_) | Command::FoldLine | Command::SortLines => {
+                self.with_shown(editor.session(), |s| s.set_chart(&command));
+                self.rewrite_chart(editor);
+            }
+            Command::ChooseColors => self.choose_colors(colors::Painted::Shown, editor.session()),
+            Command::ChooseInk(part) => self.choose_ink(part, editor.session()),
             Command::ShowTable => self.with_shown(editor.session(), |s| s.plot = None),
             Command::ExportResult => {
                 let file = active_file(editor.session()).unwrap_or_default();
                 let n = self.results(editor.session()).map_or(1, |r| r.shown + 1);
                 let stem = file.file_stem().map_or_else(|| "result".into(), |s| s.to_string_lossy().into_owned());
                 let path = self.config.exports.as_ref().map(|d| d.join(format!("{stem}-{n}.csv")).to_string_lossy().into_owned()).unwrap_or_default();
-                self.dialog = Some(Dialog::Export(Export { selected: 3, path, format: export::Format::Csv, whole: false, replace: false }));
+                let pivot = self.results(editor.session()).and_then(Results::shown).is_some_and(Statement::pivoted);
+                self.dialog = Some(Dialog::Export(Export { selected: 3, path, format: export::Format::Csv, rows: if pivot { Taken::Pivot } else { Taken::Fetched }, replace: false }));
             }
             Command::ExportPath(text) => if let Some(Dialog::Export(e)) = &mut self.dialog { (e.path, e.replace) = (text, false); },
             Command::CompareSchemas => {
@@ -2244,8 +2533,10 @@ impl Sql {
                 if let Some(s) = self.results(editor.session()).and_then(Results::shown) {
                     let (rows, columns) = s.selection();
                     let n = rows.len() * columns.len();
-                    self.clipboard = Some(s.copy_text(headers));
-                    self.notice = Some(if n == 1 { "Copied 1 value".to_owned() } else { format!("Copied {} × {} values", rows.len(), columns.len()) });
+                    let copied = s.pivot().map(|t| (t.copied(s.mark.as_ref().map(|m| &m.0)), s.mark.as_ref().map_or_else(|| "Copied the pivot table".to_owned(), |m| format!("Copied {}", m.1))));
+                    let pivot = copied.as_ref().map(|c| c.1.clone());
+                    self.clipboard = Some(copied.map_or_else(|| s.copy_text(headers), |c| c.0));
+                    self.notice = pivot.or(Some(if n == 1 { "Copied 1 value".to_owned() } else { format!("Copied {} × {} values", rows.len(), columns.len()) }));
                 }
             }
             Command::SwitchArea => {
@@ -2286,6 +2577,8 @@ impl Sql {
                         editor.dispatch(Code::Open(path));
                         self.area = Area::Editor;
                     }
+                    panel::Item::Chart(path) => self.open_chart(&row.connection, path, editor),
+                    panel::Item::Dashboard(path) => self.dash_open(path, None, editor),
                     panel::Item::AddConnection => return self.apply(Command::AddConnection, editor),
                     panel::Item::Problem => return self.apply(Command::ConnectionProblem, editor),
                     _ => {}
@@ -2374,7 +2667,8 @@ impl Sql {
             Command::LocateConsole => {
                 let Some(file) = active_file(editor.session()) else { return Effect::None };
                 let (Some(id), Some(name)) = (consoles::folder_of(&self.consoles, &file), file.file_name().and_then(|n| n.to_str())) else { return Effect::None };
-                self.panel.select_id(format!("{id}/consoles/{name}"), &[id.clone(), format!("{id}/consoles")]);
+                let folder = if file.parent().is_some_and(|p| p.ends_with(Path::new(&id).join(saved::CHARTS))) { saved::CHARTS } else { "consoles" };
+                self.panel.select_id(format!("{id}/{folder}/{name}"), &[id.clone(), format!("{id}/{folder}")]);
                 if !self.panel.shown { self.panel.set_shown(true); }
                 self.panel.read_consoles(&self.consoles);
                 self.panel_dirty = true;
@@ -2388,13 +2682,28 @@ impl Sql {
                 if !inside { self.with_shown(editor.session(), |s| (s.cursor, s.anchor) = ((row, column), None)); }
                 self.dialog = Some(Dialog::GridMenu { selected: 0 });
             }
+            Command::MarkChart(mark) => self.with_shown(editor.session(), |s| s.set_mark(mark)),
+            Command::MoveMark { to, extend } => self.with_shown(editor.session(), |s| {
+                let next = s.plot.as_ref().and_then(|p| p.step(s.mark.as_ref().map(|m| m.0), to, extend));
+                if next.is_some() { s.set_mark(next); }
+            }),
+            Command::SaveChart => self.ask_chart_name(editor.session()),
+            Command::DeleteChart => self.delete_chart(),
+            Command::Dash(d) => self.dash_run(d, editor),
+            Command::ShowTheseRows => self.with_shown(editor.session(), Statement::show_marked),
+            Command::Diff(step) => self.diff_run(step, editor.session()),
+            Command::KeepResult => {
+                self.with_shown(editor.session(), |s| s.kept = !s.kept);
+                let kept = self.results(editor.session()).and_then(Results::shown).is_some_and(|s| s.kept);
+                self.notice = Some(if kept { "Kept: it stays when this file runs again" } else { "Not kept: the next run of this file replaces it" }.to_owned());
+            }
             Command::CloseResult(i) => {
                 let Some(file) = active_file(editor.session()) else { return Effect::None };
                 let Some(r) = self.results.get_mut(&file) else { return Effect::None };
                 let s = r.statements.remove(i);
-                if s.rows.more { for link in &self.links { link.db.close(s.id); } }
                 if r.statements.is_empty() { self.results.remove(&file); if self.area == Area::Results { self.area = Area::Editor; } }
                 else if r.shown >= i && r.shown > 0 { r.shown -= 1; }
+                if s.rows.more { self.close_cursor(s.id); }
             }
             Command::ShowPage(i) => if let Some(Dialog::Pages { page, .. }) = &mut self.dialog { *page = i; },
             Command::CollapseAll => { self.panel.collapse_all(); self.panel_dirty = true; }
@@ -2448,7 +2757,7 @@ impl Sql {
             let now = state.tabs().iter().find(|t| t.source() == file.as_path()).and_then(|t| state.view(t.id())).map(|v| v.snapshot().key());
             if now.as_ref() != Some(key) { self.mark = None; }
         }
-        if self.area == Area::Results && self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+        if self.area == Area::Results && self.board(editor.session()).is_none() && self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
         if self.area == Area::Panel && !self.panel.shown { self.area = Area::Editor; }
         // A file opened or closed may be a new console (Save As, Lenz Code's New File).
         if open != self.panel_open {
@@ -2469,6 +2778,11 @@ impl Sql {
             editor.dispatch(Code::SetHostWarn(warn.clone()));
             self.told.warn = warn;
         }
+        let terminal = editor.session().state().terminal().focused();
+        if terminal && !self.terminal && self.dialog.is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+        self.terminal = terminal;
+        self.agent_sync(editor);
+        self.dash_sync(editor);
         self.tell(editor);
     }
 
@@ -2587,10 +2901,13 @@ impl Sql {
             Err(e) => { self.problems = vec![e]; return Vec::new(); }
         };
         problems.extend(consoles::ensure(&self.consoles, &connections));
-        let lost = self.links.iter().filter(|l| l.tx != Tx::None && !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
+        // What an agent may do is not the user's session's business.
+        let stays = |l: &Link| connections.iter().any(|c| c.same_session(&l.connection));
+        let lost = self.links.iter().filter(|l| l.tx != Tx::None && !stays(l)).map(|l| l.connection.name.clone()).collect();
         // A link whose connection changed or went away closes; a failed one may open now.
-        let gone: Vec<String> = self.links.iter().filter(|l| !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
-        self.links.retain(|l| connections.contains(&l.connection));
+        let gone: Vec<String> = self.links.iter().filter(|l| !stays(l)).map(|l| l.connection.name.clone()).collect();
+        self.links.retain(stays);
+        for l in &mut self.links { if let Some(c) = connections.iter().find(|c| c.id == l.connection.id) { l.connection = c.clone(); } }
         self.link_closed(&gone);
         self.failed.clear();
         self.disconnected.retain(|id| connections.iter().any(|c| c.id == *id));
@@ -2709,9 +3026,15 @@ impl Sql {
         self.links.iter().find(|l| l.connection.id == id)?.catalog.as_deref().map(panel::schemas)
     }
 
-    /// Choose Schemas' title and rows, each with whether it is checked: "All schemas" (checked when none is hidden), a
-    /// row per schema, then Done (`None`).
-    pub fn schema_choices(&self) -> Option<(String, Vec<Choice>)> {
+    /// The open checklist's title and rows, each with whether it is checked, then Done (`None`): Choose Schemas' "All
+    /// schemas" (checked when none is hidden) and a row per schema, or Agent Connections' connections.
+    pub fn checklist(&self, editor: &Session) -> Option<(String, Vec<Choice>)> {
+        if let Some(Dialog::AgentConnections { .. }) = &self.dialog {
+            let mut rows: Vec<Choice> = self.connections.iter().map(|c| (self.agent_reach_row(c, editor), Some(self.agent_reaches(&c.id, editor)))).collect();
+            rows.push(("Done".to_owned(), None));
+            return Some(("Connections the Agent May Use".to_owned(), rows));
+        }
+        if let Some(Dialog::MatchBy { by, .. }) = &self.dialog { return self.match_rows(editor, by); }
         let Some(Dialog::Schemas { connection, .. }) = &self.dialog else { return None };
         let name = self.connections.iter().find(|c| &c.id == connection)?.name.clone();
         let schemas = self.schemas_of(connection).unwrap_or_default();
@@ -2784,20 +3107,29 @@ impl Sql {
     pub fn menu(&self, editor: &Session) -> Vec<(Command, Ready)> {
         let filter = match &self.dialog { Some(Dialog::Commands { filter, .. }) => filter.to_lowercase(), _ => String::new() };
         let words: Vec<&str> = filter.split_whitespace().collect();
-        MENU.iter().filter(|c| { let label = c.label().to_lowercase(); words.iter().all(|w| label.contains(w)) })
+        let (first, last) = MENU.split_at(MENU.iter().position(|c| *c == Command::About).unwrap_or(MENU.len()));
+        let agents = if self.ai { AGENT_MENU } else { &[] };
+        let page = if self.board(editor).is_some() { dash::MENU } else { &[] };
+        page.iter().chain(first).chain(agents).chain(last).filter(|c| { let label = c.label().to_lowercase(); words.iter().all(|w| label.contains(w)) })
             .map(|c| (c.clone(), self.ready(c, editor))).collect()
     }
 
     /// The selected panel row's menu: a table's or view's own commands first, then its connection's.
+    pub fn grid_menu(&self) -> &'static [Command] { if self.ai { GRID_MENU } else { GRID_MENU.split_last().map_or(GRID_MENU, |(_, rest)| rest) } }
+
     pub fn row_commands(&self) -> Vec<Command> {
         use table::Generate as G;
+        let agents: &[Command] = if self.ai { &[Command::AskAgent, Command::ToggleAgentConnection, Command::AgentRows] } else { &[] };
         let own: &[Command] = match self.panel.selected_row().map(|r| &r.item) {
             Some(panel::Item::Relation(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Insert),
                 Command::GenerateSql(G::Update), Command::GenerateSql(G::Delete), Command::GenerateSql(G::Ddl), Command::ImportCsv],
             Some(panel::Item::View(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Ddl)],
-            _ => return PANEL_MENU.iter().chain(&[Command::ImportCsvTable]).cloned().collect(),
+            Some(panel::Item::Chart(_)) => &[Command::Dash(dash::Dash::AddTo), Command::DeleteChart],
+            Some(panel::Item::Dashboard(_)) => return vec![Command::Dash(dash::Dash::Delete), Command::Dash(dash::Dash::New)],
+            Some(panel::Item::Dashboards) => return vec![Command::Dash(dash::Dash::New)],
+            _ => return PANEL_MENU.iter().chain(&[Command::ImportCsvTable]).chain(agents).cloned().collect(),
         };
-        own.iter().chain(PANEL_MENU).cloned().collect()
+        own.iter().chain(PANEL_MENU).chain(agents).cloned().collect()
     }
 
     /// Delete Connection's choices, each with why it cannot be chosen.
@@ -2862,6 +3194,7 @@ impl Sql {
     fn reopen(&mut self, c: &Connection, writes: bool) {
         // Dropped first: a DuckDB file is free again for the new process.
         self.links.retain(|l| l.connection.id != c.id);
+        if writes { self.agent_leaves(&c.id); self.dash_leaves(&c.id); }
         self.end_cursors(&c.name);
         self.failed.remove(&c.id);
         self.open_with(&c.id, writes);
@@ -2888,8 +3221,8 @@ impl Sql {
 
     /// The results run on connection `name` fetch no more: their cursors ended, the rows fetched stay.
     fn end_cursors(&mut self, name: &str) {
-        for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()) {
-            s.rows.more = false;
+        for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()).filter(|s| s.answer.is_none()) {
+            s.end_rows();
             s.fetching = false;
         }
     }
@@ -2918,13 +3251,12 @@ impl Sql {
         match self.dialog.as_ref()? {
             Dialog::Chart { selected } => {
                 let chart = s.chart.as_ref()?;
-                let histogram = chart.kind == chart::Kind::Histogram;
+                let plot = s.plot.as_ref()?;
                 let name = |i: usize| columns.get(i).map_or(String::new(), |c| c.name.clone());
-                let mut rows = vec![
-                    (format!("Kind: ‹ {} ›", chart.kind.label()), Ok(())),
-                    (format!("X: ‹ {} ›", if histogram { "—".to_owned() } else { name(chart.x) }), if histogram { Err(HISTOGRAM_X) } else { Ok(()) }),
-                    (format!("Series: ‹ {} ›", chart.series.map_or("none".to_owned(), name)), Ok(())),
-                ];
+                let mut rows: Vec<(String, Result<(), &'static str>)> = chart.settings(plot).into_iter().map(|setting| {
+                    let p = chart.picker(setting, columns, plot);
+                    (format!("{}: ‹ {} ›", p.label, p.shown), chart.setting_ready(&p.next, &s.rows, plot))
+                }).collect();
                 rows.extend((0..columns.len()).map(|i| (format!("[{}] Y: {}", if chart.ys.contains(&i) { "x" } else { " " }, name(i)), chart.y_ready(&s.rows, i))));
                 rows.push(("Done".to_owned(), Ok(())));
                 Some(("Chart".to_owned(), rows, *selected))
@@ -2932,15 +3264,22 @@ impl Sql {
             Dialog::Export(e) => {
                 let target = export_target(&e.path, self.config.exports.as_deref()).map(|_| ());
                 let whole = if self.result_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
-                    else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
-                let go = target.and_then(|()| if !e.whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
+                    else if s.diff.is_some() { Err(statement::COMPARED) } else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
+                let go = target.and_then(|()| if e.rows != Taken::Whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
+                    else if let Some(why) = s.unlinked() { Err(why) }
                     else if self.result_link(editor).is_none() { Err("The result's connection is closed: run it again") }
                     else if self.result_link(editor).is_some_and(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
                 let file = Path::new(&e.path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 let rows = vec![
                     (format!("File: {}", e.path), target),
                     (format!("Format: ‹ {} ›", e.format.label()), Ok(())),
-                    (if e.whole { "Rows: ‹ Whole result, run again ›".to_owned() } else { format!("Rows: ‹ Fetched rows ({}) ›", s.order.len()) }, whole),
+                    match e.rows {
+                        Taken::Pivot => ("Rows: ‹ Pivot table ›".to_owned(), Ok(())),
+                        Taken::PivotTotals => ("Rows: ‹ Pivot table with totals ›".to_owned(), Ok(())),
+                        // The other choices of a pivot are there whether or not the statement runs again.
+                        Taken::Fetched => (format!("Rows: ‹ Fetched rows ({}) ›", s.order.len()), if s.pivoted() { Ok(()) } else { whole }),
+                        Taken::Whole => ("Rows: ‹ Whole result, run again ›".to_owned(), whole),
+                    },
                     (if e.replace { format!("Replace {file}") } else { "Export".to_owned() }, go),
                 ];
                 Some(("Export Result".to_owned(), rows, e.selected))
@@ -2970,14 +3309,18 @@ impl Sql {
         let step = |at: usize, n: usize| if cycle == Some(false) { (at + n - 1) % n } else { (at + 1) % n };
         match dialog {
             Dialog::Chart { selected } => {
-                let Some(chart) = &mut s.chart else { return };
-                match *selected {
-                    0 => chart.set_kind(chart::Kind::ALL[step(chart::Kind::ALL.iter().position(|k| *k == chart.kind).unwrap_or(0), 4)]),
-                    1 => chart.set_x(step(chart.x, width.max(1))),
-                    2 => chart.series = match step(chart.series.map_or(0, |c| c + 1), width + 1) { 0 => None, c => Some(c - 1) },
-                    _ if cycle.is_some() => {}
-                    y if y < 3 + width => chart.toggle_y(y - 3),
-                    _ => {
+                let (Some(chart), Some(plot)) = (&mut s.chart, &s.plot) else { return };
+                let settings = chart.settings(plot);
+                match settings.get(*selected) {
+                    // Enter on the kind lists them all; the arrows still step through.
+                    Some(chart::Setting::Kind) if cycle.is_none() => return self.choose_chart_kind(true, editor.session()),
+                    Some(setting) => {
+                        let p = chart.picker(*setting, s.rows.columns(), plot);
+                        chart.set(if cycle == Some(false) { &p.back } else { &p.next });
+                    }
+                    None if cycle.is_some() => {}
+                    None if *selected < settings.len() + width => chart.toggle_y(*selected - settings.len()),
+                    None => {
                         self.dialog = None;
                         self.area = Area::Results;
                     }
@@ -2993,7 +3336,10 @@ impl Sql {
                         e.replace = false;
                     }
                 }
-                2 => e.whole = !e.whole,
+                2 => {
+                    let all: &[Taken] = if s.pivoted() { &[Taken::Pivot, Taken::PivotTotals, Taken::Fetched, Taken::Whole] } else { &[Taken::Fetched, Taken::Whole] };
+                    e.rows = all[step(all.iter().position(|t| *t == e.rows).unwrap_or(0), all.len())];
+                }
                 _ if cycle.is_some() => {}
                 _ => self.export(editor.session()),
             },
@@ -3117,7 +3463,7 @@ impl Sql {
             return;
         }
         let Some(s) = self.results(editor).and_then(Results::shown) else { return };
-        if e.whole {
+        if e.rows == Taken::Whole {
             let Some(link) = self.result_link(editor) else { return };
             let (id, sql) = (self.serial + 1, s.sql.clone());
             link.db.export(id, sql, e.format, target.clone());
@@ -3125,6 +3471,27 @@ impl Sql {
             self.serial = id;
             self.notice = Some(format!("Exporting the whole result to {}… (Stop ends it)", target.display()));
             self.dialog = None;
+            return;
+        }
+        if matches!(e.rows, Taken::Pivot | Taken::PivotTotals) {
+            let Some((names, rows)) = s.pivot_rows(e.rows == Taken::PivotTotals) else { return };
+            match export::write(&target, e.format, &names, rows.iter().map(Vec::as_slice)) {
+                Ok(n) => {
+                    self.notice = Some(format!("Exported a pivot table of {n} {} to {}", if n == 1 { "line" } else { "lines" }, target.display()));
+                    self.dialog = None;
+                }
+                Err(error) => self.notice = Some(format!("Cannot export: {error}")),
+            }
+            return;
+        }
+        if let Some((names, rows)) = self.diff_table(editor) {
+            match export::write(&target, e.format, &names, rows.iter().map(Vec::as_slice)) {
+                Ok(n) => {
+                    self.notice = Some(format!("Exported a comparison of {n} {} to {}", rows_word(n), target.display()));
+                    self.dialog = None;
+                }
+                Err(error) => self.notice = Some(format!("Cannot export: {error}")),
+            }
             return;
         }
         let names: Vec<String> = s.rows.columns().iter().map(|c| c.name.clone()).collect();
@@ -3168,7 +3535,7 @@ impl Sql {
             Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
             Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
             Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
-            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
+            Some(Dialog::Pick(p)) if matches!(p.kind, PickKind::Objects | PickKind::Snippets | PickKind::ChartKind { .. } | PickKind::DashCharts | PickKind::Dashboards | PickKind::Colors(_) | PickKind::Ink { .. }) => Ok((TextField::PickFilter, p.filter.as_str(), true)),
             Some(Dialog::Commands { filter, .. }) => Ok((TextField::MenuFilter, filter.as_str(), true)),
             Some(Dialog::Prompt(p)) => match p.fields.get(p.focus) {
                 Some(f) if f.choices.is_empty() => Ok((TextField::Prompt(p.focus), f.value.as_str(), true)),
@@ -3267,9 +3634,12 @@ impl Sql {
 
     /// Ends the cursors of `results` still open.
     fn close(&self, results: &Results) {
-        for s in results.statements.iter().filter(|s| s.rows.more) {
-            for link in &self.links { link.db.close(s.id); }
-        }
+        for s in results.statements.iter().filter(|s| s.rows.more) { self.close_cursor(s.id); }
+    }
+
+    fn close_cursor(&self, statement: u64) {
+        for link in &self.links { link.db.close(statement); }
+        self.agent_close(statement);
     }
 
     /// Starts a run of the active file: the statement at the caret, the selection, or every statement.
@@ -3303,9 +3673,10 @@ impl Sql {
             RunKind::Selection | RunKind::File => {}
         }
         if ranges.is_empty() { self.notice = Some("No statement to run here".into()); return; }
-        let statements = ranges.into_iter().map(|r| (r.start + offset..r.end + offset, part.get(r).unwrap_or_default().to_owned())).collect();
+        let saved = ranges.iter().map(|r| saved::above(&text, r.start + offset)).collect();
+        let statements: Vec<_> = ranges.into_iter().map(|r| (r.start + offset..r.end + offset, part.get(r).unwrap_or_default().to_owned())).collect();
         let _ = now;
-        self.launch(Waiting { file, key: snapshot.key(), statements, values: None }, false);
+        self.launch(Waiting { file, key: snapshot.key(), statements, values: None, saved }, false);
     }
 
     /// Runs `waiting`'s statements: first asking for its bind parameters' values, then, on a Production connection
@@ -3323,8 +3694,10 @@ impl Sql {
                 return;
             }
         }
+        let mut written = Vec::new();
         if let Some(values) = &waiting.values {
             let kind = connection.kind;
+            written = waiting.statements.iter().map(|(_, sql)| Some(sql.clone())).collect();
             for (_, sql) in &mut waiting.statements {
                 let found = params::placeholders(sql, kind);
                 *sql = params::substitute(sql, &found, |name| values.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()));
@@ -3344,13 +3717,26 @@ impl Sql {
         let sort = self.next_sort.take().filter(|(f, ..)| *f == waiting.file).map(|(_, c, asc)| (c, asc));
         let statements = waiting.statements.into_iter().enumerate().map(|(i, (range, sql))| {
             self.serial += 1;
-            let mut s = Statement::new(self.serial, range, sql);
+            let mut s = Statement::new(self.serial, range, sql, now);
             s.source = table::source_of(&s.sql, kind);
             if i == 0 { s.view.sort = sort; }
+            s.written = written.get_mut(i).and_then(Option::take).filter(|w| *w != s.sql);
+            s.saved = waiting.saved.get_mut(i).and_then(Option::take).map(Box::new);
             s
-        }).collect();
+        });
+        let new: Vec<Statement> = statements.collect();
         let file = waiting.file;
-        if let Some(old) = self.results.insert(file.clone(), Results { statements, shown: 0, connection: name, total: None }) { self.close(&old); }
+        // Kept results stay before the new ones.
+        let mut statements = Vec::new();
+        if let Some(mut old) = self.results.remove(&file) {
+            self.close(&old);
+            old.statements.retain(|s| s.kept);
+            old.statements.iter_mut().for_each(Statement::outlive);
+            statements = old.statements;
+        }
+        let shown = statements.len();
+        statements.extend(new);
+        self.results.insert(file.clone(), Results { statements, shown, connection: name, total: None });
         self.mark = Some((file.clone(), 0..0, waiting.key));
         self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0, restarted: None });
         self.send_next();
@@ -3433,6 +3819,7 @@ impl Sql {
             self.notice = Some("Schema compare stopped".into());
             stopped = true;
         }
+        if let Some(id) = self.results(editor).and_then(Results::shown).map(|s| s.id) && self.stop_diff(id) { return; }
         if let Some((id, link, _)) = &self.exporting {
             if let Some(link) = self.links.iter().find(|l| l.serial == *link) { link.db.stop(*id..=*id); }
             self.notice = Some("Stopping the export…".into());
@@ -3441,7 +3828,9 @@ impl Sql {
         if self.stop_work() { return; }
         let Some(run) = &mut self.run else {
             // Nothing else: the shown result's fetch.
-            if !stopped && let (Some(link), Some(s)) = (self.result_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
+            let answer = self.results(editor).and_then(Results::shown).filter(|s| !stopped && s.fetching).and_then(|s| Some((s.answer.as_ref()?.session, s.fetch)));
+            if let Some((session, fetch)) = answer { self.agent_stop_fetch(session, fetch); }
+            else if !stopped && let (Some(link), Some(s)) = (self.result_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
             return;
         };
         run.stopping = true;
@@ -3457,6 +3846,9 @@ impl Sql {
     }
 
     fn apply_event(&mut self, event: Event) {
+        let event = match event { Event::Compared { statement, request, made, elapsed } => return self.diff_made(statement, request, *made, elapsed), other => other };
+        let Some(event) = self.agent_event(event) else { return };
+        let Some(event) = self.dash_event(event) else { return };
         let serial = match &event {
             Event::Opened { connection, .. } | Event::Page { connection, .. } | Event::Failed { connection, .. }
                 | Event::Catalog { connection, .. } | Event::Transaction { connection, .. } => *connection,
@@ -3484,6 +3876,7 @@ impl Sql {
                 });
                 return;
             }
+            Event::Woke | Event::Due | Event::Compared { .. } => return,
             Event::Tested { .. } => {
                 let Event::Tested { test, outcome, databases } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
@@ -3552,45 +3945,35 @@ impl Sql {
                 }
             },
             Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
+                // What still waits in its run has the session next.
+                let last = self.run.as_ref().and_then(|r| self.results.get(&r.file)).is_none_or(|r| !r.statements.iter().any(|s| s.state == State::Queued));
                 let Some(s) = self.find(statement) else { return };
                 let first = columns.is_some();
-                if let Some(columns) = columns {
-                    s.rows = result::Rows::new(columns);
-                    s.state = State::Done;
-                    s.elapsed = Some(elapsed);
-                    s.changes = changes;
-                } else {
-                    s.fetched = Some(s.fetched.unwrap_or_default() + elapsed);
-                    s.fetching = false;
+                let keep = s.page(columns, rows, more, changes, elapsed);
+                if first && s.saved.is_some() {
+                    s.draw_saved();
+                    // A chart of the first page alone would mislead.
+                    s.fetch_all = s.plot.is_some() && more && last;
                 }
-                let keep = s.rows.add(rows, more);
-                s.reorder();
                 let (count, sql) = (s.changes.unwrap_or(s.rows.len() as u64), s.sql.clone());
                 let all = s.fetch_all && keep;
                 if !keep { s.fetch_all = false; }
                 // A result past its bound, or one Stop already closed, ends its cursor.
                 if more && !keep { self.links[at].db.close(statement); }
-                if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
+                if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done, None); }
                 // Its table, described once, makes it editable.
                 if first { self.describe_result(at, statement); }
                 if all { self.fetch_next(at, statement); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } => {}
+            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } | Event::Woke | Event::Due | Event::Compared { .. } => {}
             Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);
                 let Some(s) = self.find(statement) else { return };
                 if !running {
-                    // A fetch that failed or was stopped: the rows fetched stay.
-                    s.fetching = false;
-                    s.fetch_all = false;
-                    s.rows.more = false;
-                    self.notice = Some(match restarted(&error) {
-                        Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
-                        None if error.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
-                        None => error,
-                    });
+                    let said = s.fetch_failed(&error);
+                    self.notice = Some(said);
                     return;
                 }
                 if let Some(run) = &mut self.run && stopping { run.restarted = run.restarted.or(restarted(&error)); }
@@ -3600,7 +3983,7 @@ impl Sql {
                 let sql = s.sql.clone();
                 // A run stops at its first failure.
                 if let Some(run) = &mut self.run { run.failed |= !stopping; }
-                self.remember(at, sql, elapsed, None, if stopping { history::Outcome::Stopped } else { history::Outcome::Failed });
+                self.remember(at, sql, elapsed, None, if stopping { history::Outcome::Stopped } else { history::Outcome::Failed }, None);
                 self.statement_ended();
             }
         }
@@ -3615,10 +3998,10 @@ impl Sql {
         self.results.values_mut().flat_map(|r| r.statements.iter_mut()).find(|s| s.id == statement)
     }
 
-    fn remember(&mut self, link: usize, sql: String, elapsed: Duration, rows: Option<u64>, outcome: history::Outcome) {
+    fn remember(&mut self, link: usize, sql: String, elapsed: Duration, rows: Option<u64>, outcome: history::Outcome, by: Option<&str>) {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        if let Err(e) = self.links[link].history.add(history::Entry { at, sql, millis, rows, outcome }) {
+        if let Err(e) = self.links[link].history.add(history::Entry { at, sql, millis, rows, outcome, by: by.map(str::to_owned) }) {
             self.notice = Some(format!("History not saved: {e}"));
         }
     }
@@ -3674,7 +4057,7 @@ pub fn at_caret(statements: &[Range<usize>], caret: usize) -> Option<Range<usize
 fn value(s: &Statement) -> Option<(String, String)> {
     let (row, column) = s.cursor;
     let index = *s.order.get(row)?;
-    let value = s.rows.rows().get(index)?.get(column)?;
+    let value = if s.diff.is_some() { s.shown_value(index, column)? } else { s.rows.rows().get(index)?.get(column)? };
     let name = s.rows.columns().get(column).map_or("", |c| c.name.as_str());
     Some((format!("{name} · row {}", index + 1), value.full()))
 }

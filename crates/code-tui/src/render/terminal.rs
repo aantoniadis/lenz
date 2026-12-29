@@ -38,20 +38,26 @@ impl App {
         Rect { x: screen.x + WIDTH, width: screen.width - WIDTH, ..screen }
     }
 
-    /// The agents' panel at the side it is moved to, with the whole height of the `screen`; returns what is left of it for the rest.
-    pub(super) fn draw_agents(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, screen: Rect, p: &Palette) -> Rect {
+    /// The cells of the agents' panel at the side it is moved to and of the line beside it, and what they leave of `screen`.
+    pub(crate) fn place_agents(&mut self, screen: Rect) -> (Option<(Rect, Rect)>, Rect) {
         let columns = usize::from(screen.width);
         if self.session.state().terminal().columns() != columns { self.session.dispatch(Command::Terminal(T::Room(columns))); }
-        let Some((side, width)) = self.session.state().agent_dock() else { return screen };
+        let Some((side, width)) = self.session.state().agent_dock() else { return (None, screen) };
         let width = self.agent_drag.map_or(width, |dragged| terminal::side_columns(dragged.into(), columns)) as u16;
         let left = side == terminal::Side::Left;
         let area = Rect { x: if left { screen.x } else { screen.right() - width }, width, ..screen };
         // The line between belongs to the rest: the cell to drag.
         let edge = Rect { x: if left { area.right() } else { area.x - 1 }, width: 1, ..screen };
+        (Some((area, edge)), Rect { x: if left { edge.right() } else { screen.x }, width: screen.width - width - 1, ..screen })
+    }
+
+    /// The agents' panel at the side it is moved to, with the whole height of the `screen`; returns what is left of it for the rest.
+    pub(super) fn draw_agents(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, screen: Rect, p: &Palette) -> Rect {
+        let (Some((area, edge)), rest) = self.place_agents(screen) else { return screen };
         for y in edge.top()..edge.bottom() { frame.buffer_mut()[(edge.x, y)].set_symbol("│").set_style(style(p.border, p.bg)); }
         geometry.agent_edge = edge;
         if let Some(resized) = self.draw_terminal(frame, geometry, Panel::Agents, area, true, p) { self.session.dispatch(Command::Terminal(resized)); }
-        Rect { x: if left { edge.right() } else { screen.x }, width: screen.width - width - 1, ..screen }
+        rest
     }
 
     /// The panels at the bottom: the Terminal panel and, unless it stands at a side, the agents', side by side or the one used last.

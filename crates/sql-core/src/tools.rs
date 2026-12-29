@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use code_core::session::{Command as Code, Session};
 
+use crate::chart::Kind;
 use crate::{
     Command, Dialog, Editor, Event, PickKind, PickRow, Prompt, PromptField, PromptKind, Ready, Results, Sql, Waiting, active_file, export,
     import::{self, Delimiter, Reader}, meta::{self, TableRef}, table, RUNNING, STALE_TARGETS,
@@ -48,6 +49,12 @@ pub(crate) struct Importing {
     new_table: bool,
 }
 
+/// The chart kinds `filter` names.
+fn chart_kinds(filter: &str) -> impl Iterator<Item = Kind> {
+    let filter = filter.trim().to_lowercase();
+    Kind::ALL.into_iter().filter(move |k| k.label().to_lowercase().contains(&filter))
+}
+
 impl Sql {
     /// Every table, view and, when `filter` is given, column of the schemas read so far whose name holds it.
     fn found(&self, filter: &str) -> Vec<Found> {
@@ -90,13 +97,13 @@ impl Sql {
     /// The open list dialog: its title, rows and selected row.
     pub fn pick(&self, editor: &Session) -> Option<(String, Vec<PickRow>, usize)> {
         let Some(Dialog::Pick(p)) = &self.dialog else { return None };
-        let row = |label: String, detail: String| PickRow { label, detail, ready: Ok(()) };
+        let row = |label: String, detail: String| PickRow { label, detail, ..PickRow::default() };
         let (title, rows) = match p.kind {
             PickKind::Objects => {
                 let mut rows: Vec<PickRow> = self.found(&p.filter).into_iter().map(|f| row(f.label, f.detail)).collect();
                 if rows.is_empty() {
                     let why = if self.links.iter().all(|l| l.catalog.is_none()) { "Expand a connection's Schema to read it first" } else { "Nothing has this name" };
-                    rows.push(PickRow { label: "No tables or columns found".into(), detail: String::new(), ready: Err(why) });
+                    rows.push(PickRow { label: "No tables or columns found".into(), ready: Err(why), ..PickRow::default() });
                 }
                 ("Find Table or Column".to_owned(), rows)
             }
@@ -106,17 +113,35 @@ impl Sql {
                     let sql = list[i].sql.split_whitespace().collect::<Vec<_>>().join(" ");
                     row(list[i].name.clone(), sql.chars().take(80).collect())
                 }).collect();
-                if rows.is_empty() { rows.push(PickRow { label: "No snippets yet".into(), detail: String::new(), ready: Err("Save one with Save as Snippet…") }); }
+                if rows.is_empty() { rows.push(PickRow { label: "No snippets yet".into(), ready: Err("Save one with Save as Snippet…"), ..PickRow::default() }); }
                 ("Snippets".to_owned(), rows)
             }
             PickKind::CopyAs => {
                 let ready = self.ready(&Command::Copy, editor);
-                ("Copy As".to_owned(), COPY_FORMATS.iter().map(|f| PickRow { label: f.label().to_owned(), detail: String::new(), ready }).collect())
+                ("Copy As".to_owned(), COPY_FORMATS.iter().map(|f| PickRow { label: f.label().to_owned(), ready, ..PickRow::default() }).collect())
+            }
+            PickKind::ChartKind { .. } => {
+                let mut rows: Vec<PickRow> = chart_kinds(&p.filter).map(|k| row(k.label().to_owned(), k.about().to_owned())).collect();
+                if rows.is_empty() { rows.push(PickRow { label: "No kinds found".into(), ready: Err("Change the text above"), ..PickRow::default() }); }
+                ("Chart Kind".to_owned(), rows)
             }
             PickKind::Sessions | PickKind::CompareData => self.pick_extra(p.kind)?,
+            PickKind::Compared => ("Compare With".to_owned(), self.rival_rows(editor)),
+            PickKind::Colors(_) | PickKind::Ink { .. } => self.pick_colors(p, editor)?,
+            PickKind::Dashboards | PickKind::DashCharts | PickKind::DashEvery => {
+                let (title, rows) = self.dash_rows(p.kind, &p.filter)?;
+                (title.to_owned(), rows.into_iter().map(|(label, detail, ready)| PickRow { label, detail, ready, ..PickRow::default() }).collect())
+            }
         };
         let selected = p.selected.min(rows.len().saturating_sub(1));
         Some((title, rows, selected))
+    }
+
+    /// The list of chart kinds, on the shown chart's.
+    pub(crate) fn choose_chart_kind(&mut self, editing: bool, editor: &Session) {
+        let now = self.results(editor).and_then(Results::shown).and_then(|s| s.chart.as_ref()).map(|c| c.kind);
+        let selected = Kind::ALL.iter().position(|k| Some(*k) == now).unwrap_or(0);
+        self.dialog = Some(Dialog::Pick(crate::Pick { kind: PickKind::ChartKind { editing }, selected, filter: String::new() }));
     }
 
     /// The open list's selected row chosen.
@@ -143,12 +168,20 @@ impl Sql {
                 self.dialog = None;
                 self.copy_as(format, editor.session());
             }
+            PickKind::ChartKind { editing } => {
+                let Some(kind) = chart_kinds(&p.filter).nth(p.selected) else { return };
+                self.dialog = editing.then_some(Dialog::Chart { selected: 0 });
+                self.apply(Command::ChartKind(kind), editor);
+            }
+            PickKind::Colors(_) | PickKind::Ink { .. } => self.choose_color(&p, editor),
+            PickKind::Compared => self.choose_rival(p.selected, editor.session()),
             // Enter cancels the selected session's query; the list stays.
             PickKind::Sessions => self.session_action(false),
             PickKind::CompareData => {
                 self.dialog = None;
                 self.start_data_compare(p.selected);
             }
+            PickKind::Dashboards | PickKind::DashCharts | PickKind::DashEvery => self.dash_choose(p.kind, p.selected, &p.filter, editor),
         }
     }
 
@@ -161,7 +194,7 @@ impl Sql {
         let table = s.source.as_ref().map_or_else(|| "result".to_owned(), |src| src.table.sql.clone());
         let written = export::Writer::new(Vec::new(), format, &names, &table).and_then(|mut w| {
             for r in rows.filter_map(|r| s.order.get(r).copied()) {
-                let values: Vec<_> = columns.clone().map(|c| s.shown_value(r, c).cloned().unwrap_or(crate::result::Value::Null)).collect();
+                let values: Vec<_> = columns.clone().map(|c| s.copied_value(r, c).map_or(crate::result::Value::Null, std::borrow::Cow::into_owned)).collect();
                 w.row(&values)?;
             }
             w.finish()
@@ -212,7 +245,14 @@ impl Sql {
             PromptKind::ConfirmApply => self.ready(&Command::ApplyEdits, editor),
             PromptKind::SaveSnippet { .. } if p.fields.first().is_none_or(|f| f.value.trim().is_empty()) => Err("Give the snippet a name"),
             PromptKind::SaveSnippet { .. } => Ok(()),
+            PromptKind::SaveChart { file, .. } => {
+                let name = p.fields.first().map_or("", |f| f.value.trim());
+                if name.is_empty() { return Err("Give the chart a name"); }
+                match self.chart_file(file, name) { None => Err("Its connection is gone"), Some(f) if f.exists() => Err("There is a chart of this name"), Some(_) => Ok(()) }
+            }
+            PromptKind::Under { .. } => Self::under_ready(p.fields.first().map_or("", |f| f.value.as_str())),
             PromptKind::ColumnFilter { .. } | PromptKind::Terminate { .. } => Ok(()),
+            PromptKind::NewDashboard { .. } | PromptKind::DashText { .. } | PromptKind::DashValues { .. } => self.dash_prompt_ready(p),
             PromptKind::Import { connection, table } => {
                 if p.fields.first().is_none_or(|f| f.value.trim().is_empty()) { return Err("Give the file to import"); }
                 if !self.import_path(&p.fields[0].value).is_file() { return Err("No such file"); }
@@ -227,6 +267,7 @@ impl Sql {
         if let Err(why) = self.prompt_ready(editor.session()) { self.notice = Some(why.into()); return; }
         let Some(Dialog::Prompt(p)) = self.dialog.take() else { return };
         match p.kind {
+            PromptKind::NewDashboard { .. } | PromptKind::DashText { .. } | PromptKind::DashValues { .. } => self.dash_submit(p, editor),
             PromptKind::Parameters(mut w) => {
                 let values: Vec<(String, String)> = p.fields.iter().map(|f| (f.label.clone(), f.value.trim().to_owned())).collect();
                 for (n, v) in &values { self.params.insert(n.clone(), v.clone()); }
@@ -239,7 +280,9 @@ impl Sql {
                 let name = p.fields[0].value.trim().to_owned();
                 self.notice = Some(match self.snippets.add(name.clone(), sql) { Ok(()) => format!("Saved snippet {name}"), Err(e) => format!("Snippet kept until Lenz SQL quits: {e}") });
             }
+            PromptKind::SaveChart { file, statement } => self.save_chart(&file, statement, p.fields.first().map_or("", |f| f.value.trim())),
             PromptKind::Import { connection, table } => self.start_import(&connection, table, &p.fields),
+            PromptKind::Under { statement } => self.set_under(statement, p.fields.first().map_or("", |f| f.value.as_str())),
             PromptKind::ColumnFilter { statement, column } => {
                 let text = p.fields.first().map_or(String::new(), |f| f.value.trim().to_owned());
                 if let Some(s) = self.results.values_mut().flat_map(|r| r.statements.iter_mut()).find(|s| s.id == statement) {

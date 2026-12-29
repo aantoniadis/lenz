@@ -59,7 +59,10 @@ put its programs on your `PATH`, together.
 **Lenz SQL**
 
 - Read-only until you allow writes; writes run in a transaction that you commit.
-- Completion from the schema, results as a table with sort, filter and export, charts, schema compare.
+- Completion from the schema, results as a table with sort, filter and export, schema compare.
+- Twelve kinds of chart, pivot tables among them, and [dashboards](docs/sql.md#dashboards) of them: click a bar and the others filter by it.
+- [Compare two results](docs/sql.md#comparing-two-results): change a query, run again, and see which rows changed, are new or are gone.
+- Optional: [Claude Code or pi](docs/sql.md#work-with-an-agent) answers questions about your data with a chart. It only reads, and sees no rows of a **Production** connection until you allow it.
 
 ## Languages
 

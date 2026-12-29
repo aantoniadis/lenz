@@ -173,18 +173,61 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
   it in a narrow pane; none in a tiny one) changes it; its left edge drags its width (a double click on it in the GUI
   resets it), clamped so the bar keeps 20 columns and the chart 36, and **Show / Hide Chart Side Bar** (F7) gives the
-  chart the pane's width or the bar back, each change drawn at once: the kind, X and Series pickers
+  chart the pane's width or the bar back, each change drawn at once: the kind (an icon each in the GUI; in the terminal
+  ‹ and › step through them and the name opens **Chart Kind…**, a list to type in), X and Series pickers
   (‹ steps back, the name and › forward) and the Y columns, which show their series' colours as the legend; the X
   column and a column that is not numeric are dimmed and refused as Y with their reason. **Edit Chart…** (F7, or
   Enter on the chart) lists the same settings for the keys, changed with Left/Right or Enter (Space in the terminal
-  toggles a Y) and drawn at once behind the list; Done or Escape closes it. Under the chart "plotted N rows", or
-  under the pointer its nearest X and values. The GUI paints round 1-2-5 ticks over faint rules, every category label
+  toggles a Y; Enter on the kind opens Chart Kind… and comes back) and drawn at once behind the list; Done or Escape
+  closes it. Under the chart "plotted N rows", or
+  under the pointer its nearest X and values. Bars and lines group rows that share a place: the side bar and Edit
+  Chart… list **Value** (Auto, Each Row on a line, Sum, Average, Count, Count Distinct, Min, Max), **By** (hour to year,
+  when X holds dates), **Stack** (Side by Side, Stacked, 100%) for bars and areas with several series, and for bars over
+  categories **Sort** and **Top**, each only while the kind uses it, with the axis
+  named after what was computed. In the terminal, a side bar short of rows keeps the kind, X, Series, the Y columns and
+  the series' colours, and **More…** opens Edit Chart… for the rest. Series past the sixteenth are one, **Other**, when rows are
+  grouped, else the summary counts them. The GUI paints round 1-2-5 ticks over faint rules, every category label
   that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
   the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
-  with every category label that fits and a column marking the pointer. Over text categories a chart draws the
+  with every category label that fits and a column marking the pointer. Horizontal bars and heatmaps scroll in both
+  by the wheel and, with the chart focused, Up, Down, Page Up, Page Down, Home and End. A pie lists its slices beside it, or under it in a narrow pane;
+  the terminal's becomes one 100% bar where there is no room for a circle, and says so. Over text categories a chart draws the
   first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
   64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
   as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
+- **Pivot tables** (F7 **Show Pivot Table**, or `p` in the results) are a kind of chart in both, with the same settings, headings that
+  sort, signs that close lines, copy, export and place on a dashboard. Names and headings stay while the cells scroll: by the wheel, by a sideways wheel
+  or Shift with it, and by the arrow keys. The GUI shows a name in full in a box when it is cut; the terminal gives names the
+  width its columns leave over, and the line under the chart names the cell under the pointer. In a terminal of fewer
+  than six lines for the table, several values across share one heading line. **More…** has the settings a short side bar leaves out.
+- **Comparing two results** (F7 **Compare with Another Result…**, or `d` in the results) is a tab with the same rows, signs, counts and dialogs
+  in both. The GUI's line of counts scrolls sideways in a narrow pane; the terminal's takes a second line, and what does not fit there
+  is in F7 (`d` and `m` work as well). A terminal pane under five lines leaves the counts out to keep its rows.
+- **Show These Rows** (F7, `r` on the chart, or its button in the pane's last row while something is marked): a click, a
+  drag, Shift+click or the arrow keys mark places on the chart in both, and the table then has only the rows behind them.
+  The GUI fades the rest and frames the marked range; the terminal fades the rest and tints the range. **×** beside the button and Escape
+  clear the mark. A chart that is read down scrolls with its mark; Page Up, Page Down, Home, End and the wheel scroll it alone.
+- **Keep / Let Go of Result** (F7, `k` in the grid, or the pin on the tab: a pin icon in the GUI, ◇ and ◆ in the terminal)
+  holds the shown result through later runs of its file, before the new tabs; its line says how long ago it ran. After
+  such a run, Fetch More, Count Rows, whole-result export and editing are refused as "Kept from an earlier run", and the
+  run gutter speaks for the new results alone.
+- Colors: a chart has the theme's colors or the palette **Chart Colors…** gives it (Vivid, Color-Blind Safe, Warm, Cool, Muted),
+  and any series, bar column or slice one of its own, from **Color of a Series…** or a click on its name in the side bar. Both
+  lists show the colors before their names, as squares in the GUI and `■` in the terminal, and filter as you type; a typed
+  `#0a66c2` is a color too. The theme's seven are its accent and terminal colors without those that look alike, and each
+  palette has a set for light and for dark backgrounds.
+- **Save Chart…** (F7) writes the statement and its chart to `<consoles>/<connection>/charts/<name>.sql`, never over a file that
+  is there. The Database panel lists the files under **Charts**; **Move Chart to Trash** is in a row's menu (Linux). A chart's
+  line in an open file is rewritten when its chart changes, as one edit; a line Lenz cannot read stays, and the line over the
+  results says what in it is wrong.
+- Dashboards: see the [guide](sql.md#dashboards) for what they do. On the page the arrow keys select a chart, Enter opens it
+  over the page, where the arrows move the pointer and Space filters by the place pointed at; `r` rows, `o` query, `t` text,
+  `p` parameters, `c` colors, `x` clears the filters, F5 reads again, `e` Edit Layout, Escape goes back. In Edit Layout
+  Shift+arrows move, `+` `-` `>` `<` size, `b` places it beside, below or on a new row, `s` shows it as chart, table or
+  figures, `c` gives it its own colors and Delete removes it; dragging does the same in both. The terminal draws the page in
+  cells with the same rows and widths, and one chart under another below 80 columns. A bar chart's
+  hovered values stand in its title's line there, where the GUI has a box beside the pointer too. A chart reads up to
+  200,000 rows or 64 MiB, and a dashboard 512 MiB; one that stops there says how many rows it has and is not filtered.
 - Export: **Export Result…** (F7, `e` in the grid, or the results heading's **Export** button; CSV and its path chosen, so
   Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers, booleans and NULL typed; exact numbers as
   strings, so no digit is lost), JSON
@@ -410,8 +453,8 @@ To turn them on and start, see [AI features](ai.md); this is the reference for b
 adapters read the one saved value (`ai_features` in `settings.json`). Off, it is the only AI entry anywhere: no other AI
 command is in a menu, Find Action or the shortcut list, the status bar names no agent, and Lenz opens no port, writes no file
 and sets no variable for one. Turning it off closes the connection, the Walkthrough and the canvases; turning it on again
-brings none of them back. Another window that is already open keeps its own state until it restarts. Lenz SQL has neither the
-setting nor the commands, and neither has a build without the `ai` Cargo feature, nor one for Windows, where Lenz has no
+brings none of them back. Another window that is already open keeps its own state until it restarts. Lenz SQL keeps
+a setting of its own and offers the agent other tools ([below](#an-agent-in-lenz-sql)). There is no AI in a build without the `ai` Cargo feature, nor one for Windows, where Lenz has no
 terminal yet.
 
 **On is the permission.** With AI Features on, any agent that connects to Lenz, Claude Code or pi, is told, in every project
@@ -639,6 +682,31 @@ the end:
 Clicks, the wheel, tiny windows, a dialog over the canvas and both themes are covered by each adapter's own tests. No behaviour
 gap was found beyond the presentation differences named above. Two ignored tests run the installed Claude Code and the installed
 pi against Lenz, each in a settings folder of its own, with a scripted model.
+
+### An agent in Lenz SQL
+
+The [guide](sql.md#work-with-an-agent) says what it is for. Turning the setting on, starting an agent, its panel and its status
+bar are as above, except that the panel is at the left, since the Database panel has the right, and the plain Terminal panel
+stays hidden. The agent starts in the consoles folder of the connection in front. Walkthroughs and canvases are Lenz Code's. In their place the agent has five tools:
+
+| Tool | Does |
+| --- | --- |
+| `schema` | Lists the connections it reaches, saved charts and dashboards, tables and columns; describes up to 20 tables in full |
+| `query` | Runs one statement that reads, and gives the agent up to 500 rows of it |
+| `show_result` | Shows the user a statement's rows as a table or chart, in the connection's `agent.sql` |
+| `save_chart` | Runs a query once and saves it with its chart; replaces only a chart it saved itself and nobody changed |
+| `save_dashboard` | Gives a dashboard, or lays saved charts out as one unsaved edit of its file |
+
+- Its statements are checked first (one statement, that starts as a read, and calls none of the functions known to act), and then run where the database itself
+  allows no writes. An exception stays: a function that you made can do what your database user can.
+- An answer goes to the front only while the agent's panel has the keys. Otherwise the status bar says `✻ New answer: …` or
+  `✻ New dashboard: …`, and a click there or **Show Agent's Answer** opens it.
+- A dashboard you change while the agent's version waits stays yours, and the agent's is dropped with a notice.
+- With **Agent Sees Rows** off, `query` is refused, the other tools tell the agent only the column names and whether there were rows, and a
+  failure's message is kept from it where it could quote a value.
+- With a dashboard in front the agent reaches the connection of the selected chart.
+
+Both adapters have all of it, with the same tests for an answer and a dashboard that wait and that come to the front.
 
 ## Draft marks, Find and the explorer
 

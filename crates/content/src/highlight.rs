@@ -622,9 +622,10 @@ fn on_worker<R: Send + 'static>(job: impl FnOnce() -> Option<R> + Send + 'static
 const SYNTAX_WORKERS: usize = 3;
 
 /// glibc keeps a freed syntax tree's pages in the worker's arena, so one parse of a large file stayed
-/// resident for the life of the process. Hand them back after each parse, off the UI thread.
+/// resident for the life of the process. Hand them back after each parse, off the UI thread. It takes a few milliseconds:
+/// for whoever drops many megabytes at once.
 #[allow(unsafe_code)] // the one FFI call in the crate; see `lib.rs`
-fn release_freed_memory() {
+pub fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only returns free heap pages to the kernel; no live allocation is touched.
     unsafe {

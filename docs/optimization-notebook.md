@@ -4,6 +4,69 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Lenz SQL: comparing two results — 2026-12-29
+
+200,000 rows of 12 columns against as many in the reverse order with 4,000 changed; release build of `sql-core`, five runs each,
+same container as the entry below. Raw output in the ignored `perf-results/`.
+
+| Rows matched | Median (range) |
+| --- | ---: |
+| By itself: finds the key first | 271 (258–280) ms |
+| By `id` | 237 (223–242) ms |
+| By three columns | 276 (267–278) ms |
+| As whole rows | 219 (211–221) ms |
+| By `id`, differences under 0.5 left out | 240 (234–300) ms |
+
+- **Kept: off the UI thread above 20,000 rows of both together.** Under that it is made at once, so a small one never shows as running.
+- **Kept: the two results are shared, not copied.** A comparison adds 12 bytes a row. The cost: fetching more rows into a
+  result while a comparison shares it copies those rows once.
+- **Not measured:** native macOS and Windows.
+
+## Lenz SQL: pivot tables — 2026-12-29
+
+Computing a pivot beside charts of the same rows: 200,000 rows of 12 columns, release build of `sql-core`, the medians of three
+runs of five each, on the same container as the entry below. It was busy with other work in the third run. Raw output in the
+ignored `perf-results/`.
+
+| | Lines | Medians |
+| --- | ---: | ---: |
+| Stacked bars; heatmap; bars by month | – | 36–46; 35–40; 43–82 ms |
+| Pivot of 40 lines by 6 columns | 41 | 58, 59, 92 ms |
+| Two levels | 2,041 | 82, 87, 88 ms |
+| Three levels, four values | 44,041 | 266, 273, 272 ms |
+| A line for every row, to the limit | 50,001 | 162, 167, 252 ms |
+
+- **Kept: each value column read once, side by side**, not again for every group it is summed in (cell, subtotal, totals). The first
+  version took about twice a chart's time for the smallest pivot; it now takes about one and a half times.
+- **Accepted: the largest ones take a quarter of a second** on the UI thread, once for each change of a setting. They are at
+  the limits of 200,000 rows and 50,000 lines. A worker would need its own copy of the rows or a lock on them, as for charts.
+- **Painting** draws the lines and columns in view alone: 0.9 ms a frame at 50,000 rows, as the other kinds take; a dashboard of
+  20 pivots follows the pointer in 1.3 ms with 8 in view and 2.3 ms with all.
+- **Not measured:** a real graphics card, the terminal's painting on its own, native macOS and Windows.
+
+## Lenz SQL: charts that group rows — 2026-12-28
+
+Computing a chart's points, before and after rows are grouped, in release builds of `sql-core`'s ignored `plot_bench`: three
+runs of each build in alternation, 15 plots a case, the median of the three medians. One Linux container (Xeon with AVX-512,
+4 cores). Both builds draw the same points, checked by a digest of all 15 cases. Raw output in the ignored `perf-results/`.
+
+| Rows that share no place | 1,000 rows | 50,000 rows | 200,000 rows |
+| --- | ---: | ---: | ---: |
+| Line over dates | 0.33 → 0.12 ms | 12.0 → 7.0 ms | 48.9 → 36.9 ms |
+| Line over numbers | 0.13 → 0.01 ms | 5.9 → 1.6 ms | 24.3 → 12.6 ms |
+| Scatter | 0.13 → 0.01 ms | 5.9 → 1.5 ms | 24.0 → 6.2 ms |
+| Bars over distinct labels | 0.37 → 0.12 ms | 15.7 → 5.3 ms | 90.2 → 50.6 ms |
+| Histogram | 0.23 → 0.07 ms | 9.0 → 4.0 ms | 37.0 → 20.8 ms |
+
+- **Much of the gain belongs to this processor.** The old loop compared each row's series name with the known ones, two empty
+  strings without a series column. Comparing two `String`s that never allocated takes 94 ns here, against 2 ns for
+  allocated or longer ones. Series are now numbered, so no names are compared. Another processor may gain little.
+- **Grouping 200,000 rows** (`group_bench`, one run of 9, medians): by day 68 ms, 12 categories 52 ms, 50,000 categories
+  19 ms, their greatest ten 72 ms, 12 categories by 50,000 series 103 ms. It happens once for each change of the chart, on the UI
+  thread as before, where bars over distinct labels took 90 ms. Kept there: a worker would need its own copy of the rows or a lock
+  on them.
+- **Not measured:** painting, the whole window's start and memory, a GPU, native macOS.
+
 ## The local gate: one test build, two programs at a time — 2026-12-29
 
 `scripts/ci-local.sh` before and after, one run each, in a Linux container with 4 cores and 16 GB. Debug builds, except the
@@ -3563,3 +3626,60 @@ hosted panes in Lenz Code. Release builds of both, one Linux machine; 3 rotated 
   3–7 MiB higher with wide spread. Nothing changed runs at launch; further rounds were stopped before they
   settled it. The demo app was open on the desktop during these rounds.
 - **Not measured:** notebook workloads (run, fetch, scroll of large results), memory of a long session, native macOS.
+
+## Lenz SQL charts and dashboards — 2026-12-29
+
+Before: `9780aab`, where Lenz SQL draws lines, bars, scatter charts and histograms and has no dashboards. After: eleven kinds of
+chart, saved charts, dashboards and the agent. One Linux machine (4 cores, no graphics card), release builds, old and new taking
+turns. Raw samples, probes and checksums are in the ignored `perf-results/sql-charts/`, `sql-dashboards/` and `sql-release/`.
+
+**One chart of 50,000 rows, repainted as the pointer moves** (`chart_paint_bench`, 21 frames, medians of 3 runs; a test window, so
+without what the graphics card adds):
+
+| Chart | Before | After |
+| --- | ---: | ---: |
+| Scatter | 31.7–32.1 ms | 0.9 ms |
+| Line | 34.2–34.4 ms | 10.6–10.9 ms |
+| Area | none | 15.7–15.9 ms (43.9–56.3 ms at first) |
+| Bar, 1,000 places | 0.8–1.3 ms | 1.0–1.1 ms |
+| Histogram | 0.7 ms | 0.8 ms |
+| The other seven kinds | none | 0.7–0.9 ms |
+
+**A dashboard of 20 charts of 10,000 rows** (`dashboard_bench`, mixed kinds, 41 frames, 3 runs):
+
+| | Window 1440 × 900, first | Now | Terminal 160 × 50 |
+| --- | ---: | ---: | ---: |
+| Point, median / worst | 16.1–16.4 / 23.8 ms | 4.4–4.8 / 6.4 ms | 2.0–2.1 / 3.4 ms |
+| Scroll, median / worst | 24.6–26.8 / 31.0 ms | 4.7–4.9 / 9.0 ms | 3.3–3.6 / 4.7 ms |
+| Pick a series, median / worst | 25.6–26.3 / 28.3 ms | 24.9–26.7 / 46.2 ms | 22.4–23.7 / 25.2 ms |
+
+- **Kept: many points as one picture** (`sql-gui/src/dots.rs`). A scatter chart of 10,000 points took 12 ms of every frame. From
+  500 points on they are drawn once at the screen's pixels and painted as an image until the chart, its size or its colours
+  change. Drawing it takes about 1 ms for 10,000 points, once.
+- **Kept: a line without what no pixel shows.** Of the points in one column of pixels the first, lowest, highest and last stay.
+- **Tried and dropped: the points in one layer**, so GPUI finds no order for each. It saved about 1 ms of 16.
+- **Not changed: a pick** groups the rows of every other chart again, once for each click, and takes up to three frames.
+- **Cost: bars and histograms repaint 0.1–0.2 ms slower**, with more controls in the side bar beside them.
+
+**Memory of a dashboard opened, moved over, scrolled and closed again** (the window on a private display, 30 cycles in about 6
+minutes). Open it adds about 52 MiB. At first nothing came back when it closed, and the program's own memory rose from 99 to 115 MiB
+in 20 cycles: not a leak (live blocks 59.35 MB after 1 cycle, 59.41 MB after 12), but freed blocks that glibc keeps for each thread
+that read. **Kept:** the rows are dropped on a thread that then calls `malloc_trim`. Closed, the program's own memory is 52 MiB after the
+first cycle and 63 MiB after 30 (48 before any), with 59.7 and 59.8 MB live after 1 and 25. The rest is fragments; whether it
+stops rising after more than 30 cycles was not measured.
+
+**Start-up, first result and idle** (5 rounds each, a console of one statement with 500 rows):
+
+| | Terminal before | after | Window before | after |
+| --- | ---: | ---: | ---: | ---: |
+| First content / readable | 9.6–17.0 ms | 10.5–16.3 ms | 481–570 ms | 492–532 ms |
+| F9 to the result | 1.9–2.5 ms | 2.1–2.9 ms | not measured | not measured |
+| RSS with the result | 45.5–46.5 MiB | 47.6–48.0 MiB | 219.5–220.8 MiB | 221.6–222.3 MiB |
+| of it, the program's own | 4.1–4.2 MiB | 4.3–4.4 MiB | 48.3–48.5 MiB | 48.6–49.0 MiB |
+| Idle, CPU ticks in 10 s | 0 | 0 | 2–4 | 2–4 |
+
+Of the 1.7 MiB more, 0.2–0.4 MiB is the program's own; the rest is pages of a larger executable, which processes share. Stripped,
+`lenz-sql` grew by 1.6 MB to 122.7 MB and `lenz-sql-tui` by 1.9 MB to 92.7 MB.
+
+- **Not measured:** what a real graphics card adds, dashboards on a slow server, the terminal's memory over many cycles, native
+  macOS and Windows.

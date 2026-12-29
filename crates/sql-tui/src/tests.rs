@@ -7,8 +7,13 @@ use sql_core::{Command, Config, Dialog, MENU, State};
 
 use crate::{App, Area};
 
+#[cfg(all(feature = "ai", unix))]
+mod agent;
+pub(crate) mod dash;
+mod diff;
 mod extras;
 mod fields;
+mod pivot;
 mod resize;
 
 pub(crate) fn config(dir: &Path) -> Config {
@@ -110,7 +115,7 @@ fn f9_runs_the_statement_at_the_caret_and_the_pane_shows_its_result() {
     settle(&mut app);
     assert_eq!(sqls(&app), ["select x, label from t order by x"]);
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, " ✓ t × ") && shows(&rows, "3 rows · "), "the tab has its table's name and a ×: {rows:#?}");
+    assert!(shows(&rows, " ✓ t ◇ × ") && shows(&rows, "3 rows · "), "the tab has its table's name, a pin and a ×: {rows:#?}");
     assert!(shows(&rows, "x INTEGER") && shows(&rows, "NULL"), "{rows:#?}");
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "running changes no file bytes");
@@ -232,7 +237,7 @@ fn f7_lists_lenz_sqls_commands_with_their_reasons_and_about_scrolls_in_a_tiny_te
     let mut app = App::new(config(dir.path()));
     keys(&mut app, &[KeyCode::F(7)]);
     // Tall enough for the whole menu.
-    let rows = screen(&mut app, 120, 90);
+    let rows = screen(&mut app, 120, 120);
     assert!(rows.iter().any(|r| r.contains("Run Statement — Open an SQL file first") && r.trim_end().ends_with("F9 │")), "{rows:#?}");
     assert!(shows(&rows, " Run ──") && shows(&rows, " Edit Rows ──") && shows(&rows, "Type a command's name"), "headings and the filter: {rows:#?}");
     assert!(shows(&rows, "About Lenz SQL"));
@@ -346,7 +351,9 @@ fn lenz_codes_menu_and_status_under_the_host_show_no_hidden_command() {
     assert!(!shows(&rows, code_core::chrome::ABOUT_TITLE), "{rows:#?}");
     keys(&mut app, &[KeyCode::Esc]);
     for id in [CommandId::GitBranches, CommandId::About, CommandId::ShowTerminal] {
-        assert!(host.hides(id));
+        // The user's shells are hidden by the session, whose terminals an agent uses.
+        assert!(host.hides(id) || id == CommandId::ShowTerminal);
+        assert_eq!(app.editor.session().disabled(id), Some(code_core::session::HOST_HIDDEN));
         assert!(app.editor.session().command_menu().iter().all(|a| a.id != id));
     }
     // Lenz Code's keys for hidden commands do nothing: Ctrl+Alt+T would show its terminal.
@@ -514,6 +521,13 @@ fn click(app: &mut App, column: u16, row: u16) {
         app.handle(Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }));
     }
     settle(app);
+}
+
+/// Opens the list of chart kinds by its name in the side bar, and types `find`.
+pub(crate) fn choose_kind(app: &mut App, find: &str) {
+    screen(app, 100, 30);
+    click_control(app, &Command::ChooseChartKind);
+    keys(app, &find.chars().map(KeyCode::Char).collect::<Vec<_>>());
 }
 
 /// A click on the drawn control (the results heading's or the chart side bar's) that runs `command`.
@@ -722,11 +736,29 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     let plot = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
     let settings = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.chart.clone()).unwrap();
     // The side bar's rows change it: the kind forward, text refused as Y with its reason, a Y column off and on.
-    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Scatter));
-    assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter);
-    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Bar));
+    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Area));
+    assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Area);
+    // A click on its name lists every kind; typing finds one.
+    choose_kind(&mut app, "");
+    let rows = screen(&mut app, 100, 30);
+    assert!(sql_core::chart::Kind::ALL.iter().all(|k| shows(&rows, k.label())), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Esc]);
+    choose_kind(&mut app, "scat");
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!((plot(&app).unwrap().kind, app.sql.dialog()), (sql_core::chart::Kind::Scatter, None));
+    choose_kind(&mut app, "bar");
+    keys(&mut app, &[KeyCode::Enter]);
     let rows = screen(&mut app, 100, 30);
     assert!(rows.iter().any(|r| r.contains('█') || r.contains('▄')), "half-block bars: {rows:#?}");
+    // The bar is short of rows: the Y columns are there, and the settings left out are a click away.
+    assert!(shows(&rows, "■ total") && shows(&rows, "□ city") && !shows(&rows, " Top "), "{rows:#?}");
+    click_control(&mut app, &Command::ChartResult);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Top: ‹ All ›") && shows(&rows, "Sort: ‹ As Fetched ›"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Esc]);
+    let rows = screen(&mut app, 100, 40);
+    assert!(shows(&rows, " Top    ‹ All") && !shows(&rows, "More…"), "a taller bar holds them all: {rows:#?}");
+    screen(&mut app, 100, 30);
     click_control(&mut app, &Command::ChartY(2));
     assert_eq!(app.sql.notice(), Some(sql_core::chart::NOT_NUMERIC));
     click_control(&mut app, &Command::ChartY(1));
@@ -734,14 +766,37 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     assert!(shows(&rows, "Choose a Y column"), "the empty chart says why: {rows:#?}");
     click_control(&mut app, &Command::ChartY(1));
     click_control(&mut app, &Command::ChartSeries(Some(2)));
-    let rows = screen(&mut app, 100, 32);
+    let rows = screen(&mut app, 100, 36);
     assert!(shows(&rows, "■ Oslo") && shows(&rows, "■ Kyoto"), "the series' colours: {rows:#?}");
     click_control(&mut app, &Command::ChartSeries(None));
-    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Line));
+    choose_kind(&mut app, "line");
+    keys(&mut app, &[KeyCode::Down, KeyCode::Up, KeyCode::Enter]);
     assert_eq!(settings(&app).series, None);
+    // Dates grouped by month, and how: offered beside X's other settings, and named over the axis.
+    {
+        use sql_core::{chart::Measure, dates::Period, group::Aggregate};
+        screen(&mut app, 100, 40);
+        for period in [Period::Hour, Period::Day, Period::Week, Period::Month] {
+            click_control(&mut app, &Command::ChartBy(Some(period)));
+            screen(&mut app, 100, 40);
+        }
+        let rows = screen(&mut app, 100, 40);
+        assert!(shows(&rows, "2026-01") && shows(&rows, "2026-02") && shows(&rows, "sum of total") && shows(&rows, "day by month") && shows(&rows, " Value  ‹ Auto (Sum)"), "{rows:#?}");
+        click_control(&mut app, &Command::ChartValue(Measure::With(Aggregate::Max)));
+        assert_eq!(app.sql.notice(), None);
+        let rows = screen(&mut app, 100, 30);
+        assert!(shows(&rows, "max of total"), "{rows:#?}");
+        for &(w, h) in SIZES { screen(&mut app, w, h); }
+        // A narrow pane keeps what is plotted, and leads to the rest.
+        let rows = screen(&mut app, 50, 44);
+        assert!(shows(&rows, "Series ‹ none ›") && shows(&rows, "■ total") && shows(&rows, "More…"), "{rows:#?}");
+        screen(&mut app, 100, 30);
+        app.sql.run(Command::ChartValue(Measure::Auto), &mut app.editor).unwrap();
+        app.sql.run(Command::ChartBy(None), &mut app.editor).unwrap();
+    }
     // The pointer over the plot reads its nearest values on the summary line.
     screen(&mut app, 100, 30);
-    let (at, _) = app.plot_at.expect("a plot");
+    let Some(crate::chart::Hit::Across(at, _)) = app.plot_at else { panic!("a plot") };
     app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: at.x + at.width / 2, row: at.y + 1, modifiers: KeyModifiers::NONE }));
     let rows = screen(&mut app, 100, 30);
     assert!(app.hover.is_some() && rows[28].contains("· total "), "{rows:#?}");
@@ -754,7 +809,10 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     assert_eq!(app.sql.notice(), Some(sql_core::chart::NOT_NUMERIC));
     keys(&mut app, &[KeyCode::Home]);
     assert_eq!(app.sql.dialog().cloned(), before);
-    keys(&mut app, &[KeyCode::Right]);
+    // Enter on the kind lists them all, and comes back.
+    keys(&mut app, &[KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('o'), KeyCode::Char('n'), KeyCode::Enter]);
+    assert_eq!((plot(&app).unwrap().kind, app.sql.dialog().cloned()), (sql_core::chart::Kind::Donut, before));
+    keys(&mut app, &[KeyCode::Right, KeyCode::Right, KeyCode::Right]);
     assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter, "drawn at once, behind the list");
     keys(&mut app, &[KeyCode::Esc]);
     assert_eq!(app.sql.dialog(), None);
@@ -1201,5 +1259,113 @@ fn a_long_path_in_the_form_ends_in_an_ellipsis_until_focused() {
     let rows = screen(&mut app, 80, 24);
     let unfocused = row(&rows);
     assert!(unfocused.contains("/srv/data/") && unfocused.contains('…') && !unfocused.contains("warehouse-end"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+}
+
+/// Places are marked on every kind of chart by the pointer, drawn at every size; the rows behind them are the table's.
+#[test]
+fn places_are_marked_by_the_pointer_and_show_their_rows() {
+    use sql_core::chart::Kind;
+    let dir = folder(Some(SALES));
+    let mut app = App::new(config(dir.path()));
+    let path = app.sql.consoles().join("Numbers/console.sql");
+    std::fs::write(&path, "select day, total, city from d;").unwrap();
+    app.editor.0.dispatch(Code::Open(path.clone()));
+    let p = path.clone();
+    settle_until(&mut app, move |app| app.editor.session().state().active().is_some_and(|t| t.source() == p && t.loaded())
+        && app.sql.ready(&Command::Run, app.editor.session()) != Err("Still connecting"));
+    caret(&mut app, 0);
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle(&mut app);
+    keys(&mut app, &[KeyCode::F(6), KeyCode::Char('c')]);
+    let plot = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
+    screen(&mut app, 100, 30);
+    let Some(crate::chart::Hit::Across(at, _)) = app.plot_at else { panic!("a plot") };
+    // A drag marks the days from one to another; what it leaves out fades, and its rows are a click away.
+    let mouse = |app: &mut App, kind, column, row| app.handle(Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }));
+    let left = MouseButton::Left;
+    mouse(&mut app, MouseEventKind::Down(left), at.x + 2, at.y + 1);
+    mouse(&mut app, MouseEventKind::Drag(left), at.x + at.width / 2, at.y + 2);
+    mouse(&mut app, MouseEventKind::Up(left), at.x + at.width / 2, at.y + 2);
+    mouse(&mut app, MouseEventKind::Drag(left), at.x + at.width - 2, at.y + 2);
+    let marked = |app: &App| { let s = app.sql.results(app.editor.session()).unwrap().shown().unwrap(); (s.mark.as_ref().and_then(|m| m.0.span()), s.order.len()) };
+    let (Some((from, to)), all) = marked(&app) else { panic!("a mark") };
+    assert!(to - from > 5.0 && to < plot(&app).unwrap().x.1 - 5.0, "{from} to {to}");
+    app.hover = None;
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows[28].contains(" – ") && rows[28].contains("Show These Rows"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    screen(&mut app, 100, 30);
+    click_control(&mut app, &Command::ShowTheseRows);
+    assert!(plot(&app).is_none() && marked(&app).1 == (to - from) as usize + 1, "{:?} of {all}", marked(&app));
+    keys(&mut app, &[KeyCode::Char('c')]);
+    screen(&mut app, 100, 30);
+    // A click where nothing is leaves no mark; Escape then goes to the editor.
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!((marked(&app), app.sql.area()), ((None, all), Area::Results));
+    for command in [Command::ChartX(2), Command::ChartSeries(Some(2))] { app.sql.run(command, &mut app.editor).unwrap(); }
+    for kind in Kind::ALL {
+        app.sql.run(Command::ChartKind(kind), &mut app.editor).unwrap();
+        for &(w, h) in SIZES.iter().chain(&[(100, 40), (50, 44)]) {
+            screen(&mut app, w, h);
+            let cells: Vec<(u16, u16)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect();
+            let pane = app.pane_at;
+            let over: Vec<_> = cells.into_iter().filter(|(x, y)| *y > pane.y && plot(&app).is_some_and(|p| crate::chart::hovered(&p, app.plot_at, *x, *y).is_some())
+                && !app.controls_at.iter().any(|(r, _)| r.contains((*x, *y).into()))).collect();
+            let (Some(&a), Some(&b)) = (over.first(), over.last()) else { continue };
+            mouse(&mut app, MouseEventKind::Down(left), a.0, a.1);
+            mouse(&mut app, MouseEventKind::Drag(left), b.0, b.1);
+            mouse(&mut app, MouseEventKind::Up(left), b.0, b.1);
+            screen(&mut app, w, h);
+            keys(&mut app, &[KeyCode::Char('r')]);
+            assert!(plot(&app).is_none() && (1..=60).contains(&marked(&app).1), "{kind:?} at {w}×{h}: {:?}", marked_name(&app));
+            keys(&mut app, &[KeyCode::Char('c'), KeyCode::Esc]);
+            assert_eq!(marked_name(&app), None);
+        }
+    }
+}
+
+fn marked_name(app: &App) -> Option<String> { app.sql.results(app.editor.session())?.shown()?.mark.as_ref().map(|m| m.1.clone()) }
+
+/// A chart is kept from the line under it, listed in the panel, and drawn again by a click there.
+#[test]
+fn a_chart_is_saved_from_its_line_and_opened_in_the_panel() {
+    let dir = folder(Some(SALES));
+    let mut app = App::new(config(dir.path()));
+    let open = |app: &mut App, path: std::path::PathBuf| {
+        app.editor.0.dispatch(Code::Open(path.clone()));
+        settle_until(app, move |app| app.editor.session().state().active().is_some_and(|t| t.source() == path && t.loaded()) && app.sql.ready(&Command::Run, app.editor.session()) != Err("Still connecting"));
+        caret(app, 0);
+    };
+    let path = app.sql.consoles().join("Numbers/console.sql");
+    std::fs::write(&path, "select day, total, city from d;").unwrap();
+    open(&mut app, path);
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle(&mut app);
+    keys(&mut app, &[KeyCode::F(6), KeyCode::Char('c')]);
+    screen(&mut app, 100, 30);
+    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Area));
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows[28].contains(" Save Chart… "), "{rows:#?}");
+    click_control(&mut app, &Command::SaveChart);
+    type_text(&mut app, "Sales by day");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let file = app.sql.consoles().join("Numbers/charts/Sales by day.sql");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "-- chart: Sales by day\n-- area, x day, y total\nselect day, total, city from d;\n");
+    settle_until(&mut app, |a| a.sql.panel().rows().iter().any(|r| r.label == "Sales by day"));
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Charts") && shows(&rows, "Sales by day"), "{rows:#?}");
+    let y = rows.iter().position(|r| r.contains("Sales by day")).unwrap() as u16;
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] { app.handle(Event::Mouse(MouseEvent { kind, column: 85, row: y, modifiers: KeyModifiers::NONE })); }
+    let p = file.clone();
+    settle_until(&mut app, move |a| a.editor.session().state().active().is_some_and(|t| t.source() == p) && a.sql.results(a.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.plot.is_some()));
+    // One whose column is gone shows its table, and why above it.
+    std::fs::write(file.with_file_name("Gone.sql"), "-- chart: Gone\n-- bar, x region, y total\nselect day, total from d;\n").unwrap();
+    open(&mut app, file.with_file_name("Gone.sql"));
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle_until(&mut app, |a| a.sql.results(a.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.strip().is_some()));
+    let rows = screen(&mut app, 120, 30);
+    assert!(shows(&rows, "There is no column `region`.") && shows(&rows, "2026-01-01"), "{rows:#?}");
     for &(w, h) in SIZES { screen(&mut app, w, h); }
 }

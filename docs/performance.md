@@ -299,6 +299,15 @@ spread, except Diff's GUI RSS 1.4 MiB higher after launch, all of it the executa
 measurements](optimization-notebook.md#lenz-sql-release-validation--2026-12-07); Redshift, macOS and Windows are
 unmeasured.
 
+A dashboard of 20 charts with 10,000 rows each follows the pointer in **4.4–4.8 ms** a frame in the window and **2.0–2.1 ms** in the
+terminal, and scrolls in 4.7–4.9 and 3.3–3.6 ms (medians, without the graphics card's part). It adds about 52 MiB while
+it is open. One chart of 50,000 points repaints in 0.9 ms, a line of as many in 11 ms. See the [chart and dashboard
+measurements](optimization-notebook.md#lenz-sql-charts-and-dashboards--2026-12-29).
+
+A pivot table of 200,000 rows is computed in **58–92 ms** for a small one and about 270 ms at the largest. Two results of 200,000 rows
+are compared in **219–276 ms**, beside the frame. See the [pivot](optimization-notebook.md#lenz-sql-pivot-tables--2026-12-29) and
+[comparison](optimization-notebook.md#lenz-sql-comparing-two-results--2026-12-29) measurements.
+
 ### Lenz Code
 
 A bounded SQL completion check (512 tables × 16 columns, Linux release, ten alternating pairs)

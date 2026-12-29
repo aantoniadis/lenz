@@ -359,47 +359,95 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut gui = Gui { window, v, console: gui_console };
-    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    gui.v.simulate_resize(size(px(900.0), px(1100.0)));
     let mut tui = App::new(config(tui_dir.path()));
     tui.editor.0.dispatch(Code::Open(tui_console.clone()));
     let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
     gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
     settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
     // Each adapter's own folder is left out of paths, so the rest compares.
-    type Both = (Seen, Option<sql_core::chart::Plot>);
+    // The mark on the chart, the rows shown and their name, too.
+    type Marks = (Option<String>, Vec<usize>, Option<String>);
+    type Both = (Seen, Option<sql_core::chart::Plot>, Marks);
     let both = |sql: &Sql, session: &Session, console: &Path, dir: &Path| -> Both {
         let mut seen = seen(sql, session, console);
         let dir = dir.display().to_string();
         seen.2 = seen.2.map(|n| n.replace(&dir, ""));
         if let Some(Dialog::Export(e)) = &mut seen.5 { e.path = e.path.replace(&dir, ""); }
-        (seen, sql.results(session).and_then(|r| r.shown()).and_then(|s| s.plot.as_deref().cloned()))
+        let s = sql.results(session).and_then(|r| r.shown());
+        let marks = s.map_or_else(Default::default, |s| (s.mark.as_ref().map(|m| m.1.clone()), s.order.clone(), s.view.only.as_ref().map(|o| o.name.clone())));
+        (seen, s.and_then(|s| s.plot.as_deref().cloned()), marks)
     };
     let none = KeyModifiers::NONE;
     let key = |c: KeyCode| (c, none);
     use sql_core::{Command, chart::Kind};
     /// Keys in each adapter, or a click on the drawn control (the GUI's by its selector, the terminal's by its command).
-    enum Step { Keys(&'static str, Keys), Click(&'static str, Command) }
+    /// A kind is its icon in the GUI; the terminal's side bar opens the list of kinds, where it is typed.
+    enum Step { Keys(&'static str, Keys), Click(&'static str, Command), Kind(&'static str, Kind) }
     let steps: Vec<(&str, Step)> = vec![
         ("running the statement", Step::Keys("ctrl-enter", vec![key(KeyCode::F(9))])),
         ("the results", Step::Keys("f6", vec![key(KeyCode::F(6))])),
         ("the chart by its toggle", Step::Click("view-chart", Command::ShowChart)),
-        ("bars by the side bar", Step::Click("chart-kind-bar", Command::ChartKind(Kind::Bar))),
+        ("bars by the side bar", Step::Kind("chart-kind-bar", Kind::Bar)),
         ("text refused as Y", Step::Click("chart-y-2", Command::ChartY(2))),
         ("a Y column off", Step::Click("chart-y-1", Command::ChartY(1))),
         ("the Y column on", Step::Click("chart-y-1", Command::ChartY(1))),
+        ("the greatest five", Step::Click("chart-top-next", Command::ChartTop(Some(5)))),
+        ("by value", Step::Click("chart-sort-next", Command::ChartSort(sql_core::chart::Sort::Value))),
+        ("as fetched", Step::Click("chart-sort-back", Command::ChartSort(sql_core::chart::Sort::Fetched))),
+        ("all categories", Step::Click("chart-top-back", Command::ChartTop(None))),
+        ("the days by the greatest", Step::Click("chart-value-back", Command::ChartValue(sql_core::chart::Measure::With(sql_core::group::Aggregate::Max)))),
+        ("the days as they are", Step::Click("chart-value-next", Command::ChartValue(sql_core::chart::Measure::Auto))),
         ("a series column", Step::Click("chart-series-next", Command::ChartSeries(Some(0)))),
         ("no series", Step::Click("chart-series-back", Command::ChartSeries(None))),
-        ("a histogram by the keys", Step::Keys("enter home left escape",
-            vec![key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Esc)])),
+        ("a histogram by the keys", Step::Keys("enter home left left escape",
+            vec![key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Left), key(KeyCode::Esc)])),
         ("the table by its toggle", Step::Click("view-table", Command::ShowTable)),
-        ("a line again", Step::Keys("c enter home right right escape",
-            vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
+        ("a line again", Step::Keys("c enter home right right right right escape",
+            vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
+        ("a mark over two days", Step::Keys("right right shift-right", vec![key(KeyCode::Right), key(KeyCode::Right), (KeyCode::Right, KeyModifiers::SHIFT)])),
+        ("the rows of the mark", Step::Keys("r", vec![key(KeyCode::Char('r'))])),
+        ("the chart with its mark", Step::Click("back-to-chart", Command::ShowChart)),
+        ("the rows by their button", Step::Click("show-these-rows", Command::ShowTheseRows)),
+        ("the chart by its key", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
+        ("no mark", Step::Click("clear-mark", Command::MarkChart(None))),
+        ("the last day, let go", Step::Keys("left escape", vec![key(KeyCode::Left), key(KeyCode::Esc)])),
+        ("bars that lie", Step::Kind("chart-kind-horizontal-bar", Kind::HorizontalBar)),
+        ("a series of cities", Step::Click("chart-series-back", Command::ChartSeries(Some(2)))),
+        ("stacked", Step::Click("chart-stack-next", Command::ChartStack(sql_core::chart::Stack::Stacked))),
+        ("stacked to 100%", Step::Click("chart-stack-next", Command::ChartStack(sql_core::chart::Stack::Percent))),
+        ("the colours of a series by its name", Step::Click("chart-part-0", Command::ChooseInk(0))),
+        ("red", Step::Keys("r e d enter", vec![key(KeyCode::Char('r')), key(KeyCode::Char('e')), key(KeyCode::Char('d')), key(KeyCode::Enter)])),
+        ("the list of colours", Step::Keys("f7 c h a r t space c o l enter", std::iter::once(KeyCode::F(7)).chain("chart col".chars().map(KeyCode::Char)).chain([KeyCode::Enter]).map(key).collect())),
+        ("a cool palette", Step::Keys("c o o enter", vec![key(KeyCode::Char('c')), key(KeyCode::Char('o')), key(KeyCode::Char('o')), key(KeyCode::Enter)])),
+        ("areas", Step::Kind("chart-kind-area", Kind::Area)),
+        ("a heatmap", Step::Kind("chart-kind-heatmap", Kind::Heatmap)),
+        ("a pie", Step::Kind("chart-kind-pie", Kind::Pie)),
+        ("a donut", Step::Kind("chart-kind-donut", Kind::Donut)),
+        ("a number", Step::Kind("chart-kind-number", Kind::Number)),
+        ("a bar and a line, of one column", Step::Kind("chart-kind-bar-and-line", Kind::BarLine)),
+        ("points", Step::Kind("chart-kind-scatter", Kind::Scatter)),
+        ("a pivot by its key", Step::Keys("p", vec![key(KeyCode::Char('p'))])),
+        ("cities down the side", Step::Click("chart-x-back", Command::ChartX(2))),
+        ("a cell", Step::Keys("right down down", vec![key(KeyCode::Right), key(KeyCode::Down), key(KeyCode::Down)])),
+        ("sorted by its column", Step::Keys("s", vec![key(KeyCode::Char('s'))])),
+        ("as parts of their line", Step::Click("chart-show-next", Command::Pivot(sql_core::pivot::Set::Share(sql_core::pivot::Share::Row)))),
+        ("the pivot's lines copied", Step::Keys("ctrl-c escape", vec![(KeyCode::Char('c'), KeyModifiers::CONTROL), key(KeyCode::Esc)])),
+        ("points again", Step::Kind("chart-kind-scatter", Kind::Scatter)),
+        ("the list of kinds", Step::Keys("enter home enter d o n u", vec![key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Enter),
+            key(KeyCode::Char('d')), key(KeyCode::Char('o')), key(KeyCode::Char('n')), key(KeyCode::Char('u'))])),
+        ("a donut from the list", Step::Keys("enter escape", vec![key(KeyCode::Enter), key(KeyCode::Esc)])),
         ("the table", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
         ("the Export button", Step::Click("export", Command::ExportResult)),
         ("exporting CSV", Step::Keys("enter", vec![key(KeyCode::Enter)])),
         ("the export dialog, JSON", Step::Keys("e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)])),
         ("exporting", Step::Keys("down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)])),
+        ("keeping it by its pin", Step::Click("keep-result-0", Command::KeepResult)),
+        ("running again beside it", Step::Keys("escape ctrl-enter", vec![key(KeyCode::Esc), key(KeyCode::F(9))])),
+        ("the kept one, let go by its key", Step::Keys("f6 [ k", vec![key(KeyCode::F(6)), key(KeyCode::Char('[')), key(KeyCode::Char('k'))])),
+        ("running a third time", Step::Keys("escape ctrl-enter", vec![key(KeyCode::Esc), key(KeyCode::F(9))])),
     ];
+    let kept = |app: &App| -> Vec<(bool, bool)> { app.sql.results(app.editor.session()).map_or(Vec::new(), |r| r.statements.iter().map(|s| (s.kept, s.earlier)).collect()) };
     for (step, action) in steps {
         match action {
             Step::Keys(keys, terminal) => {
@@ -409,8 +457,14 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
             Step::Click(selector, command) => {
                 let at = gui.v.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
                 gui.v.simulate_click(at, gpui::Modifiers::none());
-                crate::tests::screen(&mut tui, 100, 30);
+                crate::tests::screen(&mut tui, 100, 40);
                 crate::tests::click_control(&mut tui, &command);
+            }
+            Step::Kind(selector, kind) => {
+                let at = gui.v.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+                gui.v.simulate_click(at, gpui::Modifiers::none());
+                crate::tests::choose_kind(&mut tui, kind.label());
+                tui_keys(&mut tui, &[key(KeyCode::Enter)]);
             }
         }
         gui.settle();
@@ -425,8 +479,21 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
             "a Y column off" => assert_eq!(t.1.as_ref().and_then(|p| p.problem), Some("Choose a Y column"), "{step}"),
             "a histogram by the keys" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(Kind::Histogram), "{step}"),
             "the table by its toggle" | "the table" => assert!(t.1.is_none(), "{step}"),
+            "stacked to 100%" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.percent, p.problem)), Some((Kind::HorizontalBar, true, None)), "{step}"),
+            "areas" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.problem)), Some((Kind::Area, None)), "{step}"),
+            "a heatmap" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Grid(_))), "{step}"),
+            "a pie" | "a donut" | "a donut from the list" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Slices(_))), "{step}"),
+            "sorted by its column" | "as parts of their line" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Table(p)) if p.order == Some((0, false)) && p.lines.len() == 3) && t.2.0.as_deref() == Some("Total · 2026-01-01 · sum of total"), "{step}: {:?}", t.2.0),
+            "a number" => assert!(matches!(t.1.as_ref().map(|p| &p.shape), Some(sql_core::chart::Shape::Number(_))), "{step}"),
             "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
+            "a mark over two days" | "the chart with its mark" | "the chart by its key" => assert_eq!((t.2.0.as_deref(), t.2.1.len(), t.2.2.as_deref()), (Some("2026-01-02 – 2026-01-03"), 60, None), "{step}"),
+            "the rows of the mark" | "the rows by their button" => assert_eq!((t.1.is_none(), t.2.1.as_slice(), t.2.2.as_deref()), (true, &[1, 2][..], Some("2026-01-02 – 2026-01-03")), "{step}"),
+            "no mark" | "the last day, let go" => assert_eq!((t.2.0.as_deref(), t.1.is_some(), t.0.4), (None, true, Area::Results), "{step}"),
             "exporting CSV" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.csv")),
+            "keeping it by its pin" => assert_eq!(kept(&tui), [(true, false)], "{step}"),
+            "running again beside it" => assert_eq!(kept(&tui), [(true, true), (false, false)], "{step}"),
+            "the kept one, let go by its key" => assert_eq!(kept(&tui), [(false, true), (false, false)], "{step}"),
+            "running a third time" => assert_eq!(kept(&tui), [(false, false)], "{step}"),
             "exporting" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.json")),
             _ => {}
         }
@@ -916,4 +983,115 @@ fn the_pane_and_chart_bar_menu_commands_end_alike_in_both_adapters(cx: &mut Test
     }
     let end = *tui.sql.layout();
     assert_eq!((end.share, end.bar_shown), (Some(sql_core::layout::DEFAULT_SHARE + sql_core::layout::STEP), false));
+}
+
+/// What both must agree on of a dashboard: the file's text, its charts' order, places and lines, what is picked, pointed at,
+/// selected, over the page, and what stands in the heading.
+fn dashed(sql: &Sql, session: &Session) -> impl PartialEq + std::fmt::Debug + use<> {
+    let b = sql.board(session).expect("a dashboard");
+    let state = session.state();
+    let text = state.active().and_then(|t| state.view(t.id())).map(|v| { let s = v.snapshot(); s.copy_range(0..s.len_bytes()).unwrap() });
+    let places: Vec<_> = b.slots.iter().map(|s| (s.tile, s.x, s.width, s.height)).collect();
+    let lines: Vec<_> = (0..b.cells.len()).map(|i| (b.cells[i].title.clone(), b.line(i), b.cells[i].listed.len())).collect();
+    ((text, places, lines), (b.picks.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), b.at, b.selected, b.full, b.editing), (sql.area(), sql.dialog().cloned(), b.commands().to_vec()))
+}
+
+#[gpui::test]
+fn a_dashboard_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let ((gui_dir, gui_page), (tui_dir, tui_page)) = (crate::tests::dash::shop(), crate::tests::dash::shop());
+    let (base, path) = (gui_dir.path().to_owned(), gui_page.clone());
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_page.clone() };
+    gui.v.simulate_resize(size(px(1440.0), px(900.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_page.clone()));
+    let read = |sql: &Sql, session: &Session| sql.board(session).is_some_and(|b| b.cells.iter().all(|c| c.shown.is_some() && !c.reading));
+    gui.until(move |w, cx| read(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| read(&app.sql, app.editor.session()));
+    crate::tests::screen(&mut tui, 160, 48);
+    use KeyCode as K;
+    let (none, shift, ctrl) = (KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::CONTROL);
+    let steps: [(&str, Keys); 32] = [
+        ("right", vec![(K::Right, none)]), ("down", vec![(K::Down, none)]), ("home", vec![(K::Home, none)]), ("enter", vec![(K::Enter, none)]), ("right", vec![(K::Right, none)]), ("right", vec![(K::Right, none)]),
+        ("space", vec![(K::Char(' '), none)]), ("r", vec![(K::Char('r'), none)]), ("escape", vec![(K::Esc, none)]), ("escape", vec![(K::Esc, none)]),
+        ("e", vec![(K::Char('e'), none)]), ("-", vec![(K::Char('-'), none)]), ("shift-down", vec![(K::Down, shift)]), ("+", vec![(K::Char('+'), none)]), (">", vec![(K::Char('>'), none)]), ("b", vec![(K::Char('b'), none)]), ("s", vec![(K::Char('s'), none)]), ("delete", vec![(K::Delete, none)]),
+        ("ctrl-z", vec![(K::Char('z'), ctrl)]), ("ctrl-y", vec![(K::Char('y'), ctrl)]), ("ctrl-z", vec![(K::Char('z'), ctrl)]), ("escape", vec![(K::Esc, none)]),
+        ("c", vec![(K::Char('c'), none)]), ("down down down enter", vec![(K::Down, none), (K::Down, none), (K::Down, none), (K::Enter, none)]),
+        ("e", vec![(K::Char('e'), none)]), ("c", vec![(K::Char('c'), none)]), ("s p a enter r e d enter", "spa\nred\n".chars().map(|c| (if c == '\n' { K::Enter } else { K::Char(c) }, none)).collect()), ("escape escape", vec![(K::Esc, none), (K::Esc, none)]),
+        ("t", vec![(K::Char('t'), none)]), ("f6", vec![(K::F(6), none)]), ("t", vec![(K::Char('t'), none)]), ("ctrl-s", vec![(K::Char('s'), ctrl)]),
+    ];
+    for (n, (gui_key, tui_key)) in steps.into_iter().enumerate() {
+        if gui_key.chars().count() == 1 { gui.v.simulate_input(gui_key) } else { gui.v.simulate_keystrokes(gui_key) }
+        tui_keys(&mut tui, &tui_key);
+        gui.until(move |w, cx| read(w.sql(), w.session(cx)));
+        settle_until(&mut tui, move |app| read(&app.sql, app.editor.session()));
+        crate::tests::screen(&mut tui, 160, 48);
+        let g = gui.window.read_with(&gui.v, |w, cx| format!("{:#?}", dashed(w.sql(), w.session(cx)))).unwrap();
+        let t = format!("{:#?}", dashed(&tui.sql, tui.editor.session()));
+        assert!(g == t, "after step {n}, {gui_key}:\n{}", g.lines().zip(t.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("GUI {a}\nTUI {b}")).collect::<Vec<_>>().join("\n"));
+    }
+    gui.settle();
+    assert_eq!(std::fs::read(gui_page).unwrap(), std::fs::read(tui_page).unwrap());
+}
+
+/// What both must agree on of a comparison: what is counted, matched by and left out, each shown row's cells, and the dialog.
+fn diffed(sql: &Sql, session: &Session) -> impl PartialEq + std::fmt::Debug + use<> {
+    let s = sql.results(session).and_then(|r| r.shown()).expect("a result");
+    let diff = s.diff.as_ref().map(|d| (d.verdict(), d.chips().into_iter().map(|c| (c.label, c.on)).collect::<Vec<_>>()));
+    let cells: Vec<Vec<_>> = s.order.iter().map(|&r| (0..s.rows.columns().len()).map(|c| (s.shown_value(r, c).cloned(), s.was(r, c).cloned(), s.mark(r, c))).collect()).collect();
+    ((s.title(), diff, cells), (s.cursor, s.view.sort, s.view.filter.clone()), (sql.area(), sql.notice().map(untimed)), sql.checklist(session).map(|c| c.1))
+}
+
+#[gpui::test]
+fn a_comparison_of_two_results_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    const DATA: &str = "create table old(id integer, city text, total real); insert into old values (1, 'Athens', 1.5), (2, 'Volos', 2), (3, null, 3), (4, 'Chania', 4);
+        create table new(id integer, city text, total real); insert into new values (4, 'Chania', 4.001), (3, '', 3), (2, 'Volos', 20), (5, 'Rome', 5);";
+    let space = || {
+        let dir = folder(Some(DATA));
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, "select * from old;\nselect * from new;\n").unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let (base, path) = (gui_dir.path().to_owned(), gui_console.clone());
+    let window = sql_gui::testing::opened(cx, |cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path)));
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(1100.0), px(900.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    use KeyCode as K;
+    let none = KeyModifiers::NONE;
+    let typed = |text: &str| text.chars().map(|c| (K::Char(c), none)).collect::<Keys>();
+    let steps: Vec<(&str, Keys)> = vec![
+        ("ctrl-shift-enter", vec![(K::F(9), KeyModifiers::SHIFT)]), ("f6", vec![(K::F(6), none)]), ("d", typed("d")), ("enter", vec![(K::Enter, none)]),
+        ("d", typed("d")), ("d", typed("d")), ("d", typed("d")), ("d", typed("d")), ("d", typed("d")),
+        ("right right", vec![(K::Right, none), (K::Right, none)]), ("s", typed("s")), ("down", vec![(K::Down, none)]), ("v", typed("v")), ("escape", vec![(K::Esc, none)]),
+        ("m", typed("m")), ("space", typed(" ")), ("end enter", vec![(K::End, none), (K::Enter, none)]), ("m", typed("m")), ("enter end enter", vec![(K::Enter, none), (K::End, none), (K::Enter, none)]), ("k", typed("k")), ("e", typed("e")),
+    ];
+    for (n, (gui_key, tui_key)) in steps.into_iter().enumerate() {
+        if gui_key.chars().count() == 1 { gui.v.simulate_input(gui_key) } else { gui.v.simulate_keystrokes(gui_key) }
+        tui_keys(&mut tui, &tui_key);
+        gui.settle();
+        crate::tests::settle(&mut tui);
+        crate::tests::screen(&mut tui, 150, 44);
+        let g = gui.window.read_with(&gui.v, |w, cx| format!("{:#?}", diffed(w.sql(), w.session(cx)))).unwrap();
+        let t = format!("{:#?}", diffed(&tui.sql, tui.editor.session()));
+        assert!(g == t, "after step {n}, {gui_key}:\n{}", g.lines().zip(t.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("GUI {a}\nTUI {b}")).collect::<Vec<_>>().join("\n"));
+    }
+    // The export is open in both: each its own path, then the same file.
+    let file = |sql: &Sql| match sql.dialog() { Some(Dialog::Export(e)) => PathBuf::from(&e.path), other => panic!("{other:?}") };
+    let (gui_file, tui_file) = (gui.window.read_with(&gui.v, |w, _| file(w.sql())).unwrap(), file(&tui.sql));
+    gui.v.simulate_keystrokes("down down enter");
+    tui_keys(&mut tui, &[(K::Down, none), (K::Down, none), (K::Enter, none)]);
+    gui.settle();
+    crate::tests::settle(&mut tui);
+    let text = std::fs::read_to_string(gui_file).unwrap();
+    assert_eq!(text.lines().next().map(str::trim_end), Some("change,id,city before,city after,total before,total after"));
+    assert_eq!((text.lines().count(), &text), (6, &std::fs::read_to_string(tui_file).unwrap()));
 }

@@ -1,6 +1,8 @@
 //! Against a disposable `postgres:18-alpine` container with `ssl=on` and a throwaway CA, run only with
 //! `LENZ_PG_TESTS=1` (and Docker): `scripts/ci-local.sh` stays without a server. The container is named
 //! `lenz-test-<pid>-…` and removed when the test ends, whatever its outcome; no other container is touched.
+//! The agent's test also runs on a server of yours without Docker: `LENZ_PG_TESTS=5439`, its port on this machine, with the
+//! user, database and password `lenz`, `lenz` and `pw`.
 use std::{path::Path, process::Command};
 
 use super::*;
@@ -14,7 +16,7 @@ pub(crate) struct Container {
 }
 
 impl Drop for Container {
-    fn drop(&mut self) { let _ = Command::new("docker").args(["rm", "-f", &self.name]).output(); }
+    fn drop(&mut self) { if !self.name.is_empty() { let _ = Command::new("docker").args(["rm", "-f", &self.name]).output(); } }
 }
 
 fn run(program: &str, args: &[&str], dir: &Path) {
@@ -51,13 +53,23 @@ impl Container {
         Some(container)
     }
 
+    /// As [`Container::start`], or the server that already listens on the port `LENZ_PG_TESTS` gives.
+    pub(crate) fn start_or_use() -> Option<Self> {
+        match std::env::var("LENZ_PG_TESTS").ok()?.parse() {
+            Ok(port) if port > 1 => Some(Container { name: String::new(), port, certs: tempfile::tempdir().unwrap() }),
+            _ => Self::start(),
+        }
+    }
+
     fn server(&self, tls: Tls) -> Server {
         Server { host: "localhost".into(), port: self.port, database: "lenz".into(), user: "lenz".into(), tls, ca_file: None, secret: Secret::Plaintext, statement_timeout: None, ssh: None }
     }
 
     /// `sql` through `psql` in the container, as the owner: its output, unaligned.
     pub(crate) fn sql(&self, sql: &str) -> Result<String, String> {
-        let out = Command::new("docker").args(["exec", &self.name, "psql", "-h", "127.0.0.1", "-U", "lenz", "-d", "lenz", "-XAtc", sql])
+        let port = self.port.to_string();
+        let (program, first): (&str, &[&str]) = if self.name.is_empty() { ("psql", &["-p", &port]) } else { ("docker", &["exec", &self.name, "psql"]) };
+        let out = Command::new(program).args(first).args(["-h", "127.0.0.1", "-U", "lenz", "-d", "lenz", "-XAtc", sql])
             .env("PGPASSWORD", "pw").output().map_err(|e| e.to_string())?;
         if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
     }
@@ -122,7 +134,7 @@ fn postgres_in_a_disposable_container() {
     assert!(matches!(&rows[0][..4], [Value::Decimal(sum), Value::Decimal(_), Value::Decimal(round), Value::Decimal(nan)]
         if sum == "12.50" && round == "4.50" && nan == "NaN"), "{rows:?}");
     let Value::Text(at) = &rows[0][5] else { panic!("{rows:?}") };
-    assert_eq!(crate::chart::date(at), crate::chart::date("2024-01-15T09:00:00Z"), "{at}");
+    assert_eq!(crate::dates::date(at), crate::dates::date("2024-01-15T09:00:00Z"), "{at}");
     assert!(matches!(&rows[0][6..], [Value::Text(_), Value::Text(_)]), "interval and point stay text: {rows:?}");
     // A statement no cursor holds runs as itself.
     let (rows, _, _) = ran(&pg, &rx, 2, "show server_version").unwrap();
@@ -458,7 +470,7 @@ pub(crate) const SVV: &str = "create view information_schema.svv_all_tables as s
 /// A Redshift-path session on `db`: the cancel requests sent before a second session ends the first, `terminate`.
 fn redshift(db: &Container, writes: bool, terminate: u32) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) {
     let (tx, rx) = async_channel::unbounded();
-    let pg = Postgres::start(db.server(Tls::Disable), Password::Given(Some("pw".into())), 7, writes, Some(terminate), tx).unwrap();
+    let pg = Postgres::start(db.server(Tls::Disable), Password::Given(Some("pw".into())), 7, writes, Some(terminate), false, tx).unwrap();
     match next(&rx) {
         Event::Opened { connection: 7, catalog } => (pg, rx, catalog),
         other => panic!("{other:?}"),

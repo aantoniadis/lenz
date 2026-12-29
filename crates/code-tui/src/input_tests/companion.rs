@@ -53,7 +53,7 @@ fn press(a: &mut App, code: KeyCode) { key(a, code, KeyModifiers::NONE); }
 
 /// The agents' panel at the bottom, as the user left it.
 fn at_the_bottom(a: &mut App) {
-    let layout = code_core::session::Layout { agent_side: Side::Bottom, ..a.session.state().layout() };
+    let layout = code_core::session::Layout { agent_side: Some(Side::Bottom), ..a.session.state().layout() };
     a.dispatch(Command::SetLayout(layout));
 }
 
@@ -254,7 +254,7 @@ fn the_agent_panel_stands_at_the_side_it_is_moved_to() {
     // There, the explorer's edge, the text, the menu and the wheel are where they are drawn.
     let tree = a.layout.tree;
     drag(&mut a, (tree.right() - 1, tree.y + 1), (tree.right() + 3, tree.y + 1));
-    assert_eq!((a.layout.tree.width, a.session.state().layout().agent_side), (tree.width + 4, Side::Left));
+    assert_eq!((a.layout.tree.width, a.session.state().layout().agent_side), (tree.width + 4, Some(Side::Left)));
     a.run(CommandId::WidenExplorer);
     draw(&mut a, 150, 30);
     assert_eq!(a.layout.tree.width, tree.width + 6);

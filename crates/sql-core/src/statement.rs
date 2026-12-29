@@ -1,9 +1,16 @@
 //! One statement of a run and what came of it: its state, typed rows, the grid's view and timing.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use crate::{chart::{Chart, Plot}, export, result::{Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
+use crate::{Command, answer::{ANSWERED, Answer}, chart::{Chart, Plot}, diff::Diff, export, mark::Marked, result::{Column, Only, Rows, Value, View}, saved::Saved, table::{Editable, Edits, Mark, Role, Source}};
+
+/// Why a result kept through a run of its file cannot reach its table or fetch.
+pub(crate) const EARLIER: &str = "Kept from an earlier run";
+/// Why a comparison cannot do what a statement's own result does.
+pub(crate) const COMPARED: &str = "This is a comparison: show one of its results first";
+/// The memory a window's kept results take together at most.
+pub(crate) const MAX_KEPT: usize = 256 << 20;
 
 /// The most values the selection's numbers are summed over ([`Statement::selection_stats`]).
 pub const STATS_CELLS: usize = 250_000;
@@ -17,7 +24,8 @@ pub struct Statement {
     pub range: std::ops::Range<usize>,
     pub sql: String,
     pub state: State,
-    pub rows: Rows,
+    /// Shared with the comparisons made of them.
+    pub rows: Arc<Rows>,
     pub view: View,
     /// The fetched rows in the view's order, as indices; kept current with the rows and the view.
     pub order: Vec<usize>,
@@ -39,6 +47,8 @@ pub struct Statement {
     pub chart: Option<Chart>,
     /// The chart drawn in place of the table, computed again when the rows or the view change; `None`: the table.
     pub plot: Option<Arc<Plot>>,
+    /// The places marked on the chart, and their name when they were: a mark whose name changes is gone.
+    pub mark: Option<(Marked, String)>,
     /// The table it reads its rows from as they are, if it is a plain SELECT of one table.
     pub source: Option<Source>,
     /// Its columns against its table, once the table was described: edits, foreign keys.
@@ -51,6 +61,23 @@ pub struct Statement {
     pub total: Option<Result<u64, String>>,
     /// Fetch All: each page asks for the next until the result ends or reaches its bound.
     pub fetch_all: bool,
+    /// Kept through later runs of its file (Keep Result).
+    pub kept: bool,
+    /// Its file ran again since: nothing ties it to the file's text any more.
+    pub earlier: bool,
+    /// When it was run.
+    pub at: Instant,
+    /// What an agent said of it, when it is an agent's.
+    pub answer: Option<Box<Answer>>,
+    /// The two results it compares, when it is a comparison: its rows are lines of this, and [`Statement::rows`] has
+    /// its columns alone.
+    pub diff: Option<Box<Diff>>,
+    /// Its table's primary key, as columns of it, kept when nothing reaches its table any more.
+    pub(crate) key: Vec<usize>,
+    /// The chart the lines above it in its file hold, which it draws.
+    pub saved: Option<Box<Saved>>,
+    /// Its text in the file, where values were put in for its parameters.
+    pub(crate) written: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,14 +92,68 @@ pub enum State {
 }
 
 impl Statement {
-    pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String) -> Self {
-        Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false }
+    pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String, at: Instant) -> Self {
+        Self { id, range, sql, state: State::Queued, rows: Arc::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
+            chart: None, plot: None, mark: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false, kept: false, earlier: false, at, answer: None, diff: None, key: Vec::new(), saved: None, written: None }
     }
+
+    /// Its file runs again while it is kept: its rows, view and chart stay, and nothing reaches its table any more.
+    pub(crate) fn outlive(&mut self) {
+        self.earlier = true;
+        self.key = self.primary_key();
+        self.end_rows();
+        (self.fetching, self.fetch_all) = (false, false);
+        (self.edit, self.edit_error) = (None, Some(EARLIER));
+        if !self.edits.is_empty() || self.edits.typing.is_some() {
+            self.edits = Edits::default();
+            self.reorder();
+        }
+    }
+
+    /// No more rows come: those fetched stay.
+    pub(crate) fn end_rows(&mut self) {
+        // Rows a comparison shares are not copied for nothing.
+        if self.rows.more { Arc::make_mut(&mut self.rows).end(); }
+    }
+
+    /// The columns that are its table's primary key, when it shows the whole of it.
+    pub(crate) fn primary_key(&self) -> Vec<usize> {
+        let Some(e) = &self.edit else { return self.key.clone() };
+        let key: Vec<usize> = (0..self.rows.columns().len()).filter(|c| matches!(self.column_role(*c), Some(Role::Key(_)))).collect();
+        if key.len() == e.info.primary_key.len() { key } else { Vec::new() }
+    }
+
+    /// Its first page (with `columns`) or a later one; whether more can be fetched and held.
+    pub(crate) fn page(&mut self, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration) -> bool {
+        if let Some(columns) = columns {
+            self.rows = Arc::new(Rows::new(columns));
+            (self.state, self.elapsed, self.changes) = (State::Done, Some(elapsed), changes);
+        } else {
+            self.fetched = Some(self.fetched.unwrap_or_default() + elapsed);
+            self.fetching = false;
+        }
+        let keep = Arc::make_mut(&mut self.rows).add(rows, more);
+        self.reorder();
+        keep
+    }
+
+    /// A fetch that failed or was stopped: the rows fetched stay. What to say of it.
+    pub(crate) fn fetch_failed(&mut self, error: &str) -> String {
+        (self.fetching, self.fetch_all) = (false, false);
+        self.end_rows();
+        match crate::restarted(error) {
+            Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
+            None if error.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
+            None => error.to_owned(),
+        }
+    }
+
+    /// Why what needs the session of the user's own run cannot reach its table, if not.
+    pub(crate) fn unlinked(&self) -> Option<&'static str> { if self.diff.is_some() { Some(COMPARED) } else if self.earlier { Some(EARLIER) } else { self.answer.as_ref().map(|_| ANSWERED) } }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
     pub(crate) fn reorder(&mut self) {
-        self.order = self.view.order(&self.rows);
+        self.order = match &self.diff { Some(diff) => diff.order(&self.view), None => self.view.order(&self.rows) };
         // Rows to insert follow the fetched ones, whatever the order.
         self.order.extend(self.rows.len()..self.rows.len() + self.edits.added.len());
         self.cursor.0 = self.cursor.0.min(self.order.len().saturating_sub(1));
@@ -82,18 +163,80 @@ impl Statement {
     /// Draws [`Statement::chart`] from the rows in the view.
     pub(crate) fn replot(&mut self) {
         self.plot = self.chart.as_ref().map(|c| Arc::new(c.plot(&self.rows, &self.order)));
+        // Other rows or settings may leave other places there; a pivot's cell keeps its mark where it goes.
+        if let Some((mark, name)) = &mut self.mark && mark.from == mark.to && let Some(crate::chart::Plot { shape: crate::chart::Shape::Table(t), .. }) = self.plot.as_deref()
+            && let Some(there) = t.find(name) { *mark = there; }
+        let plot = self.plot.as_ref();
+        self.mark.take_if(|(mark, name)| plot.and_then(|p| p.mark_name(mark)).as_ref() != Some(name));
+    }
+
+    /// Marks places on the chart, or none.
+    pub(crate) fn set_mark(&mut self, mark: Option<Marked>) {
+        self.mark = mark.and_then(|m| Some((m, self.plot.as_ref()?.mark_name(&m)?)));
+    }
+
+    /// Shows the table with the rows behind the mark alone.
+    pub(crate) fn show_marked(&mut self) {
+        let (Some((mark, name)), Some(plot), Some(chart)) = (&self.mark, &self.plot, &self.chart) else { return };
+        let rows = crate::mark::rows_behind(chart, plot, mark, &self.rows, &self.order);
+        self.view.only = Some(Only { name: name.clone(), rows: rows.into() });
+        (self.plot, self.cursor, self.anchor) = (None, (0, 0), None);
+        self.reorder();
     }
 
     /// The value fetched row `row` shows in column `column`: an edit staged on it, else as fetched.
     pub fn shown_value(&self, row: usize, column: usize) -> Option<&Value> {
+        if let Some(diff) = &self.diff { return diff.value(row, column); }
         if let Some(added) = row.checked_sub(self.rows.len()) { return self.edits.added.get(added)?.get(column); }
         self.edits.cells.get(&(row, column)).or_else(|| self.rows.rows().get(row)?.get(column))
     }
 
-    /// The tab's title: its table's name for a plain SELECT of one table, else its text on one line.
+    /// The value a comparison's changed cell had before, shown as `before → after`.
+    pub fn was(&self, row: usize, column: usize) -> Option<&Value> { self.diff.as_ref()?.was(row, column) }
+
+    /// What fetched row `row` holds in `column` as a value to copy: a changed cell has both of its values.
+    pub(crate) fn copied_value(&self, row: usize, column: usize) -> Option<std::borrow::Cow<'_, Value>> {
+        let value = self.shown_value(row, column)?;
+        Some(match self.was(row, column) { Some(was) => std::borrow::Cow::Owned(Value::Text(format!("{} → {}", was.display(), value.display()))), None => std::borrow::Cow::Borrowed(value) })
+    }
+
+    /// What it is, in full, for its tab under the pointer: its text on one line, or the results it compares.
+    pub fn tip(&self) -> String { if self.diff.is_some() { self.title() } else { self.sql.split_whitespace().collect::<Vec<_>>().join(" ") } }
+
+    /// The tab's title: an answer's, its table's name for a plain SELECT of one table, else its text on one line.
     pub fn title(&self) -> String {
+        if let Some(answer) = &self.answer { return format!("{} {}", answer.mark, answer.title); }
+        if let Some(diff) = &self.diff { return diff.title(); }
+        if let Some(saved) = self.saved.as_ref().filter(|s| !s.title.is_empty()) { return saved.title.clone(); }
         if let Some(source) = &self.source { return source.table.name().to_owned(); }
         self.sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Its text as its file has it.
+    pub(crate) fn text(&self) -> &str { self.written.as_deref().unwrap_or(&self.sql) }
+
+    /// The line above its rows, if something is to be said of them: an answer's, which opens in full, or why the chart its
+    /// file holds is not drawn.
+    pub fn strip(&self) -> Option<(String, Option<crate::Command>)> {
+        if let Some(answer) = &self.answer { return Some((answer.line(), Some(crate::Command::AboutAnswer))); }
+        let why = self.saved.as_ref()?.problem.as_ref()?;
+        Some((format!("The saved chart is not drawn: {why}"), None))
+    }
+
+    /// Its chart as a file's line, while it draws one.
+    pub(crate) fn chart_line(&self) -> Option<String> {
+        let (plot, chart) = (self.plot.as_ref().filter(|p| p.problem.is_none())?, self.chart.as_ref()?);
+        Some(crate::saved::line(chart, self.rows.columns(), &chart.settings(plot)))
+    }
+
+    /// Draws the chart its file holds, once its first rows came.
+    pub(crate) fn draw_saved(&mut self) {
+        let Some(mut saved) = self.saved.take() else { return };
+        match saved.wish.clone().and_then(|w| w.on(self)) {
+            Ok(chart) => { self.chart = Some(chart); self.replot(); }
+            Err(why) => saved.problem = Some(why),
+        }
+        self.saved = Some(saved);
     }
 
     /// What result column `column` is to its table, once the table was described.
@@ -107,7 +250,7 @@ impl Statement {
 
     /// Whether column `column` names rows rather than measures them: its table's key or a reference, else, when no table
     /// says so (a join, a computed result), a name such as `id` or `customer_id`.
-    fn is_key(&self, column: usize) -> bool {
+    pub(crate) fn is_key(&self, column: usize) -> bool {
         match self.column_role(column) {
             Some(Role::Key(_) | Role::Reference(_)) => true,
             Some(Role::Column) => false,
@@ -125,6 +268,57 @@ impl Statement {
         let mut chart = crate::chart::Chart::guess(&self.rows);
         if chart.ys.iter().any(|&y| !self.is_key(y)) { chart.ys.retain(|&y| !self.is_key(y)); }
         chart
+    }
+
+    /// Its pivot table when it is shown.
+    pub(crate) fn pivot(&self) -> Option<&crate::pivot::Table> { match &self.plot.as_ref()?.shape { crate::chart::Shape::Table(t) => Some(t), _ => None } }
+
+    pub(crate) fn pivoted(&self) -> bool { self.pivot().is_some() }
+
+    /// What folds the marked line, or the one it is in, or sorts by the marked column.
+    pub(crate) fn pivot_mark(&self, fold: bool) -> Option<crate::pivot::Set> {
+        let crate::chart::Spot::Cell(column, line) = self.mark.as_ref().filter(|_| self.pivoted())?.0.to else { return None };
+        let table = self.pivot()?;
+        Some(if fold { crate::pivot::Set::Fold(table.folding(line).unwrap_or(line)) } else { crate::pivot::Set::Order(column) })
+    }
+
+    /// The pivot table for a file, every line open.
+    pub(crate) fn pivot_rows(&self, totals: bool) -> Option<(Vec<String>, Vec<Vec<Value>>)> {
+        let mut chart = self.chart.clone().filter(|_| self.pivoted())?;
+        chart.pivot.closed.clear();
+        chart.pivot.bare = !totals;
+        Some(chart.table(&self.rows, &self.order).0.rows(totals))
+    }
+
+    /// The pivot table a result opens with: its measures by the columns that repeat.
+    pub(crate) fn first_pivot(&self) -> crate::chart::Chart {
+        crate::chart::Chart::first_pivot(&self.rows, &self.order, self.first_chart().ys)
+    }
+
+    /// Changes the shown chart, or makes it a pivot table.
+    pub(crate) fn set_chart(&mut self, command: &Command) {
+        use crate::chart::Kind;
+        match command {
+            Command::ShowPivot | Command::ChartKind(Kind::Pivot) => {
+                // A chart nobody changed yet was only a proposal.
+                if self.chart.as_ref().is_none_or(|c| *c == self.first_chart()) { self.chart = Some(self.first_pivot()); }
+                if let Some(chart) = &mut self.chart { chart.set(&Command::ChartKind(Kind::Pivot)); }
+                if self.view.only.take().is_some() { self.reorder(); }
+            }
+            Command::FoldLine | Command::SortLines => if let Some(set) = self.pivot_mark(*command == Command::FoldLine) {
+                // A closed line takes the mark that was inside it, so the same key opens it again.
+                if let (crate::pivot::Set::Fold(line), Some((mark, _))) = (&set, &self.mark) && let crate::chart::Spot::Cell(column, at) = mark.to && at != *line {
+                    self.set_mark(Some(Marked::at(crate::chart::Spot::Cell(column, *line))));
+                }
+                return self.set_chart(&Command::Pivot(set));
+            },
+            Command::Pivot(set) => {
+                let table = self.plot.as_ref().and_then(|p| match &p.shape { crate::chart::Shape::Table(t) => Some(t), _ => None });
+                if let Some(chart) = &mut self.chart { chart.set_pivot(set, table); }
+            }
+            command => if let Some(chart) = &mut self.chart { chart.set(command); },
+        }
+        self.replot();
     }
 
     /// The selection's numbers summed up, when it holds more than one value: how many, their sum, mean, least and
@@ -146,6 +340,7 @@ impl Statement {
 
     /// How fetched row `row`'s cell in `column` shows its staged edit.
     pub fn mark(&self, row: usize, column: usize) -> Mark {
+        if let Some(diff) = &self.diff { return diff.mark(row, column); }
         if row >= self.rows.len() { Mark::Added } else if self.edits.deleted.contains(&row) { Mark::Deleted }
         else if self.edits.cells.contains_key(&(row, column)) { Mark::Edited } else { Mark::None }
     }
@@ -153,6 +348,7 @@ impl Statement {
     /// Why its rows do not edit their table, or `None` when they do.
     pub fn read_only(&self) -> Option<&'static str> {
         match (&self.source, &self.edit) {
+            _ if self.unlinked().is_some() => self.unlinked(),
             (_, Some(e)) => e.key.as_ref().err().copied(),
             (Some(_), None) => Some(self.edit_error.unwrap_or("Its table is being described")),
             (None, None) => Some(crate::table::NO_SOURCE),
@@ -176,7 +372,7 @@ impl Statement {
     pub fn copy_text(&self, headers: bool) -> String {
         let (rows, columns) = self.selection();
         let columns = columns.start..columns.end.min(self.rows.columns().len());
-        let cell = |r: usize, c: usize| self.order.get(r).and_then(|&r| self.rows.rows().get(r)?.get(c)).map_or(String::new(), export::text);
+        let cell = |r: usize, c: usize| self.order.get(r).and_then(|&r| if self.diff.is_some() { self.copied_value(r, c) } else { self.rows.rows().get(r)?.get(c).map(std::borrow::Cow::Borrowed) }).map_or(String::new(), |v| export::text(&v));
         if !headers && rows.len() == 1 && columns.len() == 1 { return cell(rows.start, columns.start); }
         let field = |text: String| export::field(&text, '\t');
         let names = headers.then(|| columns.clone().map(|c| field(self.rows.columns()[c].name.clone())).collect::<Vec<_>>().join("\t"));
@@ -184,8 +380,18 @@ impl Statement {
         names.into_iter().chain(lines).collect::<Vec<_>>().join("\n")
     }
 
+    /// The line beside the tabs: the chart's or the table's, after how long ago a kept one ran.
+    pub fn line(&self) -> String {
+        let kept = if self.kept { format!("Kept, ran {} · ", crate::history::ago(self.at.elapsed().as_secs())) } else { String::new() };
+        kept + &self.plot.as_ref().map_or_else(|| self.summary(), |plot| plot.summary())
+    }
+
     /// The line under the result: rows, its client time, and later fetches.
     pub fn summary(&self) -> String {
+        if let Some(diff) = self.diff.as_ref().filter(|_| self.state == State::Done) {
+            let stats = self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));
+            return diff.summary(self.order.len(), !self.view.columns.is_empty() || !self.view.filter.is_empty()) + &stats;
+        }
         let time = self.elapsed.map(seconds).unwrap_or_default();
         let fetched = self.fetched.map(|f| format!(" + fetched in {}", seconds(f))).unwrap_or_default();
         match &self.state {
@@ -200,13 +406,14 @@ impl Statement {
             },
             State::Done => {
                 let rows = self.rows.len();
-                let more = if self.rows.truncated { " (truncated at the result bound)" } else if self.rows.more { "+" } else { "" };
+                let more = if self.rows.truncated { " (truncated at the result bound)" } else if self.rows.more { "+" } else if self.rows.cut { " (the first ones)" } else { "" };
                 let of = match &self.total { Some(Ok(n)) => format!(" of {n}"), Some(Err(_)) => " of ?".to_owned(), None => String::new() };
                 let added = self.edits.added.len();
                 let edits = match self.edits.count() - added { 0 => String::new(), 1 => " · 1 row edited".to_owned(), n => format!(" · {n} rows edited") };
                 let edits = match added { 0 => edits, 1 => format!("{edits} · 1 row to insert"), n => format!("{edits} · {n} rows to insert") };
                 let filters = match self.view.columns.len() { 0 => String::new(), 1 => format!(" · {} shown by 1 column filter", self.order.len()),
                     n => format!(" · {} shown by {n} column filters", self.order.len()) };
+                let filters = match &self.view.only { Some(only) => format!(" · {} behind {}{}", self.order.len(), only.name, if self.view.columns.is_empty() { "" } else { ", filtered" }), None => filters };
                 let stats = self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));
                 format!("{rows}{more}{of} rows · {time} client time{fetched}{edits}{filters}{stats}")
             }

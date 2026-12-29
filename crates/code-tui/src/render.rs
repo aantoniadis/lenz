@@ -52,6 +52,8 @@ pub(crate) struct Geometry {
     pub tree: Rect,
     /// The file panes' area: split by the shared layout's share, dragged at the panes' boundary.
     pub reading: Rect,
+    /// The focused pane under its tabs: where a host's page goes.
+    pub files: Rect,
     pub results: Rect,
     /// The whole results panel, and the column between its list and the preview beside it (if so shown).
     pub results_panel: Rect,
@@ -438,7 +440,7 @@ impl App {
     fn draw_completion(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
         let state = self.session.state();
         let Some(c) = state.completion() else { return };
-        let area = frame.area();
+        let area = self.room;
         let Some(pane) = geometry.panes.iter().find(|g| state.shown(g.pane).is_some_and(|t| t.id() == c.tab)) else { return };
         let Some((at_line, word)) = line_byte(state, c.tab, c.word()) else { return };
         let at_line = Some(at_line);
@@ -508,7 +510,7 @@ impl App {
     fn draw_code_actions(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
         let state = self.session.state();
         let Some(c) = state.code_actions() else { return };
-        let area = frame.area();
+        let area = self.room;
         let Some(pane) = geometry.panes.iter().find(|g| state.shown(g.pane).is_some_and(|t| t.id() == c.tab)) else { return };
         let Some((at_line, caret)) = line_byte(state, c.tab, c.caret()) else { return };
         let at_line = Some(at_line);
@@ -550,7 +552,7 @@ impl App {
         let state = self.session.state();
         let Some(h) = state.signature_help() else { return };
         let Some(sig) = h.active_signature() else { return };
-        let area = frame.area();
+        let area = self.room;
         let Some(pane) = geometry.panes.iter().find(|g| state.shown(g.pane).is_some_and(|t| t.id() == h.tab)) else { return };
         let Some((at_line, caret)) = line_byte(state, h.tab, h.caret()) else { return };
         let at_line = Some(at_line);
@@ -596,6 +598,7 @@ impl App {
         for pane in 0..2 { self.session.dispatch(Command::SetNativeContext { pane, context: 1 }); }
         self.source_cache.borrow_mut().begin(self.session.state());
         let screen = frame.area();
+        self.room = Rect { height: screen.height.saturating_sub(self.host.under), ..screen };
         let palette = **self.session.state().palette();
         let p = &palette;
         let mut geometry = Geometry::default();
@@ -608,7 +611,9 @@ impl App {
             return;
         }
         let area = self.draw_stripe(frame, &mut geometry, screen, p);
-        let area = self.draw_agents(frame, &mut geometry, area, p);
+        let mut area = self.draw_agents(frame, &mut geometry, area, p);
+        area.height = area.height.saturating_sub(self.host.under);
+        self.rest = area;
         // A host has its own two bars, across its whole window.
         let bars = !self.session.state().plain();
         if bars { self.draw_toolbar(frame, &mut geometry, row(area, 0), p); }
@@ -756,7 +761,8 @@ impl App {
                 self.session.dispatch(Command::Csv(code_core::csv::Command::Size { rows: area.height.saturating_sub(2) as usize, columns: usize::from(area.width / 18).max(1) }));
             }
             let mut pane = draw_pane(frame, self, pane as u8, rect, p);
-            let tools = self.host_tools_area(rect, screen);
+            if self.session.state().focused_pane() == pane.pane { geometry.files = Rect { y: rect.y + rect.height.min(1), height: rect.height.saturating_sub(1), ..rect }; }
+            let tools = self.host_tools_area(rect, self.rest);
             if !tools.is_empty() { self.draw_host_tools(frame.buffer_mut(), &mut geometry, tools, p); }
             #[cfg(feature = "ai")]
             self.draw_walk(frame.buffer_mut(), &mut pane, rect, p);
@@ -765,8 +771,8 @@ impl App {
             geometry.panes.push(pane);
         }
         if let Some(page) = &self.host.page {
-            let shown = page.area.intersection(screen);
-            for y in shown.top()..shown.bottom() { for x in shown.left()..shown.right() { frame.buffer_mut()[(x, y)] = page[(x, y)].clone(); } }
+            let shown = page.area.intersection(Rect::new(0, 0, area.width, area.height));
+            for y in shown.top()..shown.bottom() { for x in shown.left()..shown.right() { frame.buffer_mut()[(area.x + x, area.y + y)] = page[(x, y)].clone(); } }
         }
         for pane in &geometry.panes {
             geometry.controls.extend(pane.controls.iter().copied());
@@ -848,7 +854,7 @@ impl App {
             .unwrap_or_else(|| state.project().map(|p| p.root().file_name().unwrap_or_default().to_string_lossy()).unwrap_or_else(|| "Files".into()));
         // What is searched for or browsed takes the panel's name; else that, and the project beside it.
         let fits = title.width() + 16 <= usize::from(area.width);
-        let (name, about) = if named || !fits && frame.area().width < 60 { (title.as_ref(), "") } else { ("Explorer", if fits { title.as_ref() } else { "" }) };
+        let (name, about) = if named || !fits && self.room.width < 60 { (title.as_ref(), "") } else { ("Explorer", if fits { title.as_ref() } else { "" }) };
         lenz_terminal_ui::frame::heading(frame.buffer_mut(), Rect { width: area.width.saturating_sub(3), height: 1, ..area }, name, about, self.focus == Focus::Tree, p);
         fill(frame.buffer_mut(), Rect { x: area.right() - area.width.min(3), width: area.width.min(3), height: 1, ..area }, style(p.fg, p.header_bg));
         // A moved highlight comes into view; a wheel-scrolled view keeps it where it is.
@@ -1220,7 +1226,7 @@ impl App {
         let Some(modal) = &self.modal else { return };
         let find = self.session.state().active().and_then(|tab| tab.find());
         let open = self.session.replace_open();
-        let screen = frame.area();
+        let screen = self.room;
         let width = screen.width.min(72);
         let height = (3 + u16::from(open) + 1).min(screen.height.saturating_sub(2));
         let area = Rect::new(screen.right() - width, screen.y + 2.min(screen.height), width, height);
@@ -1295,7 +1301,7 @@ impl App {
         ];
         let o = self.session.find_options();
         let on = [o.case, o.word, o.regex];
-        let width = frame.area().width.saturating_sub(2).min(72);
+        let width = self.room.width.saturating_sub(2).min(72);
         let inner_w = width.saturating_sub(4);
         let labels: Vec<(CommandId, String)> = options
             .into_iter()
@@ -1326,7 +1332,7 @@ impl App {
         let toggles_y = 5;
         let hint_y = toggles_y + rows + 2;
         let height = hint_y + hint.len() as u16 + 3;
-        let area = centered(frame.area(), width, height);
+        let area = centered(self.room, width, height);
         geometry.modal = area;
         if area.is_empty() {
             return;
@@ -1501,19 +1507,19 @@ impl App {
             // A dropdown under the toolbar's button, as wide as its longest row with its shortcut.
             let width = (choices.iter().map(|c| c.label.width() + hint(c)).max().unwrap_or(0) + 6)
                 .max(34)
-                .min(frame.area().width as usize) as u16;
+                .min(self.room.width as usize) as u16;
             // Above the status bar; a long group scrolls.
-            let height = (choices.len() as u16 + 3).min(frame.area().height.saturating_sub(2));
-            Rect::new(geometry.app_menu.x.min(frame.area().right().saturating_sub(width)), frame.area().y + u16::from(!self.session.state().plain()).min(frame.area().height), width, height)
+            let height = (choices.len() as u16 + 3).min(self.room.height.saturating_sub(2));
+            Rect::new(geometry.app_menu.x.min(self.room.right().saturating_sub(width)), self.room.y + u16::from(!self.session.state().plain()).min(self.room.height), width, height)
         } else if let Prompt::Context { x, y, ref entries } = modal.kind {
             // Wide enough for each row's shortcut where the terminal leaves room around it; otherwise as wide as the
             // longest label, and rows whose shortcut no longer fits drop it rather than wrap.
             let labels = choices.iter().map(|c| c.label.width()).max().unwrap_or(0) + 5;
             let hinted = choices.iter().map(|c| c.label.width() + hint(c)).max().unwrap_or(0) + 5;
-            let width = (if hinted + 4 <= frame.area().width as usize { hinted } else { labels })
+            let width = (if hinted + 4 <= self.room.width as usize { hinted } else { labels })
                 .max(20)
-                .min(frame.area().width as usize) as u16;
-            let height = (entries.len() + 3).min(frame.area().height as usize) as u16;
+                .min(self.room.width as usize) as u16;
+            let height = (entries.len() + 3).min(self.room.height as usize) as u16;
             let mut choice = 0;
             for entry in entries {
                 match entry {
@@ -1522,15 +1528,15 @@ impl App {
                 }
             }
             Rect::new(
-                x.min(frame.area().right().saturating_sub(width)),
-                y.min(frame.area().bottom().saturating_sub(height)),
+                x.min(self.room.right().saturating_sub(width)),
+                y.min(self.room.bottom().saturating_sub(height)),
                 width,
                 height,
             )
         } else {
             let (mut width, mut height) = (
-                frame.area().width.saturating_sub(2).min(if themes { 70 } else { 100 }),
-                frame.area().height.saturating_sub(2).min(if themes { 22 } else { 28 }),
+                self.room.width.saturating_sub(2).min(if themes { 70 } else { 100 }),
+                self.room.height.saturating_sub(2).min(if themes { 22 } else { 28 }),
             );
             // A dialog is as wide as its longest line (at least 44 columns) and as tall as its text and buttons.
             if let Prompt::Details { body, logo: false, .. } = &modal.kind {
@@ -1541,7 +1547,7 @@ impl App {
                 let footer = details::footer_rows(&details_buttons, inner, height.saturating_sub(3));
                 height = height.min(rows.saturating_add(footer).saturating_add(3 + u16::from(footer > 0)));
             }
-            centered(frame.area(), width, height)
+            centered(self.room, width, height)
         };
         geometry.modal = area;
         if area.is_empty() {
@@ -2188,7 +2194,7 @@ fn draw_pane(
     }
     let active = state.shown(pane).map(Tab::id);
     fill(frame.buffer_mut(), row(area, 0), style(p.fg, p.header_bg));
-    let tab_end = area.right() - app.host_tools_area(area, frame.area()).width;
+    let tab_end = area.right() - app.host_tools_area(area, app.rest).width;
     let mut x = area.x;
     let tab_width = tab_end.saturating_sub(x);
     geometry.tab_bar = Rect::new(x, area.y, tab_width, 1);

@@ -10,6 +10,8 @@ publish.workspace = true
 default = ["ai"]
 # AI Features: Claude Code in the terminal, the Walkthrough and canvases; off builds none of their code.
 ai = ["code-core/ai"]
+# The adapters' tests give a stand-in for an agent's program and folders of their own.
+test-support = ["code-core/test-support"]
 
 [dependencies]
 lenz-content.workspace = true
@@ -32,6 +34,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = "0.7"
 # Passwords in the OS keyring: Secret Service (pure Rust, zbus), Keychain, Credential Manager.
 keyring = "4"
+# The time of day here and today's date, for dashboards; already in the graphical build through gpui.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # Exports write a temporary file beside their target; already in the workspace through lenz-content.
 tempfile = "3"
 # Excel exports are a zip of XML parts, streamed; already in the workspace through lenz-archive.
@@ -42,6 +46,8 @@ zip = { version = "9.0.2", default-features = false, features = ["deflate-flate2
 rustix = { version = "1.1.4", features = ["process"] }
 
 [dev-dependencies]
+code-core = { path = "../code-core", default-features = false, features = ["test-support"] }
+lenz-agent = { path = "../agent", features = ["test-support"] }
 
 [lints]
 workspace = true

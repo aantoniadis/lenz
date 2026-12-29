@@ -121,6 +121,29 @@ impl App {
             text(buf, x, area.y, end, &label, base.add_modifier(Modifier::BOLD));
             end = x.saturating_sub(3).max(from);
         }
+        if area.width >= 80 && let Some(agent) = self.sql.agent_connections(session) {
+            let label = fit(&agent, end.saturating_sub(from) / 3);
+            let x = end - label.width() as u16;
+            text(buf, x, area.y, end, &label, base);
+            at.push((Rect { x, width: label.width() as u16, ..area }, Press::Sql(Command::AgentConnections)));
+            end = x.saturating_sub(3).max(from);
+        }
+        if let Some(about) = self.sql.agent_about() {
+            // The × stays where its words are cut.
+            let room = end.saturating_sub(from) / 2;
+            let label = if about.width() > usize::from(room) { format!("{} ×", fit(about.trim_end_matches(" ×"), room.saturating_sub(2))) } else { about };
+            let x = end.saturating_sub(label.width() as u16);
+            text(buf, x, area.y, end, &label, base.add_modifier(Modifier::BOLD));
+            at.push((Rect { x, width: label.width() as u16, ..area }, Press::Sql(Command::DropAbout)));
+            end = x.saturating_sub(3).max(from);
+        }
+        if let Some(answer) = self.sql.answer_waiting() {
+            let label = fit(&answer, end.saturating_sub(from) / 2);
+            let x = end - label.width() as u16;
+            text(buf, x, area.y, end, &label, base.fg(Color::from_u32(p.accent)).add_modifier(Modifier::BOLD));
+            at.push((Rect { x, width: label.width() as u16, ..area }, Press::Sql(Command::ShowAnswer)));
+            end = x.saturating_sub(3).max(from);
+        }
         let message = session.status_message();
         let free = end.saturating_sub(from);
         let keys = self.area_keys();
@@ -145,6 +168,7 @@ impl App {
         if self.sql.dialog().is_some() { return Vec::new(); }
         if self.sql.typing(session).is_some() { return vec![("Tab", "next column"), ("Enter", "keeps"), ("Esc", "drops")]; }
         if self.sql.filtering(session).is_some() { return vec![("Enter", "back to the rows")]; }
+        if let (Area::Results, Some(b)) = (self.sql.area(), self.sql.board(session)) { return b.keys().to_vec(); }
         match self.sql.area() {
             Area::Editor if shown.is_some() => vec![("F6", "results")],
             Area::Editor => Vec::new(),
@@ -162,7 +186,8 @@ impl App {
         let session = self.editor.session();
         let mut parts = Parts::default();
         if self.starting() { parts.page = Some(self.start_page(area, p).0); }
-        if session.state().active().is_none() { return (parts, Vec::new()); }
+        // A dashboard runs from its own heading.
+        if session.state().active().is_none() || self.sql.board(session).is_some() { return (parts, Vec::new()); }
         let quiet = style(p.dim, p.header_bg);
         let ink = |ready: bool| style(if ready { p.fg } else { p.dim }, p.header_bg);
         let ready = |c: &Command| self.sql.ready(c, session).is_ok();
@@ -180,7 +205,7 @@ impl App {
     pub(crate) fn starting(&self) -> bool { self.sql.connections().is_empty() && self.editor.session().state().active().is_none() }
 
     /// The start screen has the keyboard: nothing is open over it.
-    fn start_live(&self) -> bool { self.starting() && self.sql.dialog().is_none() && !self.editor.0.modal() && self.sql.area() == Area::Editor }
+    fn start_live(&self) -> bool { self.starting() && !self.editor.session().state().terminal().focused() && self.sql.dialog().is_none() && !self.editor.0.modal() && self.sql.area() == Area::Editor }
 
     /// The start screen on a page of `area`'s size, and its rows there.
     fn start_page(&self, area: Rect, p: &Palette) -> (Buffer, Vec<Rect>) {
@@ -274,12 +299,13 @@ impl App {
     }
 
     /// Under a dialog of Lenz Code's, the rest of the window is as dark as its page.
-    pub(crate) fn dim_around(&self, buf: &mut Buffer, code: Rect, p: &Palette) {
+    pub(crate) fn dim_around(&self, buf: &mut Buffer, code: Rect, own: Rect, p: &Palette) {
         if !self.editor.0.dims() { return; }
         let full = buf.area;
         frame::dim(buf, Rect { height: code.y - full.y, ..full }, p);
         frame::dim(buf, Rect { y: code.bottom(), height: full.bottom() - code.bottom(), ..full }, p);
         frame::dim(buf, Rect { x: code.right(), width: full.right() - code.right(), ..code }, p);
+        frame::dim(buf, own, p);
     }
 }
 

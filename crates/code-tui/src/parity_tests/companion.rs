@@ -613,7 +613,7 @@ fn the_agent_panel_moves_and_drags_alike_in_both_adapters(cx: &mut TestAppContex
     p.run(CommandId::ShowAgentPanel);
     assert_eq!(dock(&p), Some((Side::Left, 50)));
     p.command(CommandId::AgentPanelBottom);
-    assert_eq!((dock(&p), p.both(|s| s.state().layout().agent_side)), (None, Side::Bottom));
+    assert_eq!((dock(&p), p.both(|s| s.state().layout().agent_side)), (None, Some(Side::Bottom)));
     p.command(CommandId::AgentPanelRight);
     assert_eq!(dock(&p), Some((Side::Right, 50)));
     assert_eq!(p.files(), before, "no file changed");

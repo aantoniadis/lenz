@@ -27,11 +27,12 @@ use lenz_content::tree::Row;
 use lenz_content::field_edit::Command as FieldEdit;
 use lenz_terminal_ui::{frame::{self as parts, Button, fit, heading, look}, tree};
 use bars::{current, rule};
-use sql_core::{PickKind, Area, Command, Config, Dialog, Effect, Field, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
+use sql_core::{PickKind, Area, Command, Config, Dialog, Effect, Field, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, mark::Marked, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod bars;
 mod chart;
+mod dash;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "gui-test"))]
@@ -241,7 +242,13 @@ pub struct App {
     controls_at: Vec<(Rect, Command)>,
     /// Where the last draw put the chart's plot, and the X value under the pointer there.
     plot_at: chart::PlotAt,
-    hover: Option<f64>,
+    /// The first line of a chart that scrolls, kept within it as it is drawn.
+    chart_first: sql_core::mark::Corner,
+    hover: Option<sql_core::chart::Spot>,
+    /// Whether a mark on the chart is being dragged.
+    marking: bool,
+    /// The dashboard's page.
+    page: dash::Page,
     /// The panel's filter field, where the last draw put it.
     panel_field_at: Rect,
     /// The text field taking the keys at the last draw, where the last clicks in it were and how many, and the
@@ -296,7 +303,10 @@ impl App {
             tx_at: (Rect::default(), Vec::new()),
             controls_at: Vec::new(),
             plot_at: None,
+            chart_first: Default::default(),
             hover: None,
+            marking: false,
+            page: dash::Page::default(),
             field_at: Rect::default(),
             panel_field_at: Rect::default(),
             field_clicks: None,
@@ -375,8 +385,10 @@ impl App {
             return;
         }
         // In a grid with edits, the run key applies them.
-        if let Some(command) = host_command(key) { return self.command(if command == Command::Run { self.sql.run_key(self.editor.session()) } else { command }); }
+        let agent = self.sql.area() == Area::Editor && self.editor.session().state().terminal().focused();
+        if let Some(command) = host_command(key).filter(|c| !agent || c.from_terminal()) { return self.command(if command == Command::Run { self.sql.run_key(self.editor.session()) } else { command }); }
         match self.sql.area() {
+            Area::Results if self.sql.board(self.editor.session()).is_some() => self.page_key(key),
             Area::Results => self.result_key(key),
             Area::Panel => self.panel_key(key),
             Area::Editor => if !self.start_key(key) { self.editor.0.handle(Event::Key(key)); },
@@ -504,7 +516,7 @@ impl App {
                     Item::Connection(_) if mouse.column == mark && mark > at.x + 1 => Command::PanelEdit(i),
                     _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
                     _ if row.expanded.is_some() => Command::PanelActivate(i),
-                    Item::Console(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
+                    Item::Console(_) | Item::Chart(_) | Item::Dashboard(_) | Item::AddConnection | Item::Problem => Command::PanelActivate(i),
                     _ => Command::PanelSelect(i),
                 };
                 self.command(command);
@@ -512,6 +524,17 @@ impl App {
             _ => {}
         }
         true
+    }
+
+    /// The lines of the shown chart, if it is one that scrolls.
+    fn chart_lines(&self) -> Option<usize> {
+        self.shown_chart()?.1.down()
+    }
+
+    /// The shown result with its chart, when that is what is shown.
+    fn shown_chart(&self) -> Option<(&Statement, &std::sync::Arc<sql_core::chart::Plot>)> {
+        let s = self.sql.results(self.editor.session())?.shown()?;
+        Some((s, s.plot.as_ref()?))
     }
 
     fn result_key(&mut self, key: KeyEvent) {
@@ -530,6 +553,21 @@ impl App {
             _ => None,
         };
         let (ctrl, shift) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::SHIFT));
+        // The arrows move the chart's mark, which a chart that scrolls follows.
+        if let Some(to @ (GridMove::Up | GridMove::Down | GridMove::Left | GridMove::Right)) = to && !ctrl {
+            let step = Command::MoveMark { to, extend: shift };
+            if self.sql.ready(&step, self.editor.session()).is_ok() {
+                self.command(step);
+                if let Some((s, plot)) = self.shown_chart() && let (Some(mark), Some(shown)) = (&s.mark, chart::shown(self.plot_at)) { self.chart_first = self.chart_first.follow(plot, shown, mark.0.to); }
+                self.hover = None;
+                return;
+            }
+        }
+        // A chart that scrolls takes the keys that would move in the table it covers.
+        if let (Some(to), Some(lines), false) = (to, self.chart_lines(), ctrl || shift) && let Some(first) = sql_core::chart::scroll(self.chart_first.line, lines, to) {
+            self.chart_first.line = first;
+            return;
+        }
         let command = match key.code {
             KeyCode::Char('c' | 'C') if ctrl => if shift { Command::CopyWithHeaders } else { Command::Copy },
             KeyCode::Char('a' | 'A') if ctrl => Command::SelectAllValues,
@@ -554,16 +592,25 @@ impl App {
             KeyCode::Char('=') => Command::FilterByValue,
             KeyCode::Char('y') => Command::Copy,
             KeyCode::Char('Y') => Command::CopyWithHeaders,
+            KeyCode::Esc if self.sql.ready(&Command::MarkChart(None), self.editor.session()).is_ok() => Command::MarkChart(None),
             KeyCode::Esc => Command::SwitchArea,
             _ if shift && to.is_some() => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
             // The chart's settings as a list for the keys; the table's value in full.
             KeyCode::Enter if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ChartResult,
             KeyCode::Enter => Command::ViewValue,
+            KeyCode::Char('s') if self.sql.ready(&Command::SortLines, self.editor.session()).is_ok() => Command::SortLines,
+            KeyCode::Char(' ') => Command::FoldLine,
+            KeyCode::Char('p') => Command::ShowPivot,
             KeyCode::Char('s') => Command::Sort(column),
             KeyCode::Char('c') if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ShowTable,
             KeyCode::Char('c') => Command::ShowChart,
             KeyCode::Char('e') => Command::ExportResult,
+            KeyCode::Char('k') => Command::KeepResult,
+            KeyCode::Char('d') => self.sql.diff_key(self.editor.session()),
+            KeyCode::Char('m') => Command::Diff(sql_core::diff::Step::Match),
+            KeyCode::Char('r') => Command::ShowTheseRows,
+            KeyCode::Char('S') => Command::SaveChart,
             KeyCode::Char('f') => Command::FetchMore,
             KeyCode::Char('/') => Command::EditFilter,
             KeyCode::Char('[') => Command::PreviousResult,
@@ -579,6 +626,11 @@ impl App {
         let rows = self.pane_at.bottom().saturating_sub(mouse.row);
         let share = sql_core::layout::Layout::share_of(f32::from(rows), f32::from(self.pane_room));
         if self.sql.layout().share != Some(share) { self.command(Command::PaneShare(share)); }
+    }
+
+    /// The place of the shown chart under the pointer.
+    fn chart_under(&self, mouse: crossterm::event::MouseEvent) -> Option<sql_core::chart::Spot> {
+        chart::hovered(self.shown_chart()?.1, self.plot_at, mouse.column, mouse.row)
     }
 
     /// The pane's heading drags its size, its tabs show a result, its grid takes the keys; elsewhere Lenz Code's
@@ -630,6 +682,9 @@ impl App {
             _ => {}
         }
         if self.panel_mouse(mouse) { return; }
+        // A page in the pane leaves its heading's free part to the pane's size.
+        let grip = mouse.row == self.pane_at.y && !self.controls_at.iter().any(|(r, _)| r.contains((mouse.column, mouse.row).into()));
+        if self.sql.dialog().is_none() && !self.dragging && !grip && self.page_mouse(mouse) { return; }
         // The transaction bar's Commit and Rollback.
         let (bar, buttons) = &self.tx_at;
         if self.sql.dialog().is_none() && !bar.is_empty() && mouse.row == bar.y && mouse.column >= bar.x && mouse.column < bar.right() {
@@ -639,7 +694,7 @@ impl App {
             return;
         }
         let pane = self.pane_at;
-        let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
+        let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column >= pane.x && mouse.column < pane.right();
         // The chart side bar's edge: pressed, a drag begins.
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) if self.sql.dialog().is_none() && self.bar_edge.width > 0 && mouse.column == self.bar_edge.x
@@ -658,12 +713,31 @@ impl App {
                 return self.command(command.clone());
             }
             if let MouseEventKind::Moved = mouse.kind {
-                let plot = self.sql.results(self.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
-                self.hover = plot.and_then(|plot| chart::hovered(&plot, self.plot_at, mouse.column, mouse.row));
+                self.hover = self.chart_under(mouse);
+                return;
+            }
+            // A click marks a place on the chart, or none; Shift+click and a drag mark up to there.
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) && mouse.row > pane.y && let Some(mark) = self.shown_chart().map(|(s, _)| s.mark.as_ref().map(|m| m.0)) {
+                if self.sql.area() == Area::Editor { self.command(Command::SwitchArea); }
+                let spot = self.chart_under(mouse);
+                match (spot, mark) {
+                    (Some(to), Some(m)) if mouse.modifiers.contains(KeyModifiers::SHIFT) => self.command(Command::MarkChart(Some(Marked { to, ..m }))),
+                    (Some(at), _) => self.command(Command::MarkChart(Some(Marked::at(at)))),
+                    (None, _) if let Some(command) = self.shown_chart().and_then(|(_, plot)| chart::part(plot, self.plot_at, mouse.column, mouse.row)).map(|(t, part)| t.press(part)) => self.command(command),
+                    (None, Some(_)) => self.command(Command::MarkChart(None)),
+                    (None, None) => {}
+                }
+                self.marking = spot.is_some();
                 return;
             }
         }
         match mouse.kind {
+            MouseEventKind::Up(MouseButton::Left) if self.marking => { self.marking = false; return; }
+            MouseEventKind::Drag(MouseButton::Left) if self.marking => {
+                let mark = self.shown_chart().and_then(|(s, _)| Some(s.mark.as_ref()?.0));
+                if let (Some(to), Some(m)) = (self.chart_under(mouse), mark) && m.to != to { self.command(Command::MarkChart(Some(Marked { to, ..m }))); }
+                return;
+            }
             MouseEventKind::Up(MouseButton::Left) if self.selecting => { self.selecting = false; return; }
             MouseEventKind::Drag(MouseButton::Left) if self.selecting => {
                 if let Some(Cell::Value(row, column)) = self.cell_at(mouse) {
@@ -672,7 +746,13 @@ impl App {
                 }
                 return;
             }
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight if inside && self.sql.dialog().is_none() && self.chart_lines().is_some() =>
+                return dash::slide(&mut self.chart_first, mouse.kind == MouseEventKind::ScrollRight, true),
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside && self.sql.dialog().is_none() => {
+                if self.chart_lines().is_some() {
+                    dash::slide(&mut self.chart_first, mouse.kind == MouseEventKind::ScrollDown, mouse.modifiers.contains(KeyModifiers::SHIFT));
+                    return;
+                }
                 let len = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map_or(0, |s| s.order.len());
                 let top = if mouse.kind == MouseEventKind::ScrollDown { self.grid.1 + 3 } else { self.grid.1.saturating_sub(3) };
                 self.grid.1 = top.min(len.saturating_sub(self.grid_page));
@@ -835,8 +915,8 @@ impl App {
                 return self.scroll_dialog(key.code);
             }
             // Space toggles the selected schema too, as in a list of checkboxes.
-            Dialog::Schemas { .. } if key.code == KeyCode::Char(' ') => Some(Command::MenuRun),
-            Dialog::Schemas { .. } => list(key.code),
+            Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. } if key.code == KeyCode::Char(' ') => Some(Command::MenuRun),
+            Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. } => list(key.code),
             // Export's path and Compare's folder take typing from any row, and the arrows, Home and End on their own.
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key.code, dialog) {
                 (KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End, _) if field_keys => lenz_terminal_ui::command(key).map(Command::Edit),
@@ -965,16 +1045,21 @@ impl App {
             for y in line.y..line.bottom() { put(frame.buffer_mut(), Rect { y, height: 1, ..line }, "│", style(p.border, p.bg)); }
             Rect { width: full.width - panel_w - 1, ..full }
         } else { full };
+        // An agent's panel at a side stands beside all of it.
+        let view = area;
+        let area = self.editor.0.beside_agents(view);
         // An open write transaction keeps a bar with Commit and Rollback at the bottom, whatever file is active.
-        let area = match self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
-            Some((name, tx)) if area.height >= 4 => {
+        let area = match self.sql.transaction(self.editor.session()) {
+            Some(_) if area.height >= 4 => {
                 let bar = Rect { y: area.bottom() - 1, height: 1, ..area };
-                self.draw_tx(frame.buffer_mut(), bar, &name, tx, p);
+                self.tx_at = (bar, Vec::new());
                 Rect { height: area.height - 1, ..area }
             }
             _ => { self.tx_at = (Rect::default(), Vec::new()); area }
         };
-        let shown = self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty());
+        // A dashboard is a page in place of its file's text, or in the pane's place under it.
+        let (dashed, covers) = (self.sql.board(self.editor.session()).is_some(), self.sql.page_covers(self.editor.session()));
+        let shown = !covers && (dashed || self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty()));
         let empty = self.sql.connections().is_empty() && !self.starting();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
         self.pane_room = area.height;
@@ -992,11 +1077,28 @@ impl App {
         self.controls_at.clear();
         self.bar_edge = Rect::default();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
-        let (parts, commands) = self.parts(code, p);
-        let tools = self.editor.0.draw(frame, code, focused, parts);
+        self.page.at = Rect::default();
+        let under = Rect { y: code.y + code.height.min(1), height: code.height.saturating_sub(1), ..code };
+        let mut files = Some(self.editor.0.files()).filter(|f| !f.is_empty() && f.intersection(code) == *f).unwrap_or(under);
+        let (mut tools, mut commands) = (Vec::new(), Vec::new());
+        // A page is as large as the view's files: drawn again when that is another size than the last time.
+        for again in [covers, false] {
+            let mut parts;
+            (parts, commands) = self.parts(code, p);
+            parts.under = view.bottom() - code.bottom();
+            if covers { parts.page = Some(self.page_over(files, view, p)); }
+            tools = self.editor.0.draw(frame, view, focused, parts);
+            let now = self.editor.0.files();
+            if !again || now == files || now.is_empty() { break; }
+            files = now;
+        }
+        if !self.tx_at.0.is_empty() && let Some((name, tx)) = self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
+            self.draw_tx(frame.buffer_mut(), self.tx_at.0, &name, tx, p);
+        }
         self.bars_at.extend(tools.into_iter().zip(commands).map(|(r, c)| (r, bars::Press::Sql(c))));
         self.place_start(code, p);
-        if shown { self.draw_results(frame.buffer_mut(), pane, p); }
+        if dashed && shown { self.draw_page(frame.buffer_mut(), pane, p); }
+        else if shown { self.draw_results(frame.buffer_mut(), pane, p); }
         else if !pane.is_empty() {
             fill(frame.buffer_mut(), pane, style(p.fg, p.header_bg));
             let title = " No connections yet ";
@@ -1011,7 +1113,7 @@ impl App {
             }
             put(frame.buffer_mut(), row(pane, 1), &format!(" {}", self.sql.connections_hint()), style(p.dim, p.header_bg));
         }
-        self.dim_around(frame.buffer_mut(), code, p);
+        self.dim_around(frame.buffer_mut(), view, Rect { height: view.bottom() - code.bottom(), y: code.bottom(), ..code }, p);
         self.draw_dialog(frame, screen, p);
         self.draw_field(frame, p);
     }
@@ -1167,9 +1269,11 @@ impl App {
         let many = results.statements.len() > 3;
         let labels: Vec<_> = results.statements.iter().enumerate().map(|(n, r)| {
             let mark = match &r.state { State::Done => "✓", State::Failed(_) => "✗", State::Running => "…", State::Stopped => "■", State::Queued | State::Skipped => "–" };
-            format!(" {mark} {} ", clip(&r.title(), if many && n != results.shown { 10 } else { 18 }))
+            // A kept one is marked; the shown one's mark is a control after its label.
+            format!(" {mark}{} {} ", if r.kept && n != results.shown { "◆" } else { "" }, clip(&r.title(), if many && n != results.shown { 10 } else { 18 }))
         }).collect();
-        let tab_w = |n: usize| labels.get(n).map_or(0, |l| l.width() as u16) + if n == results.shown { 3 } else { 1 };
+        let keeps = s.kept || !s.rows.columns().is_empty();
+        let tab_w = |n: usize| labels.get(n).map_or(0, |l| l.width() as u16) + if n == results.shown { 3 + if keeps { 2 } else { 0 } } else { 1 };
         let edits = self.edit_buttons(s, p);
         let edits_w = edits.iter().map(|(label, ..)| label.width() as u16 + 1).sum::<u16>();
         let views_w = if s.rows.columns().is_empty() { 0 } else { chart::CONTROLS + 1 };
@@ -1197,13 +1301,19 @@ impl App {
             let shown = n == results.shown;
             let Some(label) = labels.get(n) else { break };
             let w = label.width() as u16;
-            if x.saturating_add(w + if shown { 2 } else { 0 }) > end { break; }
+            if x.saturating_add(tab_w(n) - 1) > end { break; }
             let st = if shown { style(p.fg, p.bg).add_modifier(Modifier::BOLD) } else { style(p.dim, p.header_bg) };
             let tone = match &r.state { State::Failed(_) => p.error, _ => if shown { p.fg } else { p.dim } };
             put(buf, Rect { x, width: w, ..head }, label, st.fg(Color::from_u32(tone)));
             tabs_at.push((x..x + w, n));
             x += w;
             if shown {
+                // ◆ kept when its file runs again, ◇ not.
+                if keeps {
+                    put(buf, Rect { x, width: 2, ..head }, if s.kept { "◆ " } else { "◇ " }, style(if s.kept { p.accent } else { p.dim }, p.bg));
+                    controls_at.push((Rect { x, width: 1, ..head }, Command::KeepResult));
+                    x += 2;
+                }
                 put(buf, Rect { x, width: 2, ..head }, "× ", style(p.dim, p.bg));
                 controls_at.push((Rect { x, width: 1, ..head }, Command::CloseResult(n)));
                 x += 2;
@@ -1213,7 +1323,7 @@ impl App {
         // Its rows and time beside them where they fit; else, and for a chart, whose line follows the pointer, and for a
         // filter, on a line of their own at the bottom.
         let typing = self.sql.filtering(self.editor.session()).is_some();
-        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| chart::readout(plot, self.hover).unwrap_or_else(|| plot.summary()));
+        let summary = s.plot.as_ref().and_then(|plot| chart::readout(plot, self.hover).or_else(|| plot.mark_line(&s.mark.as_ref()?.0))).unwrap_or_else(|| s.line());
         let room = end.saturating_sub(x + 2);
         let foot = area.height >= 2 && (s.plot.is_some() || typing || !s.view.filter.is_empty() || summary.width() > usize::from(room));
         const DRAG: &str = "↕ drag · double-click: reset";
@@ -1223,7 +1333,19 @@ impl App {
             let bg = Color::from_u32(mix(p.header_bg, p.accent, 0.3));
             for x in head.left()..head.right() { if let Some(cell) = buf.cell_mut((x, head.y)) && cell.bg == Color::from_u32(p.header_bg) { cell.set_bg(bg); } }
         }
-        let content = Rect { y: area.y + 1, height: area.height.saturating_sub(1 + u16::from(foot)), ..area };
+        // An agent's answer says what it takes for granted, and opens in full; a pane too low for it keeps its rows.
+        let strip = s.strip().filter(|_| area.height >= 5);
+        if let Some((line, opens)) = &strip {
+            let at = row(area, 1);
+            let more = opens.as_ref().map_or(String::new(), |c| format!(" {} ", c.label()));
+            let more_w = if usize::from(at.width) >= more.width() + 24 { more.width() as u16 } else { 0 };
+            put(buf, at, &format!(" {}", clip(line, usize::from((at.width - more_w).saturating_sub(2)))), base.fg(Color::from_u32(p.dim)));
+            put(buf, Rect { x: at.right() - more_w, width: more_w, ..at }, &more, parts::on(p));
+            if let Some(command) = opens { controls_at.push((at, command.clone())); }
+        }
+        let chips = s.diff.as_ref().map_or(0, |diff| draw_chips(buf, area, diff, p, &mut controls_at));
+        let above = 1 + u16::from(strip.is_some()) + chips;
+        let content = Rect { y: area.y + above, height: area.height.saturating_sub(above + u16::from(foot)), ..area };
         let mut grid = None;
         self.cells_at.clear();
         let mut plot_at = None;
@@ -1234,7 +1356,7 @@ impl App {
             _ if s.rows.columns().is_empty() => {}
             // The grid's scroll stays as it was, for the table's return.
             _ if s.plot.is_some() => if let Some(plot) = &s.plot {
-                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, buf, content, p, &mut controls_at, &mut self.bar_edge);
+                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, &mut self.chart_first, buf, content, p, &mut controls_at, &mut self.bar_edge);
             },
             _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid, &mut self.cells_at)),
         }
@@ -1248,12 +1370,25 @@ impl App {
         if foot {
             let line = format!(" {summary}{filter}");
             put(buf, row(area, area.height - 1), &line, base.fg(Color::from_u32(p.dim)));
+            // What can be done with the chart or its mark, at the line's end.
+            if s.plot.is_some() && !typing {
+                let last = row(area, area.height - 1);
+                let labels = if s.mark.is_some() { vec![(format!(" {} ", Command::ShowTheseRows.label()), Command::ShowTheseRows), (" × ".to_owned(), Command::MarkChart(None))] }
+                    else { vec![(format!(" {} ", Command::SaveChart.label()), Command::SaveChart)] };
+                let mut x = last.right().saturating_sub(labels.iter().map(|l| l.0.width() as u16).sum()).max(last.x);
+                for (label, command) in labels {
+                    let at = Rect { x, width: (label.width() as u16).min(last.right() - x), ..last };
+                    put(buf, at, &label, parts::on(p));
+                    controls_at.push((at, command));
+                    x = at.right();
+                }
+            }
             if typing { self.field_at = field_row(row(area, area.height - 1), Some(0), u16::try_from(line.width()).unwrap_or(u16::MAX)); }
         }
         self.tabs_at = tabs_at;
         self.controls_at = controls_at;
         // The pointer's value goes with the chart it was over.
-        if plot_at.is_none() || plot_at.map(|a| a.1) != self.plot_at.map(|a| a.1) { self.hover = None; }
+        if plot_at.is_none() || plot_at != self.plot_at { self.hover = None; }
         self.plot_at = plot_at;
         if let Some((at, page)) = grid { (self.grid, self.grid_page) = (at, page); }
     }
@@ -1269,9 +1404,12 @@ fn host_command(key: KeyEvent) -> Option<Command> {
         KeyCode::F(n) => format!("F{n}"),
         KeyCode::Enter => "Enter".into(),
         KeyCode::Char(c @ '0'..='9') => c.to_string(),
+        // A terminal says Shift with the letter's case, some with the modifier too.
+        KeyCode::Char(c) if c.is_ascii_uppercase() && !key.modifiers.contains(KeyModifiers::SHIFT) => format!("Shift+{c}"),
+        KeyCode::Char(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase().to_string(),
         _ => return None,
     };
-    [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel].into_iter()
+    [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel, Command::AskAgent].into_iter()
         .find(|c| c.key(true) == Some(&label) || c.key(false) == Some(&label))
 }
 
@@ -1281,6 +1419,31 @@ enum Cell {
     Value(usize, usize),
     Row(usize),
     Head(usize),
+}
+
+/// The line above a comparison: how many rows changed, are new, gone or the same, each showing those rows alone, then what
+/// rows are matched by and what is left out. Two lines in a narrow pane that has the height; a pane too low keeps its
+/// rows. Returns the lines drawn.
+fn draw_chips(buf: &mut Buffer, area: Rect, diff: &sql_core::diff::Diff, p: &Palette, controls: &mut Vec<(Rect, Command)>) -> u16 {
+    let most: u16 = match area.height { 0..5 => return 0, 5..9 => 1, _ => 2 };
+    let (mut x, mut line) = (area.x, 1);
+    for chip in diff.chips() {
+        let tone = match chip.mark {
+            sql_core::table::Mark::Edited => p.status[2],
+            sql_core::table::Mark::Added => p.status[0],
+            sql_core::table::Mark::Deleted => p.error,
+            sql_core::table::Mark::None if chip.step.is_some() => p.fg,
+            sql_core::table::Mark::None => p.dim,
+        };
+        let label = format!(" {} ", chip.label);
+        let w = label.width() as u16;
+        if x > area.x && x.saturating_add(w) > area.right() { if line == most { break; } (x, line) = (area.x, line + 1); }
+        let at = Rect { x, y: area.y + line, width: w.min(area.right().saturating_sub(x)), height: 1 };
+        put(buf, at, &clip(&label, usize::from(at.width)), if chip.on { parts::on(p) } else { style(tone, p.bg) });
+        if let Some(step) = chip.step { controls.push((at, Command::Diff(step))); }
+        x = at.right() + 1;
+    }
+    line
 }
 
 /// The result as a table: a header row of names with dimmed types, a row-number column, `│` between columns,
@@ -1315,7 +1478,7 @@ fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Pale
     };
     let width_of = |c: usize| -> usize {
         let head = columns[c].name.width() + 1 + s.rows.type_label(c).width() + 1 + marks(c).width();
-        s.order.iter().skip(top).take(shown).filter_map(|&r| s.rows.rows().get(r)?.get(c)).map(|v| v.display().width()).chain([head]).max().unwrap_or(4).clamp(4, 30)
+        s.order.iter().skip(top).take(shown).filter_map(|&r| Some(s.shown_value(r, c)?.display().width() + s.was(r, c).map_or(0, |v| v.display().width() + 3))).chain([head]).max().unwrap_or(4).clamp(4, 30)
     };
     let rows_drawn = shown.min(s.order.len().saturating_sub(top));
     let number_w = (top + rows_drawn).max(1).to_string().len() as u16;
@@ -1356,13 +1519,16 @@ fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Pale
         let numeric = s.rows.numeric(c);
         for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
             let Some(value) = s.shown_value(r, c) else { continue };
-            let text = value.display();
+            // A comparison's changed value after the one it was.
+            let text = s.was(r, c).map_or_else(|| value.display(), |was| format!("{} → {}", was.display(), value.display()).into());
             let text = clip(&text, usize::from(w));
             let pad = usize::from(w).saturating_sub(text.width());
             let cell = if numeric { format!("{}{text}", " ".repeat(pad)) } else { format!("{text}{}", " ".repeat(pad)) };
             let mut st = if matches!(value, sql_core::result::Value::Null) { dim.add_modifier(Modifier::ITALIC) } else { base };
             // A staged value in the strings' colour and underlined, a row to delete struck through in the error colour.
             match s.mark(r, c) {
+                // A comparison's changed value in the changed files' colour.
+                sql_core::table::Mark::Edited if s.diff.is_some() => st = st.fg(Color::from_u32(p.status[2])),
                 sql_core::table::Mark::Edited => st = st.fg(Color::from_u32(p.syntax.string)).add_modifier(Modifier::UNDERLINED),
                 sql_core::table::Mark::Deleted => st = st.fg(Color::from_u32(p.error)).add_modifier(Modifier::CROSSED_OUT),
                 // A row to insert in the added files' colour.
@@ -1444,7 +1610,7 @@ impl App {
                 let anchor = self.menu_at.unwrap_or_else(|| {
                     self.cells_at.iter().find(|(_, c)| *c == Cell::Value(s.cursor.0, s.cursor.1)).map_or((self.pane_at.x + 4, self.pane_at.y + 2), |(r, _)| (r.x, r.y + 1))
                 });
-                let rows = sql_core::GRID_MENU.iter().map(|c| (c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).is_ok())).collect();
+                let rows = self.sql.grid_menu().iter().map(|c| (c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).is_ok())).collect();
                 self.menu_box = popup(frame, area, &name, rows, *at, anchor, p);
             }
             Dialog::Commands { selected: at, .. } => {
@@ -1559,8 +1725,8 @@ impl App {
                 }).collect();
                 list(rows, *at, &to.title(), None, CHOOSE, frame);
             }
-            Dialog::Schemas { selected: at, .. } => {
-                let (title, rows) = self.sql.schema_choices().unwrap_or_default();
+            Dialog::Schemas { selected: at, .. } | Dialog::AgentConnections { selected: at } | Dialog::MatchBy { selected: at, .. } => {
+                let (title, rows) = self.sql.checklist(session).unwrap_or_default();
                 let rows = rows.into_iter().map(|(label, checked)| (match checked {
                     Some(true) => format!("[x] {label}"),
                     Some(false) => format!("[ ] {label}"),
@@ -1711,13 +1877,20 @@ impl App {
                 let Some((title, rows, at)) = self.sql.pick(session) else { return };
                 // One line a row, cut to the box: a click finds its row by its line.
                 let dim = |st: Style| st.fg(Color::from_u32(p.dim));
+                // The names stand under each other, whatever number of colours is before them.
+                let most = rows.iter().map(|r| r.inks.list(p).len()).max().unwrap_or(0);
                 let lines: Vec<Line> = rows.iter().enumerate().map(|(i, r)| {
                     let st = if i == at { selected } else { base };
+                    let inks = r.inks.list(p);
+                    let mut spans: Vec<_> = inks.iter().map(|c| ratatui::text::Span::styled("■", st.fg(Color::from_u32(*c)))).collect();
+                    if most > 0 { spans.push(ratatui::text::Span::styled(" ".repeat(most + 1 - inks.len()), st)); }
+                    let width = width.saturating_sub(if most > 0 { most + 1 } else { 0 });
                     let (st, about) = match r.ready { Ok(()) => (st, r.detail.as_str()), Err(why) => (dim(st), why) };
                     let label = clip(&r.label, width).into_owned();
                     let room = width.saturating_sub(label.width() + 2);
                     let about = if about.is_empty() || room < 4 { String::new() } else { format!("  {}", clip(about, room)) };
-                    Line::from(vec![ratatui::text::Span::styled(label, st), ratatui::text::Span::styled(about, dim(st))])
+                    spans.extend([ratatui::text::Span::styled(label, st), ratatui::text::Span::styled(about, dim(st))]);
+                    Line::from(spans)
                 }).collect();
                 let keys: &[(&str, &str)] = match pk.kind {
                     PickKind::Snippets => &[("Enter", "inserts"), ("Del", "removes"), ("↑↓", "choose"), ("Esc", "closes")],
@@ -1757,7 +1930,8 @@ impl App {
                 let focused = rows.iter().find(|(_, i)| *i == pr.focus).map_or(buttons_at, |(l, _)| *l);
                 let first = (focused + 1).saturating_sub(usize::from(inner.height));
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
-                if focused != buttons_at { current(frame.buffer_mut(), inner, focused - first..focused - first + 1, p); }
+                // A window too small for a dialog has no row for it.
+                if let Some(at) = focused.checked_sub(first).filter(|_| focused != buttons_at) { current(frame.buffer_mut(), inner, at..at + 1, p); }
                 self.dialog_at.clear();
                 for (line, i) in rows {
                     let row = field_row(inner, line.checked_sub(first), 0);

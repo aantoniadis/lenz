@@ -86,10 +86,104 @@ tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the term
 selection's count, sum, mean, least and greatest. `=` keeps the rows holding the cursor's value in its column and
 `F` asks for text a column must hold; **Clear Column Filters** drops them. A right-click on a value (Shift+F10 from
 the keys) opens the grid's menu. The heading's **Table |
-Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
+Chart** toggle (or `c`) shows the fetched rows as a chart, guessed from the columns
 the first time (keys, references and columns named as ids are left out of Y when there is another number); a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
 Y columns are listed in their series' colours; its edge drags its width. Dates on the X axis may carry a UTC offset,
 as `timestamptz` prints them; over text categories a chart draws the first 1,000 and says how many it leaves out.
+
+A bar or line chart groups rows that share a place, as `GROUP BY` would: with several orders for each country it draws
+their sum, and names the axis `sum of total`. **Value** chooses Sum, Average, Count, Count Distinct, Min or Max, or on a
+line **Each Row**; **Auto** draws each row until two share a place, then sums them, or averages a column named as a rate
+(`avg`, `rate`, `percent`…). Sums of whole and exact numbers keep every digit up to 38. With dates on X, **By** groups them by hour,
+day, week (from Monday), month, quarter or year, in the time the rows show; a period without rows stays as a gap. A bar
+chart's categories **Sort** by value or name, and **Top** keeps the greatest 5, 10 or 20 and puts the rest in **Other**.
+
+There are twelve kinds, by their icons in the side bar (**Chart Kind…** in the F7 menu lists them with what each is for):
+
+| Kind | Draws |
+| --- | --- |
+| Bar, Horizontal Bar | A bar for each category; the second has room for long names and scrolls. **Stack** puts a series column's values side by side, on each other, or as parts of 100% |
+| Line, Area | Change over dates or numbers; an area stacks its series |
+| Bar and Line | Two Y columns, each on an axis of its own: the first as bars, the second as a line |
+| Pie, Donut | The parts of a whole, largest first; the donut has the total in its middle. Past seven, the smallest are **Other** |
+| Heatmap | A shade for each pair of the X and series columns' values; scrolls when its lines do not fit |
+| Number | One value; with dates on X and a **By**, the last period and its change from the one before |
+| Scatter, Histogram | Points without lines; how often values occur |
+| Pivot Table | Totals by one column down and another across ([below](#pivot-tables)) |
+
+Only sums and counts have parts: stacked bars, areas, pies and donuts refuse an average, a least or a greatest value, and values
+below zero where they cannot be shown, and say why.
+A chart reads the fetched rows only: while the result has more, the line under it says how many it has read, and
+**Fetch All** gets the rest.
+
+**Show These Rows** opens the rows behind a part of a chart. Mark the part first: click a bar, slice, cell or point, drag
+or Shift+click to mark up to another, or use the arrow keys (Shift extends; across the chart they choose one series, then
+all again). The rest fades, and the pane's last row names what is marked. `r`, or **Show These Rows** there, then shows the
+table with those rows alone: every row of the groups marked, in a histogram the rows whose values fall in the bins. It
+runs no SQL and looks only at the rows fetched. `c` or **Show Chart** goes back to the chart with its mark, **Clear Column
+Filters** shows all rows, and Escape on the chart clears the mark. A change that takes the marked places away, such as
+another X column, takes the mark too.
+
+**Keep Result** (`k`, or the pin on the result's tab) holds a result when its file runs again: it stays before the new
+tabs with its rows, sort, filter and chart, so an earlier answer can be looked at beside a later one. After that run it
+fetches no more rows and its cells are not edited. The same command lets it go; its × or closing the file ends it. Kept
+results take 256 MiB together at most, and nothing of them is written to disk.
+
+### Comparing two results
+
+Does the rewritten query give the same rows? Keep a result (`k`), change the query or the data, run again and press `d`: a tab
+of its own shows what is different, or **Same**. With one kept result it is the one compared; otherwise Lenz lists every
+other result, those of other files and connections too, so Staging compares with Production. The one that ran first is *before*.
+
+- **Each row has a sign**: `~` changed, `+` new, `−` gone. A changed cell shows `120 → 135`; press `v` on it for both values and the
+  difference. Rows that are the same are hidden at first.
+- **The line above** counts each kind. Click a count (`d` goes through them) to see those rows alone, again for all of them.
+- **Rows are matched** by the primary key, else an id both have, else the first columns that name each row once, else as whole
+  rows; order never matters. Click **Matched by…** (`m`) to choose the columns. A key that is there twice is told.
+- **Columns are matched by name.** Those that only one result has are counted, and named in **How It Was Compared** (F7).
+- Values are compared as values: `1.0` and `1.00` are the same number, and NULL is not empty text. **Ignore Differences Under…**
+  leaves out small ones, such as 0.01.
+
+It compares the rows fetched and says so when there are more. Sort, filter, Copy, **Export** (each changed column before and after)
+and **Ask Agent About This** work on it; the agent gets values only when both connections let it see rows. Large results
+are compared in the background, and Stop ends that.
+
+### Pivot tables
+
+`p` in the results, or the table icon among the kinds, turns the rows into totals: say countries down, order states across, and
+the sum of the orders in each cell. Lenz proposes one, and the side bar changes it:
+
+- **Rows** goes down the side, with **Inside** and **Inside 2** as further steps within each line; **Columns** goes across. Dates take
+  **By** in both. Tick up to four Y columns, each with its own Sum, Average, Count, Count Distinct, Min or Max; with none
+  ticked the cells count the rows. A ticked column is skipped by the other settings until you untick it.
+- **Show** gives each number as it is, or as a part of its line, its column or everything.
+- **Click a heading** (`s` on a cell) to sort by it, again to turn the order round. **Click the sign before a name** (Space) to close
+  or open the lines inside it. **Shade** colors the cells by their size. **Totals** takes the totals away.
+- **Copy** and **Export** give the pivot itself: a column for each step down the side, so it goes into a spreadsheet as it is. The
+  export also offers the pivot with its totals, or the fetched rows.
+
+A total is counted from the rows, not from the cells, so an average or a distinct count is right there too. An empty cell had no
+rows, which is not the same as 0. Click a cell or a name and **Show These Rows** shows what is behind it. The first 100 columns and
+50,000 lines are drawn: the smallest columns after them become **Other**, and the line under the pivot counts the lines left
+out. A saved pivot goes on a dashboard, where a click on a cell, a name or a heading filters the other charts.
+
+**Colors.** A chart takes the theme's colors, or one of five palettes: Vivid, Color-Blind Safe, Warm, Cool and Muted. Click the
+palette's name in the side bar, or choose **Chart Colors…**, for the list; under the palettes it has each series, bar column
+or slice, and there you give one a color of its own: a name such as red, or any color as `#0a66c2`. A click on a series' name
+in the side bar goes straight to it. Each palette has a set for light themes and one for dark.
+
+**Save Chart…** keeps the shown chart with its query as an SQL file, listed under the connection's **Charts** in the Database
+panel. Two comment lines above the query hold its title and settings, so the file runs in any SQL tool:
+
+```sql
+-- chart: Revenue by country
+-- area, x placed_at by month, y sum total, series country, stacked, colors warm, color Greece red
+select placed_at, country, total from orders;
+```
+
+Opening it from the panel reads the rows and draws the chart; where the file may write, you run it yourself. Changing the
+chart rewrites its line in the open file, which Undo takes back. When a column is gone, the table shows and says so.
+
 **Export Result…**, or the heading's **Export** button, writes CSV,
 TSV, JSON, JSON Lines, Markdown, HTML, SQL INSERT statements or Excel (XLSX), either the fetched rows or the whole
 result read again; **Copy As…** copies the selected values in the same text formats. **Fetch All** (`A`) and **Count
@@ -101,6 +195,86 @@ newest run and how often it ran; **Save as Snippet…** and
 **Snippets…** keep named SQL for every connection. **Format SQL** lays out the statement at the caret, and **Explain
 Plan** shows its query plan. A statement with bind parameters (`?`, `$1`, `:name`, `@name`) asks for their values
 before it runs.
+
+## Dashboards
+
+A dashboard shows saved charts on one page, read together. **New Dashboard…** (F7) makes one, **Add Chart…** adds a saved
+chart, and **Add to Dashboard…** on a chart in the Database panel does the same from there.
+
+- **Point at a date** in one chart and it is marked in every chart; where they group by different periods, the period that
+  holds it. A place set to show **figures** gives that period's numbers and their change from the one before.
+- **Click a bar, slice, series or period** and every other chart with a column of that name shows those rows alone. It uses
+  the rows already read and runs no SQL. What is filtered stands beside the title, each with a ×; Escape takes the last
+  away. A chart that has no such column says that it is not filtered.
+- **Parameters**: write `:country` in a chart's SQL and the dashboard asks for it, for all charts that name it. `:from` and
+  `:to` come from one **period**, such as Last 30 Days or two dates. A value goes in as a quoted literal, never as SQL.
+- **Each chart** opens over the whole page (Enter), shows its rows (`r`) or its query (`o`).
+- **Refresh Dashboard** (F5) reads again, and **Refresh Every…** does it each 1, 5, 15 or 60 minutes while the dashboard is
+  in front. The old chart stays until the new one is there, and one that fails says why.
+- **Dashboard Colors…** (`c`) chooses the palette for all charts and a color by name: Greece keeps its color in each of them.
+  In Edit Layout `c` changes one chart alone.
+
+**Edit Layout** (`e`) moves a chart by dragging it and sizes it by its edges, or with Shift+arrows, `+`, `-`, `>` and `<`. A
+chart stands beside the one before, below it, or on a new row, and shows as a chart, a table or figures.
+
+The page is a small TOML file in `$XDG_DATA_HOME/lenz-sql/dashboards/`, and **Show / Hide Dashboard Text** (`t`) shows it.
+Every change to the layout is an edit of that text, so Undo and Save work as in any file. A `.toml` file with a
+`[lenz-dashboard]` table opens as a page from any folder, so a team can keep one with its charts in a repository. There each
+chart needs `connection = "…"`, the connection's name on your machine.
+
+```toml
+[lenz-dashboard]
+title = "Shop sales"
+colors = "warm"
+color = { Greece = "red" }
+
+[[chart]]
+file = "../consoles/shop/charts/Revenue by country.sql"
+width = 8     # of 12
+height = 14   # lines of text
+
+[[chart]]
+file = "../consoles/shop/charts/Orders.sql"
+place = "below"   # or "row"; beside the one before without it
+show = "figures"  # or "table"
+
+[[parameter]]
+name = "period"
+kind = "period"   # or text, number, date, list
+value = "This Year"
+```
+
+A dashboard reads on sessions of its own that cannot write, also while Allow Writes is on. It asks before the first reading
+on a Production connection, and for a dashboard from outside Lenz SQL's own folder. Nothing it reads is written to disk.
+
+## Work with an agent
+
+Claude Code or pi can answer questions about your data in Lenz SQL. [AI features](ai.md) says what you need and how to start
+one; in Lenz SQL the setting is its own and is off until you turn it on.
+
+| You ask | You get |
+|---|---|
+| "how did revenue develop by country this year?" | A chart or table beside its SQL in `agent.sql`, with what the agent assumed in the line above |
+| "why the jump in March?", after **Ask Agent About This** | An answer from queries it runs itself |
+| "keep this chart" | A saved chart, under Charts |
+| "make a dashboard of shop sales" | A dashboard of saved charts, as a change you save or undo |
+
+- **What it reaches.** The connection you work on, and those you add with **Agent Connections…** or a click on `Agent: …` in
+  the status bar.
+- **What it sees.** Schemas, and the rows of its queries. Rows are kept from it on a connection tagged Production until you
+  allow them, and on any other when you turn off **Agent Sees Rows** (in the connection's form or its row menu). It can still
+  show you a chart that it cannot read itself. What it reads may go to a model in the cloud.
+- **What it can do.** Read. Its queries run in a read-only session of their own, one at a time, for 45 seconds at most; the
+  status bar shows the one that runs, **Stop Agent Query** stops it, and Query History lists them. It never replaces a chart
+  of yours, and it hears of your changes to a dashboard before it can change it again.
+- **Ask Agent About This** (Alt+Shift+A) sends along what you point at with your next prompt: the statement at the caret, a
+  failed one with its error, selected values, a chart with its marked part, or a table in the panel. The status bar names it,
+  and a click there takes it back.
+- **About This Answer** lists the assumptions, the SQL and the queries that came before it.
+- **DuckDB files.** Its queries read other files only in folders you allowed. When it asks for one, **Allow This Folder** adds
+  it; the connection's form lists them.
+
+While you work elsewhere in Lenz SQL an answer waits in the status bar and takes nothing over.
 
 ## Table views and editing
 
@@ -147,7 +321,9 @@ normalized DDL, and opens Lenz Diff on the two folders.
   the `duckdb` CLI may show a console window. See [Windows](windows.md).
 - Native macOS is unverified. DuckDB's Object Details and editing, and SSH tunnels to a live bastion, have not been
   tried; PostgreSQL's were tried on a local PostgreSQL 16.
+- An agent was tried on a local PostgreSQL 16, not on Redshift; with Claude Code and pi themselves only by a stand-in that
+  speaks as they do.
 - The terminal reports Ctrl+Enter only where the terminal sends modified keys, and some terminals do not send
-  Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars.
+  Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars and pies.
 
 The [terminal guide](tui.md) has the full reference: every command, key, refusal and gap in both adapters.

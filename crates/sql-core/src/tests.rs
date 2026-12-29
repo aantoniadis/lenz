@@ -1,6 +1,12 @@
 //! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
 
+#[cfg(all(feature = "ai", unix))]
+mod agent;
+mod pivot;
+mod saved;
+mod dash;
+mod diff;
 mod extras;
 mod fields;
 mod work;
@@ -95,13 +101,17 @@ fn first_start_makes_a_folder_with_a_console_per_connection_and_hides_lenz_codes
     assert!(f.editor.command_menu().iter().all(|a| !host.hides(a.id)));
     assert_eq!(f.editor.disabled(CommandId::GitBranches), Some(code_core::session::HOST_HIDDEN));
     assert!(f.editor.actions().iter().any(|a| a.id == CommandId::Save));
-    // No AI in Lenz SQL: neither the setting nor a command it would turn on, in the menus or by a command.
+    // Of Lenz Code's AI: the setting, off at first, and nothing of the commands that are about code.
     let offered: Vec<CommandId> = f.editor.command_menu().iter().chain(&f.editor.actions()).map(|a| a.id).collect();
-    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures) {
-        assert!(host.hides(id) && !offered.contains(&id) && f.editor.disabled(id).is_some(), "{id:?}");
+    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai()) {
+        assert!(!offered.contains(&id) && f.editor.disabled(id).is_some(), "{id:?}");
     }
+    assert!(!f.editor.state().ai_on());
+    assert_eq!(offered.contains(&CommandId::AiFeatures), cfg!(all(feature = "ai", unix)));
     f.editor.dispatch(Code::SetAiFeatures(true));
-    assert!(!f.editor.state().ai_on(), "a host that hides the setting cannot have it turned on");
+    assert_eq!(f.editor.state().ai_on(), cfg!(all(feature = "ai", unix)), "a build without agents cannot have it turned on");
+    let shown: Vec<CommandId> = f.editor.command_menu().iter().chain(&f.editor.actions()).map(|a| a.id).collect();
+    for id in [CommandId::AskClaudeAboutThis, CommandId::AskClaudeAboutEntry] { assert!(host.hides(id) && !shown.contains(&id), "{id:?}"); }
     for dir in ["config/lenz-code", "state/lenz-code", "cache/lenz-code"] { assert!(!f.dir.path().join(dir).exists(), "{dir}"); }
     assert!(f.dir.path().join("state/lenz-sql/editor/recent-roots.json").exists() || !f.dir.path().join("state/lenz-code").exists());
 }
@@ -838,7 +848,7 @@ fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table
     assert_eq!(f.sql.ready(&Command::ShowChart, f.editor.session()), Err("The chart is shown"));
     let s = f.results().shown().unwrap();
     let plot = s.plot.clone().unwrap();
-    let day = |d: &str| chart::date(d).unwrap();
+    let day = |d: &str| crate::dates::date(d).unwrap();
     assert_eq!((plot.kind, plot.problem), (chart::Kind::Line, None));
     assert_eq!(plot.series.len(), 1);
     assert_eq!(plot.series[0].points, [(day("2026-01-01"), 2.0), (day("2026-01-03"), 5.0)]);
@@ -861,11 +871,11 @@ fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table
     f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
     assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().problem, Some("Choose a Y column"), "the chart stays, saying why it is empty");
     f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
-    // An X column moved onto a Y one takes it off the Y columns.
+    // An X column moved onto a Y one takes it off the Y columns, until it moves on.
     f.sql.run(Command::ChartX(1), &mut f.editor).unwrap();
     assert_eq!(f.results().shown().unwrap().chart.as_ref().map(|c| (c.x, c.ys.clone())), Some((1, vec![])));
     f.sql.run(Command::ChartX(0), &mut f.editor).unwrap();
-    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().chart.as_ref().map(|c| c.ys.clone()), Some(vec![1]));
     f.sql.run(Command::ChartKind(chart::Kind::Histogram), &mut f.editor).unwrap();
     assert_eq!(f.sql.ready(&Command::ChartX(2), f.editor.session()), Err("A histogram bins its Y columns"));
     // Back to the table: the cursor and the chart's settings stay, and Show Chart draws the same chart again.
@@ -879,11 +889,11 @@ fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table
     f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
     let (_, rows, selected) = f.sql.choices(&f.editor).unwrap();
     let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(labels, ["Kind: ‹ Histogram ›", "X: ‹ — ›", "Series: ‹ none ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Done"]);
+    assert_eq!(labels, ["Kind: ‹ Histogram ›", "X: ‹ — ›", "Series: ‹ none ›", "Colors: ‹ Theme ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Done"]);
     assert_eq!(selected, 0);
-    assert_eq!(rows[5].1, Err(chart::NOT_NUMERIC));
+    assert_eq!(rows[6].1, Err(chart::NOT_NUMERIC));
     let before = f.sql.dialog().cloned();
-    assert_eq!(f.sql.run(Command::MenuPick(5), &mut f.editor), Err(chart::NOT_NUMERIC));
+    assert_eq!(f.sql.run(Command::MenuPick(6), &mut f.editor), Err(chart::NOT_NUMERIC));
     assert_eq!(f.sql.dialog().cloned(), before);
     f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::MenuCycle(true), &mut f.editor), Err("A histogram bins its Y columns"));
@@ -1337,4 +1347,91 @@ fn the_pane_height_and_the_chart_bar_change_through_commands_both_menus_list() {
     assert_eq!(f.sql.layout().bar, layout::MIN_BAR);
     f.run(Command::ChartBarWidth(40));
     assert_eq!(f.sql.layout().bar_cells(200.0), Some(40.0));
+}
+
+/// Keep Result holds a result through later runs of its file, with its rows, sort and chart; nothing in it reaches the
+/// database any more, the gutter does not speak for it, and closing it or letting it go ends it.
+#[test]
+fn a_kept_result_stays_when_its_file_runs_again() {
+    let mut f = fixture(&[("Numbers", "create table t(x integer primary key, y); with recursive n(i) as (select 1 union all select i + 1 from n where i < 700) insert into t select i, i * 2 from n;")]);
+    let console = f.console("Numbers");
+    f.open(&console, "select x, y from t;\n");
+    assert_eq!(f.sql.ready(&Command::KeepResult, f.editor.session()), Err("This file has no result yet"));
+    f.run(Command::Run);
+    f.sql.run(Command::Sort(1), &mut f.editor).unwrap();
+    f.settle(|s, _| !s.busy());
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    f.sql.run(Command::KeepResult, &mut f.editor).unwrap();
+    let kept = |f: &Fixture, i: usize| { let s = &f.results().statements[i]; (s.id, s.rows.len(), s.order.clone(), s.chart.clone(), s.plot.clone()) };
+    let before = kept(&f, 0);
+    assert!(f.results().statements[0].rows.more && f.results().shown().unwrap().line().starts_with("Kept, ran just now · "));
+
+    f.sql.run(Command::Run, &mut f.editor).unwrap();
+    assert!(f.sql.running_status().unwrap().contains("statement 1 of 1"), "{:?}", f.sql.running_status());
+    f.settle(|s, _| !s.busy());
+    assert_eq!((f.results().statements.len(), f.results().shown), (2, 1), "the new result is shown, after the kept one");
+    assert_eq!(kept(&f, 0), before);
+    assert!(f.results().shown().unwrap().edit.is_some(), "the new one edits its table");
+    assert_eq!(f.sql.ready(&Command::FetchMore, f.editor.session()), Ok(()));
+    // Replies about the table and the connection leave the kept one as it is.
+    f.sql.run(Command::PreviousResult, &mut f.editor).unwrap();
+    let s = f.results().shown().unwrap();
+    assert!(s.edit.is_none() && s.rows.cut && s.summary().starts_with("500 (the first ones) rows"), "{}", s.summary());
+    f.sql.run(Command::ShowTable, &mut f.editor).unwrap();
+    for command in [Command::FetchMore, Command::CountRows, Command::EditCell, Command::SetNull] {
+        assert_eq!(f.sql.ready(&command, f.editor.session()), Err(statement::EARLIER), "{command:?}");
+    }
+    f.sql.run(Command::ChartKind(chart::Kind::Bar), &mut f.editor).unwrap_err();
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert!(f.results().shown().unwrap().plot.as_ref().unwrap().summary().contains("first 500 rows"));
+
+    // Kept once more it is still one; let go, the next run takes it.
+    f.sql.run(Command::KeepResult, &mut f.editor).unwrap();
+    assert!(!f.results().shown().unwrap().kept);
+    f.run(Command::Run);
+    assert_eq!(f.results().statements.len(), 1);
+
+    // A statement without rows is not kept, and what is kept is bounded.
+    f.sql.run(Command::KeepResult, &mut f.editor).unwrap();
+    f.sql.run(Command::CloseResult(0), &mut f.editor).unwrap();
+    assert!(f.sql.results(f.editor.session()).is_none(), "its close ends a kept one");
+}
+
+/// Places marked on a chart show the rows behind them, in the view's sort and filter; the chart comes back whole with its
+/// mark, and a setting that takes the marked places away takes the mark.
+#[test]
+fn a_mark_on_a_chart_shows_its_rows_and_comes_back() {
+    let mut f = fixture(&[("s", "create table o(city text, n integer); insert into o values ('Oslo', 3), ('Kyoto', 5), ('Oslo', 9), ('Lima', 2), ('Kyoto', 1);")]);
+    let console = f.console("s");
+    f.open(&console, "select city, n from o;\n");
+    f.run(Command::Run);
+    let mark = |x: f64| Command::MarkChart(Some(mark::Marked::at(chart::Spot::X(x))));
+    assert_eq!(f.sql.ready(&mark(0.0), f.editor.session()), Err("The table is shown: show the chart first"));
+    f.sql.run(Command::Sort(1), &mut f.editor).unwrap();
+    f.settle(|s, _| !s.busy());
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ShowTheseRows, f.editor.session()), Err(NO_MARK));
+    let shown = |f: &Fixture| { let s = f.results().shown().unwrap(); (s.order.iter().map(|r| s.rows.rows()[*r][1].display().into_owned()).collect::<Vec<_>>().join(" "), s.mark.as_ref().map(|m| m.1.clone())) };
+    assert_eq!(f.sql.run(mark(7.0), &mut f.editor), Err("Nothing to mark there"));
+    // By their numbers: Kyoto (1), Lima, Oslo.
+    f.sql.run(mark(0.0), &mut f.editor).unwrap();
+    f.sql.run(Command::MoveMark { to: GridMove::Right, extend: true }, &mut f.editor).unwrap();
+    assert_eq!(shown(&f), ("1 2 3 5 9".into(), Some("Kyoto – Lima".into())));
+    let plot = f.results().shown().unwrap().plot.clone();
+    f.sql.run(Command::ShowTheseRows, &mut f.editor).unwrap();
+    assert_eq!(shown(&f), ("1 2 5".into(), Some("Kyoto – Lima".into())));
+    assert!(f.results().shown().unwrap().summary().contains(" · 3 behind Kyoto – Lima"), "{}", f.results().shown().unwrap().summary());
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert_eq!((shown(&f), f.results().shown().unwrap().plot == plot), (("1 2 3 5 9".into(), Some("Kyoto – Lima".into())), true));
+    // Cleared like a column filter.
+    f.sql.run(Command::ShowTheseRows, &mut f.editor).unwrap();
+    f.sql.run(Command::ClearColumnFilters, &mut f.editor).unwrap();
+    assert_eq!(shown(&f).0, "1 2 3 5 9");
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    f.sql.run(Command::ChartX(1), &mut f.editor).unwrap();
+    assert_eq!(shown(&f).1, None, "no such places any more");
+    f.sql.run(Command::ChartX(0), &mut f.editor).unwrap();
+    f.sql.run(mark(2.0), &mut f.editor).unwrap();
+    f.sql.run(Command::MarkChart(None), &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::MarkChart(None), &mut f.editor), Err(NO_MARK));
 }

@@ -2,7 +2,7 @@
 //! it goes to the source the form names, the OS keyring or `secrets.toml`.
 use std::path::{Path, PathBuf};
 
-use crate::connections::{Color, Connection, Kind, REDSHIFT_PASSWORD, Secret, Server, Tls, Written, folder_name};
+use crate::connections::{Agents, Color, Connection, Kind, REDSHIFT_PASSWORD, Secret, Server, Tls, Written, folder_name};
 
 /// A field of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +24,10 @@ pub enum Field {
     Color,
     /// With writes allowed: commit each run, Apply and import at its end.
     AutoCommit,
+    /// Whether agents see its rows.
+    AgentRows,
+    /// DuckDB: the folders whose files agents' queries may read, `;` between them.
+    AgentFolders,
     /// An SSH bastion to reach the server through; empty: none.
     SshHost,
     SshUser,
@@ -48,6 +52,8 @@ impl Field {
             Field::Production => "Production",
             Field::Color => "Colour",
             Field::AutoCommit => "Transactions",
+            Field::AgentRows => "Agent sees rows",
+            Field::AgentFolders => "Agent's folders",
             Field::SshHost => "SSH host",
             Field::SshUser => "SSH user",
             Field::SshPort => "SSH port",
@@ -63,7 +69,7 @@ impl Field {
             Field::User | Field::Secret | Field::Password => "Sign-in",
             Field::Tls | Field::CaFile => "Encryption",
             Field::SshHost | Field::SshUser | Field::SshPort | Field::SshKey => "SSH tunnel",
-            Field::Production | Field::Color | Field::AutoCommit => "Safety",
+            Field::Production | Field::Color | Field::AutoCommit | Field::AgentRows | Field::AgentFolders => "Safety",
         }
     }
 }
@@ -71,6 +77,11 @@ impl Field {
 const FILE_FIELDS: &[Field] = &[Field::Name, Field::Path, Field::Production, Field::Color, Field::AutoCommit, Field::Id];
 const SERVER_FIELDS: &[Field] = &[Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password,
     Field::Tls, Field::CaFile, Field::SshHost, Field::SshUser, Field::SshPort, Field::SshKey, Field::Production, Field::Color, Field::AutoCommit, Field::Id];
+/// The same while AI Features are on.
+const FILE_AGENTS: &[Field] = &[Field::Name, Field::Path, Field::Production, Field::Color, Field::AutoCommit, Field::AgentRows, Field::Id];
+const DUCKDB_AGENTS: &[Field] = &[Field::Name, Field::Path, Field::Production, Field::Color, Field::AutoCommit, Field::AgentRows, Field::AgentFolders, Field::Id];
+const SERVER_AGENTS: &[Field] = &[Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password,
+    Field::Tls, Field::CaFile, Field::SshHost, Field::SshUser, Field::SshPort, Field::SshKey, Field::Production, Field::Color, Field::AutoCommit, Field::AgentRows, Field::Id];
 const COLORS: &[&str] = &["none", "red", "orange", "yellow", "green", "blue", "purple"];
 const COMMITS: &[&str] = &["manual", "auto"];
 const TLS: &[&str] = &["disable", "require", "verify-full"];
@@ -130,16 +141,21 @@ pub struct Form {
     pub picking: Option<usize>,
     /// The running Test was asked for by List Databases: its databases open the dropdown.
     pub(crate) list_after_test: bool,
+    /// AI Features are on: it asks what agents may do.
+    pub agents: bool,
 }
 
 impl Form {
     /// An empty form for a new connection.
     pub fn add() -> Self {
         let values = vec![(Field::Port, "5432".to_owned()), (Field::Secret, Secret::Keyring.key().to_owned()), (Field::Tls, Tls::VerifyFull.key().to_owned()),
-            (Field::Production, "no".to_owned()), (Field::Color, "none".to_owned()), (Field::AutoCommit, "manual".to_owned()), (Field::SshPort, "22".to_owned())];
+            (Field::Production, "no".to_owned()), (Field::Color, "none".to_owned()), (Field::AutoCommit, "manual".to_owned()), (Field::AgentRows, "yes".to_owned()), (Field::SshPort, "22".to_owned())];
         Self { editing: None, kind: Kind::Sqlite, values, focus: Stop::Field(Field::Name), errors: Vec::new(), test: Probe::Idle, refused: None, stored: None,
-            databases: Vec::new(), picking: None, list_after_test: false }
+            databases: Vec::new(), picking: None, list_after_test: false, agents: false }
     }
+
+    /// The same form, asking what agents may do when `on`.
+    pub(crate) fn with_agents(self, on: bool) -> Self { Self { agents: on, ..self } }
 
     /// The form for `connection`, with its path as the list writes it. Its password is not shown: leaving the field
     /// empty keeps it.
@@ -151,6 +167,8 @@ impl Form {
         form.put(Field::Production, if connection.production { "yes" } else { "no" }.to_owned());
         form.put(Field::Color, connection.color.map_or("none", Color::key).to_owned());
         form.put(Field::AutoCommit, if connection.autocommit { "auto" } else { "manual" }.to_owned());
+        form.put(Field::AgentRows, if connection.agent_rows() { "yes" } else { "no" }.to_owned());
+        form.put(Field::AgentFolders, connection.agents.folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; "));
         if let Some(ssh) = connection.server.as_ref().and_then(|s| s.ssh.as_ref()) {
             for (field, value) in [(Field::SshHost, ssh.host.clone()), (Field::SshUser, ssh.user.clone()), (Field::SshPort, ssh.port.to_string()),
                 (Field::SshKey, ssh.key.as_ref().map_or(String::new(), |k| k.display().to_string()))] { form.put(field, value); }
@@ -178,7 +196,7 @@ impl Form {
         match field {
             Field::Tls => Some(TLS),
             Field::Secret => Some(if self.kind == Kind::Redshift { REDSHIFT_SECRETS } else { SECRETS }),
-            Field::Production => Some(YES_NO),
+            Field::Production | Field::AgentRows => Some(YES_NO),
             Field::Color => Some(COLORS),
             Field::AutoCommit => Some(COMMITS),
             _ => None,
@@ -222,6 +240,11 @@ impl Form {
             (Field::Production, "yes") => Some("Shown in red; Allow Writes asks for its name, and writes ask first"),
             (Field::AutoCommit, "auto") => Some("With writes allowed, each run, Apply and import commits at its end"),
             (Field::AutoCommit, _) => Some("With writes allowed, changes wait for Commit or Rollback"),
+            (Field::AgentRows, "yes") if self.value(Field::Production) == "yes" => Some("An agent may send these Production rows to a model in the cloud"),
+            (Field::AgentRows, "yes") => Some("An agent may read its rows and send them to a model in the cloud"),
+            (Field::AgentRows, _) => Some("An agent sees its tables and columns, and no rows"),
+            (Field::AgentFolders, "") => Some("Agents' queries read no files beside the database"),
+            (Field::AgentFolders, _) => Some("Agents' queries read the files in these folders; ; between two"),
             (Field::SshHost, "") => Some("Empty: connect directly. Otherwise through ssh, with your keys or agent"),
             (Field::SshKey, "") => Some("Empty: ssh's config and agent choose the key"),
             (Field::Database, _) if self.databases.is_empty() => Some("F4 or Alt+Down lists the server's databases"),
@@ -231,7 +254,14 @@ impl Form {
     }
 
     /// The kind's fields, in order, enabled or not.
-    pub fn fields(&self) -> &'static [Field] { if self.kind.file() { FILE_FIELDS } else { SERVER_FIELDS } }
+    pub fn fields(&self) -> &'static [Field] {
+        match self.kind {
+            Kind::Duckdb if self.agents => DUCKDB_AGENTS,
+            Kind::Sqlite if self.agents => FILE_AGENTS,
+            Kind::Sqlite | Kind::Duckdb => FILE_FIELDS,
+            Kind::Postgresql | Kind::Redshift => if self.agents { SERVER_AGENTS } else { SERVER_FIELDS },
+        }
+    }
 
     pub fn value(&self, field: Field) -> &str {
         self.values.iter().find(|(f, _)| *f == field).map_or("", |(_, v)| v.as_str())
@@ -300,9 +330,11 @@ impl Form {
     pub(crate) fn type_text(&mut self, text: String) {
         let Stop::Field(field) = self.focus else { return };
         self.errors.retain(|(f, _)| *f != field);
-        if !matches!(field, Field::Name | Field::Id) { self.test = Probe::Idle; }
+        if !matches!(field, Field::Name | Field::Id | Field::AgentRows | Field::AgentFolders) { self.test = Probe::Idle; }
+        // A Production database's rows are the user's to give, each time anew.
+        if field == Field::Production { self.put(Field::AgentRows, if text == "yes" { "no" } else { "yes" }.to_owned()); }
         // Another server or sign-in lists other databases.
-        if !matches!(field, Field::Name | Field::Id | Field::Database | Field::Production | Field::Color | Field::AutoCommit) { self.databases.clear(); }
+        if !matches!(field, Field::Name | Field::Id | Field::Database | Field::Production | Field::Color | Field::AutoCommit | Field::AgentRows | Field::AgentFolders) { self.databases.clear(); }
         self.picking = None;
         self.put(field, text);
     }
@@ -467,13 +499,21 @@ impl Form {
                 Err(e) => { errors.extend(e); None }
             }
         };
+        let home = lenz_content::dirs::home().map(PathBuf::from);
+        let folders: Vec<PathBuf> = self.value(Field::AgentFolders).split(';').map(str::trim).filter(|f| !f.is_empty())
+            .map(|f| match (f.strip_prefix("~/"), &home) { (Some(rest), Some(home)) => home.join(rest), _ => PathBuf::from(f) }).collect();
+        if self.fields().contains(&Field::AgentFolders) {
+            let wrong = folders.iter().find_map(|f| crate::connections::folder_refused(f).map(str::to_owned).or_else(|| (!f.is_dir()).then(|| format!("No folder at {}", f.display()))));
+            if let Some(why) = wrong { errors.push((Field::AgentFolders, why)); }
+        }
         if !errors.is_empty() { return Err(self.refuse(errors)); }
         self.errors.clear();
         // The id is written only when the name's folder would differ; the CA file as typed.
         let id = (!id.is_empty() && editing.is_none() && folder_name(&name) != id).then_some(id);
         let server = server.map(|s| Server { ca_file: s.ca_file.as_ref().map(|_| PathBuf::from(self.value(Field::CaFile).trim())), ..s });
         Ok(Written { name, kind: self.kind, path: self.value(Field::Path).trim().to_owned(), id, server, production: self.value(Field::Production) == "yes",
-            color: Color::from_key(self.value(Field::Color)), autocommit: self.value(Field::AutoCommit) == "auto" })
+            color: Color::from_key(self.value(Field::Color)), autocommit: self.value(Field::AutoCommit) == "auto",
+            agents: Agents { rows: Some(self.value(Field::AgentRows) == "yes"), folders: if self.kind == Kind::Duckdb { folders } else { Vec::new() } } })
     }
 }
 

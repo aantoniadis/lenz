@@ -127,14 +127,14 @@ pub fn float(text: &str) -> f64 { text.trim().parse().unwrap_or(f64::NAN) }
 /// An exact number in parts: `-Infinity`, a finite value (negative, whole digits, fraction digits, both without
 /// their insignificant zeros), `Infinity`, `NaN`; anything else is `None`.
 #[derive(PartialEq, Eq)]
-enum Exact<'a> {
+pub(crate) enum Exact<'a> {
     NegativeInfinity,
     Finite(bool, &'a str, &'a str),
     Infinity,
     NaN,
 }
 
-fn parts(text: &str) -> Option<Exact<'_>> {
+pub(crate) fn parts(text: &str) -> Option<Exact<'_>> {
     let text = text.trim();
     let (negative, digits) = match text.strip_prefix('-') { Some(rest) => (true, rest), None => (false, text.strip_prefix('+').unwrap_or(text)) };
     if digits.eq_ignore_ascii_case("nan") { return Some(Exact::NaN); }
@@ -197,6 +197,8 @@ pub struct Rows {
     pub more: bool,
     /// The bound stopped fetching: the rest of the result is not kept.
     pub truncated: bool,
+    /// Its cursor ended while the database had further rows.
+    pub cut: bool,
 }
 
 impl Rows {
@@ -204,10 +206,24 @@ impl Rows {
         Self { columns, ..Self::default() }
     }
 
+    /// Columns without rows of their own, their values' `counts` as another's: a comparison's.
+    pub(crate) fn headed(columns: Vec<Column>, counts: Vec<[usize; 5]>) -> Self { Self { columns, counts, ..Self::default() } }
+    /// Column `i`'s fetched integers, reals, texts, blobs and booleans.
+    pub(crate) fn counts(&self, i: usize) -> [usize; 5] { self.counts.get(i).copied().unwrap_or_default() }
+
     pub fn columns(&self) -> &[Column] { &self.columns }
     pub fn rows(&self) -> &[Vec<Value>] { &self.rows }
     pub fn len(&self) -> usize { self.rows.len() }
     pub fn is_empty(&self) -> bool { self.rows.is_empty() }
+
+    /// Its cursor ended: the rows fetched stay, and no more come.
+    pub fn end(&mut self) {
+        self.cut |= self.more;
+        self.more = false;
+    }
+
+    /// The memory its rows take, about.
+    pub fn held(&self) -> usize { self.bytes + self.rows.len() * (size_of::<Vec<Value>>() + self.columns.len() * size_of::<Value>()) }
 
     /// Adds a fetched page; `more`: the database has further rows. Past a bound the rest is dropped and the result
     /// says it is truncated. Returns whether the result can fetch again.
@@ -315,6 +331,15 @@ pub struct View {
     pub filter: String,
     /// Per column, the text its value must hold (case ignored), `=text` for exactly it, or `NULL` for NULL.
     pub columns: std::collections::BTreeMap<usize, String>,
+    /// Only the rows behind a mark on the chart.
+    pub only: Option<Only>,
+}
+
+/// The fetched rows behind a mark, ascending, and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Only {
+    pub name: String,
+    pub rows: std::sync::Arc<[u32]>,
 }
 
 /// Whether `value` passes a column filter.
@@ -331,12 +356,20 @@ fn passes(value: &Value, filter: &str) -> bool {
 impl View {
     /// The fetched rows in this view's order, as indices.
     pub fn order(&self, rows: &Rows) -> Vec<usize> {
+        let shown = |r: usize| self.only.as_ref().is_none_or(|o| u32::try_from(r).is_ok_and(|r| o.rows.binary_search(&r).is_ok()));
+        self.order_of((0..rows.len()).filter(|&r| shown(r)), rows.columns.len(), |r, c| rows.rows[r].get(c), |_, _| None)
+    }
+
+    /// As [`View::order`], of `lines` whose values `value` gives, `width` of each; `was` gives an earlier value shown
+    /// beside one, which a filter finds too.
+    pub(crate) fn order_of<'a>(&self, lines: impl Iterator<Item = usize>, width: usize, value: impl Fn(usize, usize) -> Option<&'a Value>, was: impl Fn(usize, usize) -> Option<&'a Value>) -> Vec<usize> {
         let filter = self.filter.to_lowercase();
-        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter)))
-            .filter(|&r| self.columns.iter().all(|(c, f)| rows.rows[r].get(*c).is_some_and(|v| passes(v, f)))).collect();
+        let holds = |v: &Value| *v != Value::Null && v.display().to_lowercase().contains(&filter);
+        let mut order: Vec<usize> = lines.filter(|&r| filter.is_empty() || (0..width).any(|c| value(r, c).is_some_and(holds) || was(r, c).is_some_and(holds)))
+            .filter(|&r| self.columns.iter().all(|(c, f)| value(r, *c).is_some_and(|v| passes(v, f)) || was(r, *c).is_some_and(|v| passes(v, f)))).collect();
         if let Some((column, ascending)) = self.sort {
             order.sort_by(|&a, &b| {
-                let (x, y) = (rows.rows[a].get(column).unwrap_or(&Value::Null), rows.rows[b].get(column).unwrap_or(&Value::Null));
+                let (x, y) = (value(a, column).unwrap_or(&Value::Null), value(b, column).unwrap_or(&Value::Null));
                 let o = x.compare(y);
                 if ascending { o } else { o.reverse() }
             });

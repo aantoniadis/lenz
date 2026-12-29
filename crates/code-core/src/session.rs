@@ -319,6 +319,10 @@ pub enum Command {
     SetHostStatus(String),
     /// The run controls the host puts in the gutter of the file at `path`, in place of test controls; empty: none.
     SetHostRuns { path: PathBuf, runs: Vec<crate::host::HostRun> },
+    /// The folder the host's agents start in: that of the active file's connection. None: the open folder.
+    SetHostPlace(Option<PathBuf>),
+    /// Puts these lines of a file, if any, into the prompt of the agent used last, and the user where that prompt is.
+    PointAgent(Option<(PathBuf, (u32, u32))>),
     /// The files the host warns about (Lenz SQL's Production connections): their tabs, and the host's status item
     /// while one is active, take the error colour.
     SetHostWarn(Vec<PathBuf>),
@@ -1424,7 +1428,9 @@ pub struct Layout {
     /// The terminal panel's share of the height below the toolbar, in thousandths.
     pub terminal_permille: Option<u32>,
     /// Where the agents' panel stands, and its share of the window's width at a side, in thousandths.
-    pub agent_side: crate::terminal::Side,
+    /// None: where it stands unless the user moved it ([`State::agent_side`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_side: Option<crate::terminal::Side>,
     pub agent_permille: Option<u32>,
 }
 
@@ -2691,6 +2697,7 @@ pub struct State {
     /// The host's run controls per file, by line, and the last one clicked: a count of clicks, its file and line.
     host_runs: std::collections::HashMap<PathBuf, Vec<crate::host::HostRun>>,
     host_run_click: Option<(u64, PathBuf, usize)>,
+    host_place: Option<PathBuf>,
     /// The start screen's keyboard selection (see [`State::start_selected`]).
     start_selected: usize,
     /// The git branch of each recent project, as last read off the UI thread.
@@ -3428,8 +3435,19 @@ impl State {
     /// Whether the host hides command `id` from menus and keys.
     pub fn hidden(&self, id: CommandId) -> bool {
         (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !AI) || self.host.as_ref().is_some_and(|h| h.hides(id))
+            || self.host.as_ref().is_some_and(|h| h.has_agents()) && self.no_terminal_for(id)
             || (id == CommandId::LanguageTools && self.plain()) || (id == CommandId::InstallMissing && self.tool_offer().is_none())
             || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
+    }
+    /// Whether a host with agents hides a terminal command: it has their panel and no shells of the user's. An agent that
+    /// still runs when AI Features go off moves to the Terminal panel, whose commands then show until it is closed.
+    fn no_terminal_for(&self, id: CommandId) -> bool {
+        use crate::terminal::Panel;
+        id.group() == crate::actions::CommandGroup::Terminal && match id {
+            CommandId::NewTerminal | CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath => true,
+            CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::TallerTerminal | CommandId::ShorterTerminal => self.terminal.tabs().iter().all(|t| t.panel == Panel::Agents),
+            _ => !self.ai_on() && self.terminal.tabs().is_empty(),
+        }
     }
     /// Whether the project has Ruby in it; what works for Ruby alone shows only then.
     pub fn has_ruby(&self) -> bool { self.found.has(&crate::run_config::ruby::GROUP) }
@@ -3606,10 +3624,18 @@ impl State {
     /// The side of the window the agents' panel stands at, and its columns. None: it shares the bottom, or does not show.
     pub fn agent_dock(&self) -> Option<(crate::terminal::Side, usize)> {
         use crate::terminal::{BOTH_COLUMNS, Panel, Side};
-        let (side, window) = (self.settings.layout.agent_side, self.terminal.columns);
+        let (side, window) = (self.agent_side(), self.terminal.columns);
         if side == Side::Bottom || window < BOTH_COLUMNS || !self.terminal.view(Panel::Agents).shown() { return None; }
         let share = self.settings.layout.agent_permille.map_or(window / 3, |k| (window * k as usize + 500) / 1000);
         Some((side, crate::terminal::side_columns(share, window)))
+    }
+    /// Where the agents' panel stands: where the user moved it, else at the right, or where the host has its room.
+    pub fn agent_side(&self) -> crate::terminal::Side {
+        #[cfg(all(feature = "ai", unix))]
+        let host = self.host.as_ref().and_then(|h| h.agents.as_ref()).map(|a| a.side);
+        #[cfg(not(all(feature = "ai", unix)))]
+        let host = None;
+        self.settings.layout.agent_side.or(host).unwrap_or_default()
     }
     /// The share of the window to remember for an agents' panel of `columns` at a side.
     pub fn agent_share(&self, columns: usize) -> Option<u32> {
@@ -3702,7 +3728,8 @@ impl State {
             let language = self.source(t.id).map_or(t.language.flatten(), |d| d.language());
             let origin = semantics::provider::origin(&t.source, language);
             let inside = t.source.starts_with(p.root());
-            (!inside || origin != semantics::provider::OUTSIDE).then(|| format!("Source from {origin}"))
+            // A host without a project's folder has no outside.
+            (!inside && !self.plain() || origin != semantics::provider::OUTSIDE).then(|| format!("Source from {origin}"))
         });
         let read_only = tab.and_then(|t| self.view(t.id)).and_then(|view| view.edit_disabled().map(str::to_owned));
         let saving = tab.and_then(|t| self.view(t.id)).and_then(|v| v.save_status().message().map(str::to_owned));
@@ -3864,7 +3891,7 @@ impl State {
         match id {
             CommandId::ShowTerminal => Some(self.terminal.view(crate::terminal::Panel::Shells).shown()),
             CommandId::ShowAgentPanel => Some(self.terminal.view(crate::terminal::Panel::Agents).shown()),
-            CommandId::AgentPanelLeft | CommandId::AgentPanelRight | CommandId::AgentPanelBottom => crate::actions::agent_side(id).map(|side| self.settings.layout.agent_side == side),
+            CommandId::AgentPanelLeft | CommandId::AgentPanelRight | CommandId::AgentPanelBottom => crate::actions::agent_side(id).map(|side| self.agent_side() == side),
             CommandId::ToggleResults => Some(self.results().is_some()),
             CommandId::CsvTable => Some(self.active().is_some_and(|tab| tab.csv.is_some())),
             CommandId::CsvHeader => self.active().and_then(|tab| tab.csv.as_ref()).map(|csv| csv.header),
@@ -4517,6 +4544,7 @@ impl Session {
                 host_warn: Vec::new(),
                 host_runs: Default::default(),
                 host_run_click: None,
+                host_place: None,
                 start_selected: 0,
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
@@ -4898,6 +4926,8 @@ impl Session {
     fn agent_used_last(&self) -> Option<crate::terminal::Id> { None }
     #[cfg(not(all(feature = "ai", unix)))]
     fn ask_claude(&mut self, _: bool) -> Effect { Effect::default() }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn point_agent(&mut self, _: Option<(PathBuf, (u32, u32))>) -> Effect { Effect::default() }
 
     /// The status bar's agent and what a click on it does; none without AI or Lenz's terminal.
     #[cfg(not(all(feature = "ai", unix)))]
@@ -6472,8 +6502,11 @@ impl Session {
                     let s = &mut self.state;
                     (s.host_sql, s.host_runs, s.host_mark, s.host_warn, s.host_run_click) = Default::default();
                     s.host_status.clear();
+                    s.host_place = None;
                 }
                 self.state.host = host;
+                #[cfg(all(feature = "ai", unix))]
+                if changed { self.reopen_door(); }
                 if changed { self.sql_generation += 1; self.sql_context_changed(); }
                 Effect { repaint: changed, ..Effect::default() }
             }
@@ -6483,6 +6516,11 @@ impl Session {
                 self.state.host_status = status;
                 Effect { repaint: changed, ..Effect::default() }
             }
+            Command::SetHostPlace(folder) => {
+                self.state.host_place = folder;
+                Effect::default()
+            }
+            Command::PointAgent(place) => self.point_agent(place),
             Command::SetHostWarn(files) => {
                 let changed = self.state.host_warn != files;
                 self.state.host_warn = files;

@@ -16,7 +16,7 @@ impl App {
         let under_menu = !matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. }));
         let state = self.session.state();
         let Some(window) = state.evaluate_window() else { return };
-        let screen = frame.area();
+        let screen = self.room;
         let area = centered(screen, screen.width.saturating_sub(2).min(100), screen.height.saturating_sub(2).min(30));
         if !under_menu { geometry.modal = area; }
         let mut g = EvaluateGeometry::default();

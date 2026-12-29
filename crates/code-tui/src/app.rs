@@ -261,6 +261,10 @@ pub(crate) struct App {
     pub(crate) offscreen: Option<ratatui::Terminal<ratatui::backend::TestBackend>>,
     /// What a host puts into this view, empty in Lenz Code itself.
     pub(crate) host: crate::host::Parts,
+    /// What the last draw left of the screen beside the agents' panel and above the host's rows.
+    pub(crate) rest: ratatui::layout::Rect,
+    /// Where its popups go: all of the screen but the host's rows at the bottom.
+    pub(crate) room: ratatui::layout::Rect,
     /// The Open Folder prompt's suggestions for the input last typed.
     folder_suggestions: std::cell::RefCell<Option<(String, Vec<PathBuf>)>>,
     pub copy: Option<String>,
@@ -374,6 +378,8 @@ impl App {
             project_request: None,
             offscreen: None,
             host: Default::default(),
+            rest: Default::default(),
+            room: Default::default(),
             folder_suggestions: Default::default(),
             copy: None,
             copy_ticket: None,

@@ -46,7 +46,7 @@ fn program(root: &std::path::Path, name: &str) -> PathBuf {
 
 /// The agents' panel where the Terminal panel is.
 fn at_the_bottom(cx: &mut TestAppContext, f: &Fixture) {
-    f.view.update(cx, |r, cx| r.dispatch(Command::SetLayout(code_core::session::Layout { agent_side: Side::Bottom, ..r.session.state().layout() }), cx));
+    f.view.update(cx, |r, cx| r.dispatch(Command::SetLayout(code_core::session::Layout { agent_side: Some(Side::Bottom), ..r.session.state().layout() }), cx));
 }
 
 /// Draws until `done`, as what the terminals' programs do arrives.
@@ -216,7 +216,7 @@ fn gui_the_agent_panel_stands_at_the_side_it_is_moved_to(cx: &mut TestAppContext
     assert_eq!((shells.left(), shells.right(), bounds(&v, Panel::Agents)), (px(0.0), before.left(), Some(before)));
     drag(&mut v, (300.0, f32::from(shells.top()) + 1.0), (300.0, f32::from(shells.top()) - 80.0));
     assert!(bounds(&v, Panel::Shells).unwrap().size.height > shells.size.height && bounds(&v, Panel::Agents) == Some(before));
-    assert_eq!(saved(&v).agent_side, Side::Right);
+    assert_eq!(saved(&v).agent_side, None);
 
     // The button of its heading opens the three places under it, inside the window; left is one of them.
     let at = button(&v, CommandId::MoveAgentPanel);
@@ -256,7 +256,7 @@ fn gui_the_agent_panel_stands_at_the_side_it_is_moved_to(cx: &mut TestAppContext
     let sidebar = f.view.read_with(&v, |r, _| r.sidebar_w);
     let edge = f32::from(left.right()) + sidebar;
     drag(&mut v, (edge, 200.0), (edge + 40.0, 200.0));
-    assert_eq!((f.view.read_with(&v, |r, _| r.sidebar_w), saved(&v).agent_side), (sidebar + 40.0, Side::Left));
+    assert_eq!((f.view.read_with(&v, |r, _| r.sidebar_w), saved(&v).agent_side), (sidebar + 40.0, Some(Side::Left)));
     let scroll = |v: &mut VisualTestContext, position| { v.simulate_event(ScrollEvent { position, delta: ScrollDelta::Lines(point(0.0, -3.0)), ..Default::default() }); draw(v); f.view.read_with(v, |r, _| r.tree_scroll) };
     assert_eq!(scroll(&mut v, point(px(60.0), px(200.0))), 0);
     assert!(scroll(&mut v, point(left.right() + px(60.0), px(200.0))) > 0);

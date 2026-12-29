@@ -224,6 +224,7 @@ impl Sql {
             Command::DiscardEdits => shown.filter(|s| !s.edits.is_empty() || s.edits.typing.is_some()).map(|_| ()).ok_or(NO_EDITS),
             Command::CountRows => {
                 let s = shown.filter(|s| !s.rows.columns().is_empty()).ok_or("No result to count")?;
+                if let Some(why) = s.unlinked() { return Err(why); }
                 if !export::plain_read(&s.sql) { return Err("Only a plain read (SELECT, VALUES) is counted"); }
                 if self.reads.values().any(|r| matches!(r, Reading::Count { statement } if *statement == s.id)) { return Err("Counting…"); }
                 match self.result_link(editor) {
@@ -264,10 +265,10 @@ impl Sql {
             Command::PreviewChanges => shown.filter(|s| !s.edits.is_empty()).map(|_| ()).ok_or(NO_EDITS),
             Command::FilterColumn | Command::FilterByValue => {
                 let s = shown.filter(|s| !s.rows.columns().is_empty()).ok_or("No result to filter")?;
-                if *command == Command::FilterByValue && s.order.get(s.cursor.0).is_none_or(|&r| r >= s.rows.len()) { return Err("No fetched value is selected"); }
+                if *command == Command::FilterByValue && s.order.get(s.cursor.0).is_none_or(|&r| s.diff.is_none() && r >= s.rows.len()) { return Err("No fetched value is selected"); }
                 Ok(())
             }
-            Command::ClearColumnFilters => shown.filter(|s| !s.view.columns.is_empty()).map(|_| ()).ok_or("No column is filtered"),
+            Command::ClearColumnFilters => shown.filter(|s| !s.view.columns.is_empty() || s.view.only.is_some()).map(|_| ()).ok_or("No column is filtered"),
             Command::Sessions => {
                 let c = self.target(editor).ok_or("Select a connection in the Database panel first")?;
                 if c.kind != crate::connections::Kind::Postgresql { return Err(NOT_A_SERVER); }
@@ -473,7 +474,7 @@ impl Sql {
                 (s.cursor.0, s.anchor) = (0, None);
                 s.reorder();
             }),
-            Command::ClearColumnFilters => self.with_shown(editor.session(), |s| { s.view.columns.clear(); s.anchor = None; s.reorder(); }),
+            Command::ClearColumnFilters => self.with_shown(editor.session(), |s| { s.view.columns.clear(); s.view.only = None; s.anchor = None; s.reorder(); }),
             Command::Sessions => {
                 let Some(link) = self.target(editor.session()).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id)).map(|l| l.serial) else { return };
                 self.read_sessions(link);
@@ -583,7 +584,7 @@ impl Sql {
         let name = l.connection.name.clone();
         for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()) {
             let Some(source) = s.source.as_ref().filter(|src| src.table.sql == table.sql) else { continue };
-            if s.edit.is_some() || s.rows.columns().is_empty() { continue; }
+            if s.edit.is_some() || s.earlier || s.rows.columns().is_empty() { continue; }
             match &info {
                 Some(info) => match table::Editable::new(source, info.clone(), s.rows.columns()) {
                     Some(e) => s.edit = Some(e),
@@ -691,7 +692,7 @@ impl Sql {
     fn finish_apply(&mut self, error: Option<String>) {
         let Some(a) = self.applying.take() else { return };
         if let Some(s) = self.results.get_mut(&a.file).and_then(|r| r.statements.iter_mut().find(|s| s.id == a.statement)) && !a.removed.is_empty() {
-            s.rows.remove(&a.removed);
+            Arc::make_mut(&mut s.rows).remove(&a.removed);
             let shift = |r: usize| r - a.removed.range(..r).count();
             s.edits.cells = std::mem::take(&mut s.edits.cells).into_iter().filter(|((r, _), _)| !a.removed.contains(r)).map(|((r, c), v)| ((shift(r), c), v)).collect();
             s.edits.deleted = std::mem::take(&mut s.edits.deleted).into_iter().filter(|r| !a.removed.contains(r)).map(shift).collect();
@@ -725,14 +726,14 @@ impl Sql {
                             // The new row joins the fetched ones; it leaves the rows to insert, the first of them.
                             if let Some(s) = self.results.get_mut(&file).and_then(|r| r.statements.iter_mut().find(|s| s.id == statement)) {
                                 if !s.edits.added.is_empty() { s.edits.added.remove(0); }
-                                s.rows.push(values);
+                                Arc::make_mut(&mut s.rows).push(values);
                                 s.reorder();
                             }
                         }
                         else if let Some(s) = self.results.get_mut(&file).and_then(|r| r.statements.iter_mut().find(|s| s.id == statement)) {
                             for (c, v) in change.cells {
                                 s.edits.cells.remove(&(change.row, c));
-                                s.rows.set(change.row, c, v);
+                                Arc::make_mut(&mut s.rows).set(change.row, c, v);
                             }
                             s.reorder();
                         }
@@ -789,7 +790,7 @@ impl Sql {
         };
         let name = s.rows.columns().get(column).map_or("", |c| c.name.as_str());
         let title = format!("{name} · row {} · {}", index + 1, mode.label());
-        self.dialog = Some(Dialog::Value { title, text: value.viewed(mode), cell: Some(Viewer { statement: s.id, row: index, column, mode }) });
+        self.dialog = Some(Dialog::Value { title, text: viewed(s, index, column, mode).unwrap_or_else(|| value.viewed(mode)), cell: Some(Viewer { statement: s.id, row: index, column, mode }) });
     }
 
     fn cycle_viewer(&mut self) {
@@ -800,7 +801,8 @@ impl Sql {
         let name = self.results.values().flat_map(|r| r.statements.iter()).find(|s| s.id == v.statement)
             .and_then(|s| s.rows.columns().get(v.column)).map_or(String::new(), |c| c.name.clone());
         let title = format!("{name} · row {} · {}", v.row + 1, v.mode.label());
-        self.dialog = Some(Dialog::Value { title, text: value.viewed(v.mode), cell: Some(v) });
+        let text = self.results.values().flat_map(|r| r.statements.iter()).find(|s| s.id == v.statement).and_then(|s| viewed(s, v.row, v.column, v.mode));
+        self.dialog = Some(Dialog::Value { title, text: text.unwrap_or_else(|| value.viewed(v.mode)), cell: Some(v) });
     }
 
     /// Whether the viewer's cell can be typed in.
@@ -824,6 +826,9 @@ impl Sql {
         Some((s.order.iter().position(|r| r == index)?, *column))
     }
 }
+
+/// A comparison's changed cell, both of its values in `mode`.
+fn viewed(s: &crate::Statement, row: usize, column: usize, mode: ViewMode) -> Option<String> { s.diff.as_ref()?.viewed(row, column, |v| v.viewed(mode)) }
 
 /// Stages `value` in row `row`'s `column`: a value as fetched drops the edit; a row to insert takes it.
 fn stage(s: &mut crate::Statement, row: usize, column: usize, value: Value) {

@@ -47,7 +47,7 @@ impl Fixture {
         self.run(Command::Edit(FieldEdit::Insert(text.into())));
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let state = self.editor.state();
         let snapshot = state.active().and_then(|t| state.view(t.id())).unwrap().snapshot();
         snapshot.copy_range(0..snapshot.len_bytes()).unwrap()

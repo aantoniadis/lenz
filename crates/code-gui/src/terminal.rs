@@ -48,8 +48,8 @@ impl ReaderView {
             let columns = self.agent_drag.map_or(columns, |dragged| terminal::side_columns(dragged, window));
             (side, (columns as f32 * self.char_w).ceil() + EDGE)
         });
-        // The tool window stripe at the left edge, while the window has room for it.
-        self.stripe = if self.session.state().tool_window_bar() && full >= frame::STRIPE_MIN_WINDOW { frame::stripe_w() } else { 0.0 };
+        // The tool window stripe at the left edge, while the window has room for it; a host has its own panels.
+        self.stripe = if self.session.state().tool_window_bar() && !self.session.state().plain() && full >= frame::STRIPE_MIN_WINDOW { frame::stripe_w() } else { 0.0 };
         self.width = full - self.dock.map_or(0.0, |(_, width)| width) - self.stripe;
     }
 
@@ -94,11 +94,14 @@ impl ReaderView {
     /// The side the agents' panel stands at and its width, while it is open there.
     fn docked(&self) -> Option<(Side, f32)> { self.dock.filter(|_| self.session.state().terminal().view(Panel::Agents).shown()) }
 
+    /// The height of the heading of a panel at a side: it continues the toolbar, or in a host's window the tabs.
+    fn side_head(&self) -> f32 { if self.host_tabs.is_some() { tabs_h() } else { self.bar_h() } }
+
     /// Whether `at` is on the edge of the agents' panel at a side, which drags its width: the strip its cells leave free, below the
     /// heading, whose tabs and buttons reach the edge.
     fn on_agent_edge(&self, at: gpui::Point<Pixels>) -> bool {
         let x = f32::from(at.x);
-        f32::from(at.y) >= self.bar_h() && self.docked().is_some_and(|(side, _)| match side { Side::Left => (-EDGE..0.0).contains(&x), _ => (self.width..self.width + EDGE).contains(&x) })
+        f32::from(at.y) >= self.side_head() && self.docked().is_some_and(|(side, _)| match side { Side::Left => (-EDGE..0.0).contains(&x), _ => (self.width..self.width + EDGE).contains(&x) })
     }
 
     /// Where `panel` is, if it is on the screen: the agents' at its side with the whole height; at the bottom both side by side, or
@@ -106,7 +109,7 @@ impl ReaderView {
     pub(super) fn panel_bounds(&self, panel: Panel) -> Option<Bounds<Pixels>> {
         if panel == Panel::Agents && let Some((side, width)) = self.docked() {
             let left = if side == Side::Left { -width } else { self.width };
-            return Some(Bounds { origin: point(px(left), px(0.0)), size: size(px(width), px(self.height.max(0.0))) });
+            return Some(Bounds { origin: point(px(left), px(0.0)), size: size(px(width), px((self.height + self.under).max(0.0))) });
         }
         // The Run tab of a debugged program: in the Debug window's body, on its Output tab.
         if panel == Panel::Run && self.session.state().run_hosted() { return self.debug_output_area; }
@@ -143,8 +146,7 @@ impl ReaderView {
             return Some(TerminalLayout { bounds, header: 0.0, grid, find: None, buttons: Vec::new(), tabs: Vec::new(), start: Vec::new(), reasons: Vec::new() });
         }
         let edge = self.docked().filter(|_| panel == Panel::Agents).map(|(side, _)| side);
-        // At a side the heading continues the toolbar.
-        let header = if edge.is_some() { self.bar_h() } else { tabs_h() }.min(height);
+        let header = if edge.is_some() { self.side_head() } else { tabs_h() }.min(height);
         let state = self.session.state().terminal().view(panel);
         // A test run has a row of tabs of its own, on each of them, so that its program keeps its size.
         let above = header + if panel == Panel::Run && !self.session.state().test_tabs(true).is_empty() { super::debug_panel::window_tabs_h().min(height - header) } else { 0.0 };

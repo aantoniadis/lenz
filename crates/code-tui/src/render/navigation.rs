@@ -19,7 +19,7 @@ impl App {
         let (status, nerd, order) = (self.session.navigation_status(), self.nerd_icons(), self.navigation_order());
         let Some(search) = self.session.state().navigation() else { return };
         let Some(modal) = &mut self.modal else { return };
-        let screen = frame.area();
+        let screen = self.room;
         let area = centered(screen, screen.width.saturating_sub(2).min(90), screen.height.saturating_sub(2).min(28));
         geometry.modal = area;
         geometry.navigation_revision = Some(search.revision);

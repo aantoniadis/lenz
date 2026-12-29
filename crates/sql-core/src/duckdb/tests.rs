@@ -65,7 +65,7 @@ fn exact_numbers_and_timestamps_with_an_offset() {
         Value::Decimal("18446744073709551615".into())], "{rows:?}");
     assert!(row[1].compare(&Value::Decimal("9.59".into())).is_gt() && row[2].compare(&row[3]).is_gt());
     let Value::Text(at) = &row[4] else { panic!("{rows:?}") };
-    assert_eq!(crate::chart::date(at), crate::chart::date("2024-01-15T10:00:00Z"), "{at}");
+    assert_eq!(crate::dates::date(at), crate::dates::date("2024-01-15T10:00:00Z"), "{at}");
 }
 
 #[test]
@@ -206,6 +206,12 @@ fn wrote(db: &Duckdb, rx: &async_channel::Receiver<Event>, statement: u64, sql: 
     }
 }
 
+#[test]
+fn only_queries_are_described() {
+    for sql in ["select 1", " -- note\n(select 1)", "from t", "values (1)", "with a as (select 1) select * from a", "with a(x) as (values (1)) from a", "pivot t on x using count(*)", "summarize t"] { assert!(queries(sql), "{sql}"); }
+    for sql in ["insert into t select 1", "update t set x = 1", "with a as (select 1) insert into t from a", "with a as (select 1) delete from t", "create table u as select 1", "explain select 1", "set threads = 2", "selec 1", ""] { assert!(!queries(sql), "{sql}"); }
+}
+
 /// Commit or Rollback's outcome and the transaction after it.
 fn ended(db: &Duckdb, rx: &async_channel::Receiver<Event>, commit: bool) -> (Tx, Done) {
     db.end(commit);
@@ -237,11 +243,22 @@ fn write_mode_runs_in_a_transaction_that_errors_and_stop_abort_and_rollback_ends
     assert_eq!(wrote(&db, &rx, 2, "select label from t"), (vec![], Ok(vec![vec![Value::Text("x".into())]])), "seen inside the transaction");
     assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
     assert_eq!(wrote(&db, &rx, 3, "select label from t"), (vec![Tx::Open], Ok(one())), "Rollback restored it");
-    // A parser error leaves the transaction; a constraint error aborts it.
+    // Every kind of write; what one returns is text, since DuckDB describes no write.
+    assert_eq!(wrote(&db, &rx, 11, "insert into t values (2, 'two') returning x"), (vec![], Ok(vec![vec![Value::Text("2".into())]])));
+    assert_eq!(wrote(&db, &rx, 12, "with a as (select 3 as x) insert into t select x, 'three' from a"), (vec![], Ok(vec![])));
+    assert_eq!(wrote(&db, &rx, 13, "delete from t where x > 1"), (vec![], Ok(vec![])));
+    assert_eq!(wrote(&db, &rx, 14, "create table u as select 1 as a"), (vec![], Ok(vec![])));
+    // A parser error leaves the transaction before DuckDB 2 and aborts it since, which is told; a constraint error aborts it.
     let (told, outcome) = wrote(&db, &rx, 4, "selec 1");
-    assert!(told.is_empty() && outcome.is_err());
+    assert!(outcome.is_err());
+    let mut again = vec![Tx::Aborted];
+    if !told.is_empty() {
+        assert_eq!(told, [Tx::Aborted]);
+        assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
+        again.insert(0, Tx::Open);
+    }
     let (told, outcome) = wrote(&db, &rx, 5, "insert into t values (1, 'again')");
-    assert_eq!(told, [Tx::Aborted]);
+    assert_eq!(told, again);
     assert!(outcome.unwrap_err().contains("onstraint"));
     assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
     // A DESCRIBE that aborts stands for its statement.
