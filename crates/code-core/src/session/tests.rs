@@ -3543,8 +3543,7 @@ fn fake_semantic_session_with_env(dir: &Path, env: &[(&str, &str)]) -> (Session,
 
 #[cfg(unix)]
 fn desired_matches_current(s: &Session, path: &Path) -> bool {
-    s.state().current_source().is_some_and(|source| source.source() == path
-        && s.state.semantics.desired().get(path).is_some_and(|doc| doc.version() == source.key().version))
+    s.state().current_source().is_some_and(|source| source.source() == path) && s.state().current_source_synced_for_test()
 }
 
 #[cfg(unix)]
@@ -3676,7 +3675,9 @@ fn semantic_sync_does_not_materialize_plain_drafts_without_a_provider() {
     let releases: Vec<_> = (0..crate::jobs::MAX_JOBS).map(|_| { let (release, wait) = std::sync::mpsc::channel(); let started = started.clone();
         s.jobs.submit(Priority::Background, move || { started.send(()).unwrap(); let _ = wait.recv_timeout(Duration::from_secs(5)); }); release }).collect();
     for _ in &releases { entered.recv_timeout(Duration::from_secs(5)).unwrap(); }
-    while let Ok(c) = s.completions().try_recv() { s.dispatch(c); }
+    // A draft that rested is compared for its change markers, which does copy it: not what is asked here.
+    let take = |s: &mut Session| s.completions().try_recv().map(|c| if !matches!(c, Completion::MarkersDue) { s.dispatch(c); }).is_ok();
+    while take(&mut s) {}
     let tab = s.state.active.unwrap(); let old = s.state().view(tab).unwrap().snapshot().clone();
     let current = Arc::new(old.apply_edits(old.key().version + 1, &[crate::text::TextEdit { range: 0..old.len_bytes(), text: Arc::from(draft) }]).unwrap());
     s.state.sources.buffers.get_mut(&old.key().buffer).unwrap().snapshot = Some(current.clone()); s.tab_mut(tab).unwrap().new_content();
@@ -3684,7 +3685,7 @@ fn semantic_sync_does_not_materialize_plain_drafts_without_a_provider() {
     for release in releases { release.send(()).unwrap(); }
     let until = std::time::Instant::now() + Duration::from_millis(200);
     while std::time::Instant::now() < until {
-        if let Ok(c) = s.completions().try_recv() { s.dispatch(c); } else { std::thread::sleep(Duration::from_millis(1)); }
+        if !take(&mut s) { std::thread::sleep(Duration::from_millis(1)); }
     }
     assert_eq!(s.analysis.materializations.load(Ordering::Acquire), 0, "LSP demand without a provider must not copy an otherwise idle plain draft");
     assert!(Arc::ptr_eq(s.state().view(tab).unwrap().snapshot(), &current));

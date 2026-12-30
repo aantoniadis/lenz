@@ -1193,7 +1193,9 @@ fn change_letters_share_the_gutter_with_folds_bookmarks_blame_and_line_numbers()
         s.active().is_some_and(|t| t.blame_status() == Some(code_core::blame::Status::Ready) && s.places().bookmark(t.source(), 0).is_some())
     });
     app.handle(Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)));
-    settle(&mut app, |a| a.session.state().markers(tab(a)).is_some_and(|m| !m.pending() && m.change(0).is_some()));
+    settle(&mut app, |a| a.session.state().markers(tab(a)).is_some_and(|m| !m.pending() && m.change(0).is_some())
+        && a.session.state().view(tab(a)).is_some_and(|view| view.folds().is_some())
+        && a.session.state().active().unwrap().blame_status() == Some(code_core::blame::Status::Ready));
     let buffer = draw(&mut app, 100, 16);
     let pane = &app.layout.panes[0];
     assert!(pane.ann > 0, "the blame column is drawn beside the markers");

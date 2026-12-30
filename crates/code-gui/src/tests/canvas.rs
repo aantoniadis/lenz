@@ -184,7 +184,8 @@ fn gui_a_canvas_lands_while_the_user_types_in_the_editor(cx: &mut TestAppContext
     v.simulate_input("h");
     assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| !r.result_keys()), "the file stays in front");
     assert_eq!(text(&v), format!("ah{CART}"), "every letter is the editor's");
-    v.simulate_keystrokes("ctrl-z");
+    // Letters typed more than half a second apart, as on a busy computer, are two steps to undo.
+    v.simulate_keystrokes("ctrl-z ctrl-z");
     settle(&mut v, &f, |r| r.session().state().tabs().iter().all(|t| !r.session().state().tab_dirty(t.id())));
 
     // Asked for, it comes to the front with the keys; its way back leads to the stop it names.
