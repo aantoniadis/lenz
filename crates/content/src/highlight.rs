@@ -655,6 +655,10 @@ fn parse_within(lang: Language, text: &str, current: &dyn Fn() -> bool, want: Wa
 
 fn parse_bounded(lang: Language, text: &str, current: &dyn Fn() -> bool, want: Want) -> Option<Syntax> {
     if !current() { return None; }
+    if lang == Language::Yaml && crate::yaml::too_deep(text) {
+        return Some(Syntax { parsed: Parsed::limited_plain(text), folds: want.folds.then(Folds::default), declarations: None, tests: None,
+            errors: Some(vec![SyntaxError { range: 0..0, limited: true, message: "Syntax limit: nested too deep, shown without highlighting".into() }]) });
+    }
     // YAML that Rails reads through ERB: its tags masked for the grammar, their Ruby highlighted as Ruby.
     if lang == Language::Yaml && let Some(found) = yaml_erb::parse(text, current, want, |l, t, w| parse_grammar(l, t, current, w)) {
         return found;
@@ -1043,6 +1047,7 @@ fn steps_now(lang: Language, text: &str, range: Range<usize>, current: &dyn Fn()
         push(0..text.len());
         return Some(out);
     };
+    if lang == Language::Yaml && crate::yaml::too_deep(text) { push(0..text.len()); return Some(out); }
     let language = &config.language; // compiled outside the arena
     let text = &*grammar_text(lang, text);
     {
@@ -1753,6 +1758,14 @@ fn declarations_in(tags: &Tags, lang: Language, text: &str, tree: &tree_sitter::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yaml_nested_past_its_scanner_is_plain_text() {
+        let deep: std::sync::Arc<str> = "- ".repeat(5_000).into();
+        let syntax = parse_with(Language::Yaml, deep.clone(), Want { folds: true, ..Want::default() }, || true).unwrap();
+        assert!(syntax.parsed.limited() && syntax.errors.is_some_and(|e| e.len() == 1 && e[0].limited));
+        assert_eq!(selection_steps_while(Language::Yaml, deep.clone(), 0..0, || true).unwrap().last(), Some(&(0..deep.len())));
+    }
 
     /// A dropped parse tree must leave the process, on every platform: tree-sitter builds ~90 MiB
     /// of nodes for a 100k-line file, and libmalloc kept about half of that charged after the

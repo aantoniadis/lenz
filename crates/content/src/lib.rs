@@ -39,3 +39,4 @@ pub mod theme;
 pub mod tree;
 pub mod wrap;
 pub mod write;
+pub mod yaml;
