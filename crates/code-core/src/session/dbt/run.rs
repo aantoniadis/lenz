@@ -625,7 +625,8 @@ impl Task {
     fn dbt(&self, command: &str, more: &[String], root: &Path, target: &Path) -> Option<Result<String, String>> {
         if let Err(e) = std::fs::create_dir_all(target) { return Some(Err(e.to_string())); }
         let mut args: Vec<String> = more.to_vec();
-        args.extend(["--quiet", "--log-level-file", "error", "--log-path"].map(str::to_owned));
+        // Its statistics leave a file of their own beside the profile.
+        args.extend(["--quiet", "--no-send-anonymous-usage-stats", "--log-level-file", "error", "--log-path"].map(str::to_owned));
         args.extend([target.join("logs").to_string_lossy().into_owned(), "--target-path".into(), target.to_string_lossy().into_owned()]);
         // Beside the project it would be looked for in another folder.
         if let Some(dir) = &self.order.target.profiles { args.extend(["--profiles-dir".to_owned(), dir.to_string_lossy().into_owned()]); }

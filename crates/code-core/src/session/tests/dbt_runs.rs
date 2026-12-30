@@ -239,6 +239,11 @@ fn real_dbt_builds_reads_compiles_and_compares() {
     std::os::unix::fs::symlink(venv, root.join("analytics/.venv")).unwrap();
     let mut s = project(d.path(), true);
 
+    // Rows leave nothing beside the project's files (but for the database).
+    s.dispatch(Command::Dbt(DbtCommand::Here(DbtAct::Rows)));
+    idle(&mut s, "the refusal of rows that are not there");
+    assert!(!root.join("analytics/.user.yml").exists() && !root.join("analytics/logs").exists() && !root.join("analytics/target").exists());
+
     choose(&mut s, "Build orders and what it needs");
     over(&mut s, "the build");
     let found = results(&s);

@@ -436,8 +436,9 @@ command: `dev (redshift) · dbt build --select orders --target dev`. Nothing run
 dbt is the one in the project's Python environment, else on the `PATH`. Its connection is that of your `profiles.yml`, found as
 dbt finds it; Lenz reads only the targets' names and kinds from it. dbt runs only in a [folder you trust](providers.md#project-tools-and-folder-trust),
 and a run is refused while a file of the project is unsaved. Rows, compiled SQL and comparisons run
-behind the editor, one at a time, and write nothing into the project: **dbt: Stop**, or closing Lenz, interrupts dbt, which
-cancels its query. Rows are kept in a file that only you can read, in a private folder that goes when Lenz closes. Compiling may ask the warehouse too, where a macro runs a query.
+behind the editor, one at a time, and keep their files out of the project (dbt 2 itself adds `dbt_internal_packages/` to a
+`.gitignore` there, whatever it is asked). **dbt: Stop**, or closing Lenz, interrupts dbt, which
+cancels its query. Rows are kept in a private folder that only you can read (`lenz-tests-…` in the temporary folder). It goes when Lenz closes, but stays if Lenz is killed. Compiling may ask the warehouse too, where a macro runs a query.
 
 Checked with dbt 1.12 on DuckDB and Postgres and dbt 2.0 on DuckDB, on Linux. Redshift, other warehouses and native macOS are
 unverified. dbt 2 has no Postgres adapter yet.
