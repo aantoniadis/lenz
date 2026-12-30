@@ -37,14 +37,38 @@ pub(super) struct Metadata {
     file_checked: Option<std::time::Instant>,
 }
 impl Drop for Metadata { fn drop(&mut self) { self.seq.fetch_add(1, Ordering::Release); } }
-const JINJA_CHECK: &str = "this file has Jinja in it (a dbt model): only dbt knows the SQL it makes";
+const JINJA_CHECK: &str = "this file has Jinja in it (a dbt model): Lenz checks its names in a dbt project, and only dbt knows the SQL it makes";
 const JINJA_FORMAT: &str = "this file has Jinja in it (a dbt model), which the offline SQL formatters cannot read; nothing was changed";
 const CATALOG_AGE: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Default)]
 pub(super) struct View { pub problems: HashMap<crate::text::BufferId, (Identity, Arc<FileDiagnostics>)>, pub notes: HashMap<crate::text::BufferId, (Identity, String)> }
 
+/// What completes SQL without a database, for a worker.
+pub(super) struct Offline { dialect: Dialect, executable: Option<PathBuf>, catalog: Option<Arc<crate::sql_metadata::Catalog>> }
+impl Offline {
+    /// The names that fit at `caret` of `doc`, whose Jinja stands for names.
+    pub(super) fn names(&self, doc: &Arc<Document>, caret: usize) -> Vec<String> {
+        let masked = lenz_content::jinja::sql_masked(doc.text());
+        let doc = match &masked { Some(text) => &Arc::new(Document::from_snapshot_parts(doc.source_meta().clone(), doc.version(), text.as_str().into())), None => doc };
+        let (operation, indent) = (Operation::Complete(CompletionTrigger::Manual), sqlformat::Indent::Spaces(2));
+        let native = self.executable.clone().map(crate::duckdb_assistance::DuckDb::new);
+        let output = match self.dialect {
+            Dialect::DuckDb => evaluate_duck(doc, caret, operation, indent, native.as_ref(), self.catalog.as_deref()),
+            Dialect::Sqlite => evaluate_sqlite(doc, caret, operation, indent, self.catalog.as_deref()),
+            Dialect::PostgreSql => evaluate(doc, caret, operation, indent, self.catalog.as_deref()),
+        };
+        // A tag's stand-in is no name of the query.
+        match output { Output::Names { mut names, .. } => { names.retain(|n| !n.starts_with("____")); names } _ => Vec::new() }
+    }
+}
+
 impl Session {
+    /// Offline SQL completion for the active file; `None` without a dialect.
+    pub(super) fn sql_offline(&self) -> Option<Offline> {
+        Some(Offline { dialect: self.sql_identity()?.dialect, executable: self.sql_work.executable.clone(), catalog: self.sql_catalog() })
+    }
+
     fn sql_context(&self) -> Option<Context> {
         Some((self.sql_identity()?, self.project_generation.load(Ordering::Acquire), Arc::as_ptr(self.state.current_source()?.source_meta()) as usize))
     }

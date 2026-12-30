@@ -40,7 +40,7 @@ fn text(s: &Session) -> String { source_text(s.state().current_source().unwrap()
 pub(super) fn caret(s: &mut Session, at: usize) { s.dispatch(Command::Select(Selection { anchor: at, head: at })); }
 /// The caret inside the first `name`.
 pub(super) fn on(s: &mut Session, name: &str) { let at = text(s).find(name).unwrap() + 1; caret(s, at); }
-fn typed(s: &mut Session, typed: &str) { for c in typed.chars() { s.dispatch(Command::InsertText { text: c.to_string(), kind: EditKind::Typing }); } }
+pub(super) fn typed(s: &mut Session, typed: &str) { for c in typed.chars() { s.dispatch(Command::InsertText { text: c.to_string(), kind: EditKind::Typing }); } }
 fn labels(s: &Session) -> Vec<String> { s.state().completion().map(|c| c.rows().map(|r| r.label.clone()).collect()).unwrap_or_default() }
 pub(super) fn here(s: &Session) -> (String, usize) {
     let doc = s.state().current_source().unwrap();
@@ -83,7 +83,8 @@ fn what_is_not_a_known_name_says_so() {
     let mut s = ready(d.path(), "analytics/models/orders.sql");
     on(&mut s, "select");
     s.dispatch(Command::Definition { peek: false });
-    assert!(said(&s, "place the caret on a ref()"), "{:?}", s.state().notices());
+    settle(&mut s, |s| s.state().asking().is_none());
+    assert!(said(&s, "have no such name"), "{:?}", s.state().notices());
     let tab = s.state().active().unwrap().id();
     let expected = s.state().current_source().unwrap().key();
     s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: 0..ORDERS.len(), text: "from {{ ref('gone') }}".into() }], kind: EditKind::Replace });
@@ -213,6 +214,15 @@ fn unsaved_macros_and_moved_lines_are_followed() {
     assert_eq!(definition(&mut s, "cents"), ("analytics/macros/money.sql".into(), 2), "the draft's line, not the saved file's");
 }
 
+/// A model of 60 lines and 20 columns on the next one, in chains of 100.
+fn column_model(n: usize) -> String {
+    if n % 100 == 99 { return format!("select {}", (0..20).map(|c| format!("{c} as c{c}")).collect::<Vec<_>>().join(", ")); }
+    let from = format!("{{{{ ref('wide_{}') }}}}", n + 1);
+    let columns: Vec<String> = (0..20).map(|c| format!("        cast(source.c{c} as varchar) as c{c}")).collect();
+    let cases: Vec<String> = (0..20).map(|c| format!("    case when renamed.c{c} > 1 then coalesce(renamed.c{c}, 0) else renamed.c{c} end as c{c}")).collect();
+    format!("with source as (\n    select * from {from}\n), renamed as (\n    select\n{}\n    from source\n)\nselect\n{}\nfrom renamed\nwhere renamed.c1 is not null\n", columns.join(",\n"), cases.join(",\n"))
+}
+
 /// What dbt files cost: whether a command is available and where the caret is, asked on every frame and key, and the
 /// first and later answers in a project of 2,000 models with 200 macros.
 #[test]
@@ -231,6 +241,8 @@ fn dbt_costs_in_a_large_project() {
             std::fs::write(dir.join(format!("m{n}.yml")), format!("models:\n  - name: model_{n}\n    description: Model {n}\n    columns: [{{name: id}}, {{name: amount}}]\n")).unwrap();
         }
     }
+    std::fs::create_dir_all(root.join("models/wide")).unwrap();
+    for n in 0..2_000 { std::fs::write(root.join(format!("models/wide/wide_{n}.sql")), column_model(n)).unwrap(); }
     let mut s = ready(d.path(), "query.sql");
     let time = |name: &str, n: usize, run: &mut dyn FnMut()| {
         let mut us: Vec<f64> = (0..n).map(|_| { let t = std::time::Instant::now(); run(); t.elapsed().as_secs_f64() * 1e6 }).collect();
@@ -242,6 +254,23 @@ fn dbt_costs_in_a_large_project() {
         on(&mut s, name);
         time(&format!("available {file}"), 1_000, &mut || { std::hint::black_box(s.disabled(CommandId::Definition)); });
         time(&format!("typed-key check {file}"), 1_000, &mut || { std::hint::black_box(s.state.dbt_completes()); });
+    }
+    // Columns: a check of a model that has all the others below it, and who uses one of its columns.
+    show(&mut s, "analytics/models/wide/wide_0.sql");
+    let tab = s.state().active().unwrap().id();
+    for round in 0..6 {
+        let expected = s.state().current_source().unwrap().key();
+        let t = std::time::Instant::now();
+        s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: 0..0, text: " ".into() }], kind: EditKind::Typing });
+        let typed = t.elapsed();
+        settle(&mut s, |s| { let v = s.state().view(tab).unwrap().snapshot().clone(); s.state().dbt_problems.get(&v.key().buffer).is_some_and(|f| f.describes(&v)) });
+        eprintln!("PROBE column check round={round} key_ms={:.2} ms={:.2} rss_mib={:?}", typed.as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3, memory_mib());
+        on(&mut s, "c3 as");
+        let t = std::time::Instant::now();
+        s.dispatch(Command::Usages);
+        settle(&mut s, |s| s.state().asking().is_none());
+        eprintln!("PROBE column usages round={round} ms={:.2} hits={}", t.elapsed().as_secs_f64() * 1e3, s.state().results().unwrap().hits().len());
+        show(&mut s, "analytics/models/wide/wide_0.sql");
     }
     show(&mut s, "analytics/models/m0/model_0.sql");
     on(&mut s, "model_1");

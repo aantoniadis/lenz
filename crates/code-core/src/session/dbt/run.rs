@@ -5,7 +5,7 @@
 //! runs behind, one at a time, and can be stopped. All of it runs the project's code (its macros, on its warehouse): only
 //! in a folder the user trusts, and only when asked.
 use super::*;
-use crate::{dbt::{Mention, Package, Part, command, graph::{self, Graph}, items::{self, APART}, profile::Profile}, navigation::{Kind as RowKind, Row}, run_config::{self, Configuration, dbt as runner}};
+use crate::{dbt::{Mention, columns::{Columns, Root}, Package, Part, command, graph::{self, Graph}, items::{self, APART}, profile::Profile}, navigation::{Kind as RowKind, Row}, run_config::{self, Configuration, dbt as runner}};
 use hierarchy::{Call, Direction, Hierarchy};
 use std::{collections::BTreeSet, sync::atomic::AtomicBool, time::{Duration, Instant}};
 
@@ -29,6 +29,8 @@ pub enum Act {
     Rows,
     Compare(Against),
     Lineage(Direction),
+    /// What the column at the caret is made of, or what is made of it.
+    Column(Direction),
     /// The runs after this one are on this target.
     Use(String),
     Stop,
@@ -119,6 +121,39 @@ impl Runs {
     }
 }
 
+const GONE: &str = "the project no longer has it: ask again";
+/// The columns that the one `key` tells of is made of, or, `down`, that are made of it, each with its own key; `Err`: why none.
+#[allow(clippy::type_complexity)]
+fn next_columns(files: &super::Files, columns: &Columns, graph: &Graph, key: &serde_json::Value, down: bool) -> Option<Result<Vec<(graph::Link, serde_json::Value)>, &'static str>> {
+    let next = if let Some(of) = key.get("of") {
+        let Some(root) = graph.find(of).zip(key["column"].as_str()).map(|(id, column)| Root { id, column: column.to_owned() }).filter(|r| columns.has(r)) else { return Some(Err(GONE)) };
+        columns.next(&root, down)?
+    } else {
+        // The caret's own place: the text there may have changed since.
+        let path = PathBuf::from(key["in"].as_str()?);
+        let (line, byte, name) = (key["line"].as_u64()? as usize, key["byte"].as_u64()? as usize, key["name"].as_str()?);
+        let text = files.text(&path)?;
+        let start = lenz_content::lines::line_starts(&text).get(line).copied().unwrap_or(text.len());
+        if text.get(start + byte..start + byte + name.len()) != Some(name) { return Some(Err(GONE)); }
+        let Some(found) = columns.at(&path, start + byte).filter(|f| f.relation.is_none()) else { return Some(Err("that is no column that the project's files tell of")) };
+        match (found.gives.or_else(|| found.root.clone()), down) {
+            (Some(root), true) => columns.next(&root, true)?,
+            (None, true) => return Some(Err("only this query has that column: Find Usages shows where")),
+            // What is read here is the first it is made of; in YAML it is the column itself.
+            (_, false) => match found.root { Some(root) if found.passed && !crate::dbt::yaml_file(&path) => vec![root], Some(root) => columns.next(&root, false)?, None => found.roots },
+        }
+    };
+    Some(Ok(next.into_iter().map(|root| {
+        let mut link = graph.link(&root.id);
+        // Where it is written, unless the model only passes it on.
+        let own = columns.written(&root).filter(|t| link.at.as_ref().is_none_or(|at| at.path == t.path));
+        let key = serde_json::json!({ "of": graph.key(&root.id), "column": root.column });
+        link.name = format!("{}.{}", link.name, root.column);
+        link.at = own.or(link.at);
+        (link, key)
+    }).collect()))
+}
+
 #[cfg(test)]
 impl Runs {
     pub(in crate::session) fn compared(&mut self) -> Option<(PathBuf, PathBuf)> { self.comparison.take() }
@@ -134,6 +169,8 @@ impl Act {
             CommandId::DbtCompareBranch => Act::Compare(Against::Branch),
             CommandId::DbtUpstream => Act::Lineage(Direction::Upstream),
             CommandId::DbtDownstream => Act::Lineage(Direction::Downstream),
+            CommandId::DbtColumnUpstream => Act::Column(Direction::Upstream),
+            CommandId::DbtColumnDownstream => Act::Column(Direction::Downstream),
             CommandId::DbtStop => Act::Stop,
             _ => return None,
         })
@@ -142,7 +179,9 @@ impl Act {
 
 impl Subject {
     fn whole(&self) -> bool { self.what == What::Project }
-    fn is_sql(&self) -> bool { matches!(self.what, What::Model | What::Snapshot | What::Test) }
+    fn is_sql(&self) -> bool { self.has_needs() && !self.is_python() }
+    fn has_needs(&self) -> bool { matches!(self.what, What::Model | What::Snapshot | What::Test) }
+    fn is_python(&self) -> bool { self.place.as_ref().is_some_and(|(p, _)| p.extension().is_some_and(|e| e == "py")) }
 
     /// How dbt is asked for its rows; `Err`: why it cannot be.
     fn rows(&self) -> Result<[String; 2], &'static str> {
@@ -151,6 +190,7 @@ impl Subject {
         match self.what {
             What::Project => Err(NOTHING),
             // What the warehouse has, not what would be put there.
+            What::Model if self.is_python() => inline(format!("select * from {{{{ ref('{}') }}}}", self.name)),
             What::Snapshot => inline(format!("select * from {{{{ ref('{}') }}}}", self.name)),
             What::Source => inline(format!("select * from {{{{ source('{}', '{}') }}}}", self.name.split_once('.').map_or("", |n| n.0), self.name.split_once('.').map_or("", |n| n.1))),
             What::Model | What::Seed | What::Test => Ok(["--select".to_owned(), self.select.clone()]),
@@ -158,6 +198,7 @@ impl Subject {
     }
 }
 
+const NO_COLUMN: &str = "Place the caret on a column in a dbt project's SQL, or on its name in the YAML";
 const NOTHING: &str = "Open a model, seed, snapshot or test of a dbt project, or place the caret on one in its YAML";
 const NO_PROJECT: &str = "There is no dbt project in the open folder";
 
@@ -219,7 +260,7 @@ impl Menu {
                 if on.what != What::Test { out.push(o.with(Act::Compare(Against::Commit)).row(format!("Compare the SQL of {name} with the last commit's"), "both compiled", unsaved)); }
             }
             if on.what != What::Test {
-                if on.is_sql() { out.push(elsewhere(o.with(Act::Lineage(Direction::Upstream)).row(format!("What {name} needs"), "", None), "from the project's files")); }
+                if on.has_needs() { out.push(elsewhere(o.with(Act::Lineage(Direction::Upstream)).row(format!("What {name} needs"), "", None), "from the project's files")); }
                 out.push(elsewhere(o.with(Act::Lineage(Direction::Downstream)).row(format!("What uses {name}"), "", None), "from the project's files"));
             }
         }
@@ -255,7 +296,9 @@ impl State {
 
     /// Whether the run controls of `tab` lead to dbt's choices.
     pub(crate) fn dbt_runs(&self, tab: &Tab) -> bool {
-        !tab.untitled() && self.host.is_none() && tab.source.extension().is_some_and(|e| ["sql", "yml", "yaml", "csv"].iter().any(|x| e == *x)) && self.dbt_root(&tab.source).is_some()
+        // Of Python, dbt runs only its models.
+        let model = || tab.tests.as_ref().and_then(|t| t.iter().next()).is_some_and(|t| t.item.style == highlight::TestStyle::Dbt);
+        !tab.untitled() && self.host.is_none() && tab.source.extension().is_some_and(|e| ["sql", "yml", "yaml", "csv"].iter().any(|x| e == *x) || (e == "py" && model())) && self.dbt_root(&tab.source).is_some()
     }
 
     /// The project's own dbt project: that of the active file, else the one nearest to the opened folder.
@@ -275,6 +318,7 @@ impl Session {
         if id == CommandId::DbtActions || id == CommandId::DbtCompareBranch { return self.state.dbt_home().is_none().then_some(NO_PROJECT); }
         // A hierarchy of it that is shown turns around.
         if matches!(id, CommandId::DbtUpstream | CommandId::DbtDownstream) && self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| h.direction.is_dbt()) { return None; }
+        if matches!(id, CommandId::DbtColumnUpstream | CommandId::DbtColumnDownstream) { return (!self.state.dbt_answers()).then_some(NO_COLUMN); }
         let Some(tab) = self.state.active().filter(|t| self.state.dbt_runs(t)) else { return Some(NOTHING) };
         let dirty = self.state.tab_dirty(tab.id);
         (dirty && matches!(id, CommandId::DbtCompiled | CommandId::DbtCompare)).then_some("Save the file first")
@@ -316,7 +360,7 @@ impl Session {
         // The test's own name says enough.
         let name = name.rsplit_once(APART).map_or(name.clone(), |(_, test)| test.to_owned());
         let view = self.state.view(tab.id);
-        let sql = matches!(part, Part::Models | Part::Tests) && !crate::dbt::yaml_file(&path);
+        let sql = matches!(part, Part::Models | Part::Tests) && path.extension().is_some_and(|e| e == "sql");
         let text = view.filter(|_| sql).and_then(|v| {
             let snapshot = v.snapshot();
             let picked = v.tab().selection().map(|s| s.range()).filter(|r| !r.is_empty() && !clicked).and_then(|r| snapshot.copy_range(r)).filter(|t| !t.trim().is_empty()).map(|t| (t, true));
@@ -325,7 +369,7 @@ impl Session {
         Some(Subject { root, what, name, select, place: Some((path, at)), text })
     }
 
-    fn dbt_env(&self, root: &Path) -> Result<run_config::Env, String> {
+    pub(super) fn dbt_env(&self, root: &Path) -> Result<run_config::Env, String> {
         let within = self.state.project.as_ref().ok_or(NO_PROJECT)?.root();
         run_config::env_for(&runner::DBT, &self.state.found, self.state.semantics.settings(), within, (root, root), &[])
     }
@@ -379,6 +423,7 @@ impl Session {
             DbtCommand::Do(order) => *order,
             DbtCommand::Here(Act::Stop) => return self.dbt_stop(),
             DbtCommand::Here(Act::Lineage(direction)) if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| h.direction.is_dbt()) => return self.hierarchy_direction(direction),
+            DbtCommand::Here(Act::Column(direction)) => return self.dbt_column_lineage(direction),
             DbtCommand::Here(act) => {
                 let Some(on) = self.dbt_subject(None) else { return self.dbt_said(NO_PROJECT) };
                 if on.whole() && !matches!(act, Act::Changes { .. } | Act::Compare(Against::Branch | Against::Changes)) { return self.dbt_said(NOTHING); }
@@ -393,6 +438,7 @@ impl Session {
             Act::Compiled => self.dbt_work(&order, format!("compiling {} for {}", order.on.name, order.target.shown), Work::Compiled),
             Act::Compare(against) => self.dbt_work(&order, format!("compiling both versions for {}", order.target.shown), Work::Compare(against)),
             Act::Lineage(direction) => self.dbt_lineage(&order.on, direction),
+            Act::Column(direction) => self.dbt_column_lineage(direction),
             Act::Use(target) => {
                 self.dbt.runs.targets.insert(order.on.root.clone(), target);
                 let shown = self.dbt_target(&order.on.root).0.shown;
@@ -518,8 +564,26 @@ impl Session {
         let text = doc.line_range(line).and_then(|r| doc.copy_range(r.start..doc.floor_char_boundary(r.end.min(r.start + search::SNIPPET_CHARS)))).unwrap_or_default();
         let what = match on.what { What::Model => "model", What::Seed => "seed", What::Snapshot => "snapshot", What::Source => "source", What::Test | What::Project => "" };
         let range = serde_json::json!({ "start": { "line": line, "character": 0 }, "end": { "line": line, "character": 0 } });
-        let uri = semantics::lsp::file_uri(&path);
-        let root = Call { source: None, item: serde_json::json!({ "uri": uri, "selectionRange": range, "name": on.name, "dbt": key, "what": what, "root": on.root }), name: on.name.clone(), kind: 0, decl: None, calls: 1, at: serde_json::json!({ "uri": uri, "range": range }) };
+        self.dbt_tree(path, line, text, serde_json::json!({ "range": range, "name": on.name, "dbt": key, "what": what, "root": on.root }), direction)
+    }
+
+    /// The tree of what the column at the caret is made of, or of what is made of it.
+    fn dbt_column_lineage(&mut self, direction: Direction) -> Effect {
+        let Some((file, at)) = self.state.active.and_then(|tab| self.state.dbt_file(tab)).zip(self.state.selection().map(|s| s.range().start)) else { return self.dbt_said(NO_COLUMN) };
+        let Some((None, word)) = super::asked(&file, at) else { return self.dbt_said(NO_COLUMN) };
+        let line = file.snapshot.line_of(word.start);
+        let (Some(whole), Some(name)) = (file.snapshot.line_range(line), file.snapshot.copy_range(word.clone())) else { return Effect::default() };
+        let text = file.snapshot.copy_range(whole.start..file.snapshot.floor_char_boundary(whole.end.min(whole.start + search::SNIPPET_CHARS))).unwrap_or_default();
+        let range = serde_json::json!({ "start": { "line": line, "character": word.start - whole.start }, "end": { "line": line, "character": word.end - whole.start } });
+        let path = file.snapshot.source().to_owned();
+        let key = serde_json::json!({ "in": path, "line": line, "byte": word.start - whole.start, "name": name });
+        self.dbt_tree(path, line, text, serde_json::json!({ "range": range, "name": name, "dbt": key, "what": "column", "root": file.root }), direction)
+    }
+
+    /// Shows the tree that starts at `of`, on `line` of `path`.
+    fn dbt_tree(&mut self, path: PathBuf, line: usize, text: String, of: serde_json::Value, direction: Direction) -> Effect {
+        let (uri, range, name) = (semantics::lsp::file_uri(&path), of["range"].clone(), of["name"].as_str().unwrap_or_default().to_owned());
+        let root = Call { source: None, item: serde_json::json!({ "uri": uri, "selectionRange": range, "name": name, "dbt": of["dbt"], "what": of["what"], "root": of["root"] }), name: name.clone(), kind: 0, decl: None, calls: 1, at: serde_json::json!({ "uri": uri, "range": range }) };
         let site = search::Hit { path: path.to_string_lossy().into(), line, range: 0..0, text: text.trim_end().into(), decl: None, origin: None };
         self.search_seq += 1;
         let id = self.search_seq;
@@ -542,14 +606,18 @@ impl Session {
         self.jobs.submit(Priority::Visible, move || {
             let current = || latest.load(Ordering::Acquire) == request;
             let mut failure = None;
-            let level = reading.project(&current).and_then(|project| {
-                let graph = Graph::new(&project);
-                let Some(id) = graph.find(&item["dbt"]) else { failure = Some("the project no longer has it: ask again".to_owned()); return Some(Vec::new()) };
-                let next = if direction == Direction::Downstream { graph.used_by(&id, &current)? } else { graph.needs(&id) };
-                let links: Vec<(graph::Link, Call, serde_json::Value)> = next.iter().map(|id| graph.link(id)).filter_map(|link| {
+            let level = reading.files(&current).and_then(|files| {
+                let down = direction == Direction::Downstream;
+                let next = files.columns(&current, |columns, graph| {
+                    if item["dbt"].get("in").is_some() || item["dbt"].get("of").is_some() { return next_columns(&files, columns, graph, &item["dbt"], down); }
+                    let Some(id) = graph.find(&item["dbt"]) else { return Some(Err(GONE)) };
+                    let next = if down { graph.used_by(&id, &current)? } else { graph.needs(&id) };
+                    Some(Ok(next.iter().map(|id| (graph.link(id), graph.key(id))).collect()))
+                })?;
+                let next = match next { Ok(next) => next, Err(why) => { failure = Some(why.to_owned()); return Some(Vec::new()) } };
+                let links: Vec<(graph::Link, Call, serde_json::Value)> = next.into_iter().filter_map(|(link, key)| {
                     let at = link.at.as_ref()?;
                     let (uri, range) = (semantics::lsp::file_uri(&at.path), serde_json::json!({ "start": { "line": at.place.line, "character": at.place.start }, "end": { "line": at.place.line, "character": at.place.end } }));
-                    let key = graph.key(&link.id);
                     let place = serde_json::json!({ "uri": uri, "range": range });
                     let call = Call { source: None, item: serde_json::json!({ "uri": uri, "selectionRange": range, "name": link.name, "dbt": key, "what": link.what, "root": root }), name: link.name.clone(), kind: 0, decl: None, calls: 1, at: place.clone() };
                     Some((link, call, place))

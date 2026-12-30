@@ -875,6 +875,8 @@ impl Semantics {
         let (p, root) = self.resolved_language(language, path)?;
         let provider = &PROVIDERS[p];
         let view = |root: Option<PathBuf>, status| ProviderView { name: provider.name, root, status, version: None, untested: false, limits: provider.limits, memory: None, supports: Vec::new(), error: None, environment: None, quiet: false };
+        // It is no server's file, which needs no saying: plain SQL, or a project of dbt 1.
+        if provider.no_root.is_empty() && !matches!(root, Some(Some(_))) { return None; }
         if large {
             return Some(view(None, Status::Missing("not used for large files".into())));
         }

@@ -118,7 +118,8 @@ setup, its TypeScript plugins. Restricted mode keeps these off:
 - the project's own programs: typescript-go's `node_modules/.bin/tsc`, the interpreter of a Python environment that
   the project's `pyrightconfig.json` or `[tool.pyright]` names (or a relative `python.pythonPath`), ruff and black in
   that environment or in the project's `.venv`/`venv`;
-- **dbt**, which runs the project's macros and, on its warehouse, its models;
+- **dbt**, which runs the project's macros and, on its warehouse, its models, and **dbt 2's language server**, which compiles
+  the project;
 - the ERB and Haml formatters: **erb_lint** (a `bin/erb_lint` binstub, `bundle exec erb_lint` or the one on `PATH`, since
   it loads the project's configuration and custom linters) and **haml-lint** (in the project's bundle, with its RuboCop
   configuration).
@@ -470,6 +471,19 @@ programs and tests (its `PATH` chooses `cmake`, the compiler and the debugger), 
 | Indentation | YAML indents with spaces only: an EditorConfig or project choice of tabs is overridden ("YAML indents with spaces only" in Editing Preferences), its size kept; YAML's default size is 2. Enter in a YAML draft (both adapters, with or without the server) starts the new line at its line's indentation, under a sequence item's content after `- `, and one step deeper after a key that opens a block (`key:`, a trailing comment aside) or a block scalar (`key: |`, `>-`); each caret its own, one transaction. A pasted line break is literal. Only the caret's own line is read. |
 | Limits | Completion indentation follows the root's `.editorconfig` size, not a per-file one. The server's on-type formatting (`\n`) is not asked; Lenz's own Enter rule applies. Code lenses, document links, rename, folding and selection ranges from the server are not used. A project's own Prettier configuration (`.prettierrc`) is not read by its formatter. Custom tags need `customTags` in the settings. Remote schemas, SchemaStore and Kubernetes schemas were exercised only as refused (and one local download through the test's proxy); real SchemaStore schemas are unverified. |
 | Platforms | Linux through the session, GPUI's test platform and ratatui's test backend; macOS, Wayland and physical terminals unverified. |
+
+## dbt 2 (SQL in a dbt project)
+
+| | |
+| --- | --- |
+| Tested version | **dbt 2.0.20** (its Python package) with DuckDB, Linux, 2026-12-30: `real_dbt_2_reports_what_its_server_finds` in `crates/code-core/src/session/tests/dbt_runs.rs`, which runs where `LENZ_DBT` names a Python environment with dbt. |
+| Launch | `dbt lsp`: the dbt of the project's Python environment (`.venv`, `venv` or `env`, no higher than the opened folder), else the one on `PATH`, or `executable`/`args`/`env` under `providers.dbt`. Its version is read from the files beside it. dbt 1 has no server: such a project, and SQL outside a dbt project, shows no server and no message. dbt's usage statistics are off for it. |
+| Workspace root | The nearest folder with `dbt_project.yml`, no higher than the opened folder. An installed package's file belongs to the project that installed it. |
+| Trust | It compiles the project, which runs its macros, so it starts only in a [folder you trust](#project-tools-and-folder-trust). |
+| Problems | SQL that dbt cannot read. Wrong columns, types and functions only where the project sets `static_analysis: strict` for a model and everything above it (dbt's own default, `baseline`, checks no columns). It checks saved files. A column that Lenz marks too is listed once. |
+| Everything else | Lenz's own, the same with dbt 1 and 2: see [dbt projects](README.md#dbt-projects). |
+| Files it writes | `target` and `logs` in the project; it ignores options and variables that name other folders. |
+| Platforms | Linux; macOS, Windows and other warehouses than DuckDB unverified. |
 
 ## bash-language-server, ShellCheck and shfmt (Bash, sh)
 

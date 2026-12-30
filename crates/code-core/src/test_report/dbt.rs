@@ -161,7 +161,7 @@ impl DbtText {
     /// Where the project's files have `id`; else what they have it of, or the file that dbt names.
     fn spot(&mut self, id: &str, node: &Value, data: &Value) -> Spot {
         let home = &self.tap.home;
-        let spots = self.spots.get_or_insert_with(|| Project::read(home, home, &HashMap::new(), &mut Cache::default(), &|| true).map(|p| Graph::new(&p).spots()).unwrap_or_default());
+        let spots = self.spots.get_or_insert_with(|| Project::read(home, home, &[], &HashMap::new(), &mut Cache::default(), &|| true).map(|p| Graph::new(&p).spots()).unwrap_or_default());
         // A generic test's ends in letters that dbt makes.
         let known = id.rsplit_once('.').filter(|(_, end)| id.starts_with("test.") && end.len() == 10 && end.bytes().all(|b| b.is_ascii_hexdigit())).map_or(id, |(start, _)| start);
         if let Some(spot) = spots.get(known) { return spot.clone(); }

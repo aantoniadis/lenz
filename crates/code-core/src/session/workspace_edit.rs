@@ -33,6 +33,8 @@ pub struct WorkspacePlan {
     notice: Option<String>,
     rendered: std::sync::OnceLock<String>,
     files: Vec<File>,
+    /// Files that get another name when the edits are applied.
+    moves: Vec<(PathBuf, PathBuf)>,
 }
 #[derive(Clone, Debug)]
 struct File {
@@ -54,6 +56,7 @@ impl WorkspacePlan {
         out.push_str(&format!("Selected file: {} of {}\n", self.current + 1, self.files.len()));
         if let Some(file) = self.files.get(self.current) { out.push_str(&format!("{} {}\n\n", if file.selected { "[x] Included:" } else { "[ ] Excluded:" }, file.path.strip_prefix(&self.root).unwrap_or(&file.path).to_string_lossy().escape_debug())); }
         let ordered = self.files.iter().enumerate().skip(self.current).chain(self.files.iter().enumerate().take(self.current));
+        for (from, to) in &self.moves { out.push_str(&format!("Renames the file {} to {} when applied; Undo does not rename it back.\n", from.strip_prefix(&self.root).unwrap_or(from).to_string_lossy().escape_debug(), to.file_name().unwrap_or_default().to_string_lossy().escape_debug())); }
         for (i, file) in ordered {
             out.push_str(&format!("{} {}. {}\n", if file.selected { "[x]" } else { "[ ]" }, i+1, file.path.strip_prefix(&self.root).unwrap_or(&file.path).to_string_lossy().escape_debug()));
             for edit in &file.edits {
@@ -72,10 +75,12 @@ impl Session {
         if id == CommandId::CancelWorkspaceEdit { return (!self.workspace_edit.pending && self.workspace_edit.plan.is_none()).then_some("No edit preview is open"); }
         if !self.text_input_enabled { return Some("Text input is gated on this unvalidated platform/backend"); }
         if self.workspace_edit.pending { return Some("Preparing workspace edits; cancel the preview to stop"); }
-        if id == CommandId::ApplyWorkspaceEdit { return self.workspace_edit.plan.as_ref().is_none_or(|p| !p.files.iter().any(|f| f.selected)).then_some("No files selected in an edit preview"); }
+        if id == CommandId::ApplyWorkspaceEdit { return self.workspace_edit.plan.as_ref().is_none_or(|p| p.moves.is_empty() && !p.files.iter().any(|f| f.selected)).then_some("No files selected in an edit preview"); }
         if self.state.project.is_none() { return Some("Open a project folder first"); }
         if id == CommandId::RenameSymbol {
             let Some(view) = self.state.active().and_then(|t| self.state.view(t.id)) else { return Some("Open a source file first"); };
+            // Lenz knows the names of a dbt project itself.
+            if self.state.dbt_answers() { return if self.state.active().is_some_and(|t| t.untitled()) { Some("Save this file before renaming a symbol") } else { view.edit_disabled() }; }
             if view.snapshot().source_meta().archive().is_some() || crate::template::Kind::of(view.snapshot().source()).is_some() { return Some("Rename requires a standalone source file with direct language-server coordinates"); }
             if self.state.active().is_some_and(|t|t.untitled()) { return Some("Save this file before renaming a symbol"); }
             if let Some(why) = view.edit_disabled() { return Some(why); }
@@ -99,7 +104,7 @@ impl Session {
             _ => Some("Search in Project first, then choose Replace in Project"),
         }
     }
-    fn workspace_notice(&mut self, why: impl std::fmt::Display) -> Effect { if let Some(plan) = &mut self.workspace_edit.plan { plan.notice = Some(why.to_string()); plan.rendered.take(); } self.state.messages.push(format!("Workspace edits: {why}")); Effect { repaint: true, ..Default::default() } }
+    pub(super) fn workspace_notice(&mut self, why: impl std::fmt::Display) -> Effect { if let Some(plan) = &mut self.workspace_edit.plan { plan.notice = Some(why.to_string()); plan.rendered.take(); } self.state.messages.push(format!("Workspace edits: {why}")); Effect { repaint: true, ..Default::default() } }
     pub(super) fn cancel_workspace_edit(&mut self) -> Effect {
         self.workspace_edit.request += 1;
         self.workspace_edit.latest.store(self.workspace_edit.request, Ordering::Relaxed);
@@ -144,7 +149,7 @@ impl Session {
         self.jobs.submit(Priority::Visible, move || {
             let result = (|| {
                 if paths.len() > FILE_LIMIT { return Err("Preview supports at most 100 files; narrow the search".into()); }
-                let mut plan = WorkspacePlan { root: root.clone(), current: 0, notice: None, rendered: Default::default(), title: format!("Replace {:?} with {:?} (literal replacement)", query.text, replacement), files: Vec::new() };
+                let mut plan = WorkspacePlan { root: root.clone(), current: 0, notice: None, rendered: Default::default(), title: format!("Replace {:?} with {:?} (literal replacement)", query.text, replacement), files: Vec::new(), moves: Vec::new() };
                 let (mut bytes, mut edits) = (0, 0);
                 let mut canonical = HashSet::new();
                 for rel in paths {
@@ -183,9 +188,13 @@ impl Session {
         let plan = match result { Ok(p) => p, Err(why) => return self.workspace_notice(why) };
         if self.state.project.as_ref().is_none_or(|p| p.root() != plan.root || p.generation() != self.workspace_edit.generation) { return self.workspace_notice("The project changed; prepare a new preview"); }
         if !apply {
-            if plan.files.is_empty() { return self.workspace_notice("No changes were proposed"); }
+            if plan.files.is_empty() && plan.moves.is_empty() { return self.workspace_notice("No changes were proposed"); }
             self.workspace_edit.plan = Some(plan);
             return Effect { repaint: true, ..Default::default() };
+        }
+        let moves: Vec<(String, String)> = plan.moves.iter().filter_map(|(from, to)| Some((from.strip_prefix(&plan.root).ok()?.to_str()?.replace('\\', "/"), to.file_name()?.to_str()?.to_owned()))).collect();
+        for (from, name) in &moves {
+            if let Some(why) = self.relocate_refusal(crate::relocate::Kind::Rename, from.as_str(), name) { return self.workspace_notice(format!("{from} cannot be renamed: {why}")); }
         }
         // Validate every buffer before publishing any edits. Aliases cannot create a second competing draft.
         let mut targets = Vec::new();
@@ -234,7 +243,13 @@ impl Session {
         }
         self.workspace_edit.plan = None;
         if !active_changed && let Some(tab) = first { self.activate(tab); }
-        self.workspace_notice(format!("Updated {count} drafts. Save writes each file; Undo reverts its edits."))
+        let mut moved = 0;
+        for (from, name) in &moves {
+            match self.relocate_one(crate::relocate::Kind::Rename, from, name) { Ok(_) => moved += 1, Err(why) => { self.state.messages.push(format!("{from} was not renamed: {why}")); } }
+        }
+        if moved > 0 { self.synced = 0; self.rewatch(); }
+        let files = match moved { 0 => String::new(), 1 => "Renamed one file. ".into(), n => format!("Renamed {n} files. ") };
+        self.workspace_notice(format!("{files}Updated {count} drafts. Save writes each file; Undo reverts its edits."))
     }
     pub(super) fn apply_workspace_edit(&mut self) -> Effect {
         if let Some(why) = self.workspace_disabled(CommandId::ApplyWorkspaceEdit) { return self.workspace_notice(why); }
@@ -273,10 +288,29 @@ fn load(path: &Path, snapshot: Option<&Arc<TextSnapshot>>, versions: &AtomicU64)
 }
 
 impl Session {
+    /// Opens a preview of what `work` finds on a worker: it is given how to make the plan, and whether it is still wanted.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn workspace_prepare(&mut self, work: impl FnOnce(&dyn Fn(crate::dbt::rename::Renaming) -> Result<WorkspacePlan, String>, &dyn Fn() -> bool) -> Result<WorkspacePlan, String> + Send + 'static) -> Effect {
+        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_owned()) else { return Effect::default() };
+        let captured: HashMap<_, _> = self.captured_project_sources(&root).into_iter().filter_map(|(p, c)| c.snapshot.map(|s| (p, s))).collect();
+        self.cancel_workspace_edit();
+        let request = self.workspace_edit.request;
+        self.workspace_edit.generation = self.state.project.as_ref().map_or(0, |p| p.generation());
+        self.workspace_edit.pending = true;
+        let (latest, versions, tx) = (self.workspace_edit.latest.clone(), self.versions.clone(), self.tx.clone());
+        self.jobs.submit(Priority::Visible, move || {
+            let current = || latest.load(Ordering::Relaxed) == request;
+            let result = work(&|renaming| named_plan(root.clone(), renaming, &captured, &versions), &current);
+            if current() { let _ = tx.send_blocking(Completion::WorkspacePrepared { request, apply: false, result }); }
+        });
+        self.workspace_notice("Preparing a rename preview… Esc cancels")
+    }
+
     pub(super) fn rename_symbol(&mut self, name: String) -> Effect {
         if let Some(why) = self.workspace_disabled(CommandId::RenameSymbol) { return self.workspace_notice(why); }
         if name.is_empty() || name.len() > 1024 || name.chars().any(char::is_control) { return self.workspace_notice("Enter a nonempty symbol name without control characters"); }
         let Some(tab) = self.state.active else { return self.workspace_notice("Open a source file first"); };
+        if let Some(effect) = self.state.selection().and_then(|s| self.dbt_rename(tab, s.range().start, name.clone())) { return effect; }
         let Some(doc) = self.admitted_document(tab, Priority::Visible) else { return self.workspace_notice("Wait for the language server document to be ready, then try Rename Symbol again"); };
         if doc.is_template() { return self.workspace_notice("Rename is unavailable for projected template source"); }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_owned()) else { return Effect::default() };
@@ -315,6 +349,35 @@ impl Session {
         Effect { repaint: true, ..Default::default() }
     }
 }
+/// The plan of `renaming`, whose places are those of the text that was read.
+fn named_plan(root: PathBuf, renaming: crate::dbt::rename::Renaming, captured: &HashMap<PathBuf, Arc<TextSnapshot>>, versions: &AtomicU64) -> Result<WorkspacePlan, String> {
+    let mut by_file: BTreeMap<PathBuf, Vec<crate::dbt::rename::Edit>> = BTreeMap::new();
+    if renaming.edits.len() > EDIT_LIMIT { return Err("Rename exceeds preview limits (32 MiB / 10,000 edits)".into()); }
+    for edit in renaming.edits { by_file.entry(edit.at.path.clone()).or_default().push(edit); }
+    if by_file.len() > FILE_LIMIT { return Err(format!("{} files write this name; a rename changes at most {FILE_LIMIT}", by_file.len())); }
+    if by_file.keys().any(|p| !p.starts_with(&root)) { return Err("Rename would edit a file outside the project; nothing changed".into()); }
+    let title = std::iter::once(renaming.title).chain(renaming.notes).collect::<Vec<_>>().join("\n");
+    let mut plan = WorkspacePlan { root, current: 0, notice: None, rendered: Default::default(), title, files: Vec::new(), moves: renaming.moves };
+    let mut bytes = 0;
+    for (path, edits) in by_file {
+        let snapshot = captured.get(&path).cloned();
+        let (stamp, disk) = load(&path, None, versions)?;
+        let doc = if let Some(snapshot) = &snapshot { load(&path, Some(snapshot), versions)?.1 } else { disk.clone() };
+        bytes += doc.bytes();
+        if bytes > BYTE_LIMIT { return Err("Rename exceeds preview limits (32 MiB / 10,000 edits)".into()); }
+        let mut changes = Vec::new();
+        for edit in edits {
+            let start = doc.line_range(edit.at.place.line as usize).start;
+            let range = start + edit.at.place.start as usize..start + edit.at.place.end as usize;
+            if doc.text().get(range.clone()) != Some(edit.was.as_str()) { return Err(format!("{} changed; rename again", path.display())); }
+            if edit.text != edit.was { changes.push(TextEdit { range, text: edit.text.into() }); }
+        }
+        changes.sort_by_key(|e| e.range.start);
+        if changes.windows(2).any(|w| w[0].range.end > w[1].range.start) { return Err("Rename edits overlap; nothing changed".into()); }
+        if !changes.is_empty() { plan.files.push(File { path, doc, snapshot, stamp, disk, edits: changes, selected: true }); }
+    }
+    Ok(plan)
+}
 fn rename_plan(root: PathBuf, value: serde_json::Value, encoding: semantics::lsp::Encoding, captured: HashMap<PathBuf, Arc<TextSnapshot>>, versions: &AtomicU64, served: &HashMap<PathBuf, semantics::SourceVersion>) -> Result<WorkspacePlan, String> {
     let mut edits = BTreeMap::new();
     if value.is_null() { return Err("The language server cannot rename this symbol".into()); }
@@ -334,7 +397,7 @@ fn rename_plan(root: PathBuf, value: serde_json::Value, encoding: semantics::lsp
     }
     if edits.len() > FILE_LIMIT { return Err("Rename exceeds 100 files".into()); }
     let canonical_root = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
-    let mut plan = WorkspacePlan { root, current: 0, notice: None, rendered: Default::default(), title: "Rename Symbol".into(), files: Vec::new() };
+    let mut plan = WorkspacePlan { root, current: 0, notice: None, rendered: Default::default(), title: "Rename Symbol".into(), files: Vec::new(), moves: Vec::new() };
     let (mut bytes, mut count) = (0, 0);
     let mut aliases = HashSet::new();
     for (uri, (version, raw)) in edits {

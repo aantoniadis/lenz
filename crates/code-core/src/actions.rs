@@ -462,7 +462,7 @@ impl Session {
             // Every run of dbt says first where it runs.
             CommandId::RunTestAtCaret | CommandId::RunTestsInFile if state.active().is_some_and(|t| state.dbt_runs(t)) => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Dbt)),
             CommandId::DbtActions => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Dbt)),
-            CommandId::DbtRows | CommandId::DbtCompiled | CommandId::DbtCompare | CommandId::DbtCompareBranch | CommandId::DbtUpstream | CommandId::DbtDownstream | CommandId::DbtStop => match crate::session::DbtAct::of(id) { Some(act) => Command::Dbt(crate::session::DbtCommand::Here(act)), None => return CatalogAction::Disabled("Not a dbt command") },
+            CommandId::DbtRows | CommandId::DbtCompiled | CommandId::DbtCompare | CommandId::DbtCompareBranch | CommandId::DbtUpstream | CommandId::DbtDownstream | CommandId::DbtColumnUpstream | CommandId::DbtColumnDownstream | CommandId::DbtStop => match crate::session::DbtAct::of(id) { Some(act) => Command::Dbt(crate::session::DbtCommand::Here(act)), None => return CatalogAction::Disabled("Not a dbt command") },
             CommandId::RunTestAtCaret => Command::RunTests(crate::session::RunScope::Caret),
             CommandId::RunTestsInFile => Command::RunTests(crate::session::RunScope::File),
             CommandId::RunTestsInDirectory => Command::RunTests(crate::session::RunScope::Directory),
@@ -769,7 +769,7 @@ impl CommandGroup {
 
 impl CommandId {
     /// Whether it is about a dbt project, and shows only where there is one.
-    pub(crate) fn is_dbt(self) -> bool { matches!(self, Self::DbtActions | Self::DbtRows | Self::DbtCompiled | Self::DbtCompare | Self::DbtCompareBranch | Self::DbtUpstream | Self::DbtDownstream | Self::DbtStop) }
+    pub(crate) fn is_dbt(self) -> bool { matches!(self, Self::DbtActions | Self::DbtRows | Self::DbtCompiled | Self::DbtCompare | Self::DbtCompareBranch | Self::DbtUpstream | Self::DbtDownstream | Self::DbtColumnUpstream | Self::DbtColumnDownstream | Self::DbtStop) }
 
     /// The project-tab request this command makes of the window's host.
     pub fn project_action(self) -> Option<crate::projects::Action> {
@@ -875,7 +875,7 @@ impl CommandId {
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject
             | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => G::Sql,
-            Self::DbtActions | Self::DbtRows | Self::DbtCompiled | Self::DbtCompare | Self::DbtCompareBranch | Self::DbtUpstream | Self::DbtDownstream | Self::DbtStop => G::Run,
+            Self::DbtActions | Self::DbtRows | Self::DbtCompiled | Self::DbtCompare | Self::DbtCompareBranch | Self::DbtUpstream | Self::DbtDownstream | Self::DbtColumnUpstream | Self::DbtColumnDownstream | Self::DbtStop => G::Run,
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile

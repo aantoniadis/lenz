@@ -65,7 +65,7 @@ pub struct Call {
 impl Call {
     /// Its kind, for a row (`path`: its file, for the language's own word).
     pub fn label(&self, path: &str) -> &'static str {
-        if let Some(what) = self.item["what"].as_str() { return ["model", "seed", "snapshot", "source", "exposure"].into_iter().find(|w| *w == what).unwrap_or_default(); }
+        if let Some(what) = self.item["what"].as_str() { return ["column", "model", "seed", "snapshot", "source", "exposure"].into_iter().find(|w| *w == what).unwrap_or_default(); }
         match (self.decl, self.kind) {
             (Some(d), _) => crate::semantics::kind_label(d, path),
             // A name read at the caret: its kind is not known.

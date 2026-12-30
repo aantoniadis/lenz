@@ -89,6 +89,39 @@ pub(crate) fn program(env: &Env, path: Option<&std::ffi::OsStr>) -> Result<PathB
         .ok_or_else(|| "There is no dbt in the project's Python environment or on PATH. Install it there: python -m pip install dbt-duckdb (or dbt-postgres, dbt-redshift, …)".to_owned())
 }
 
+/// The version of the dbt at `program`, from the files beside it: it is not run.
+fn version_of(program: &Path) -> Option<String> {
+    let program = std::fs::canonicalize(program).ok()?;
+    let env = program.parent()?.parent()?;
+    let mut places = vec![env.join("Lib/site-packages")];
+    places.extend(std::fs::read_dir(env.join("lib")).into_iter().flatten().flatten().map(|e| e.path().join("site-packages")));
+    let installed = places.iter().flat_map(|p| std::fs::read_dir(p).into_iter().flatten().flatten()).filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let name = name.strip_suffix(".dist-info")?;
+        ["dbt-", "dbt_core-"].iter().find_map(|p| name.strip_prefix(p)).map(str::to_owned)
+    });
+    // dbt 2 alone is a program and no Python script.
+    installed.max().or_else(|| {
+        let mut first = [0u8; 2];
+        std::io::Read::read_exact(&mut std::fs::File::open(&program).ok()?, &mut first).ok()?;
+        (&first != b"#!").then(|| "2".to_owned())
+    })
+}
+
+/// The dbt 2 that would run for a file in `root`: of the nearest Python environment from there up to `bound`, else of `path`.
+pub(crate) fn second(root: &Path, bound: Option<&Path>, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "Scripts/dbt.exe" } else { "bin/dbt" };
+    let own = root.ancestors().take_while(|d| *d == root || bound.is_some_and(|b| d.starts_with(b))).flat_map(|d| [".venv", "venv", "env"].map(|e| d.join(e).join(name))).find(|p| p.is_file());
+    let program = match own { Some(own) => own, None => program(&Env::default(), path).ok()? };
+    version_of(&program).filter(|v| v.split('.').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 2)).map(|_| program)
+}
+
+/// The dbt project that holds `file`, looked for up to `bound`.
+pub(crate) fn root_of(file: &Path, bound: Option<&Path>) -> Option<PathBuf> {
+    // An installed package's file is the project's that installed it.
+    file.ancestors().skip(1).take_while(|d| bound.is_some_and(|b| d.starts_with(b))).filter(|d| d.join(PROJECT_FILE).is_file()).find(|d| !d.components().any(|c| c.as_os_str() == "dbt_packages")).map(Path::to_owned)
+}
+
 static TESTS: Tests = Tests {
     file: |rel| rel.rsplit_once('.').is_some_and(|(_, e)| matches!(e, "sql" | "yml" | "yaml" | "csv")),
     // What of a folder dbt runs is asked for by dbt's own names.

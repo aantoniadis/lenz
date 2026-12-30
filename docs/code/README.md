@@ -398,20 +398,43 @@ the project's SQL, in both apps:
   highlighted. This holds for any SQL file with Jinja in it, in a dbt project or not.
 - **Go to Definition** and **Peek** (F12, or a click with Ctrl held) on a `ref`, a `source` or a macro's name: the model, seed or
   snapshot, the source's place in its YAML, or the macro. A `ref` with a version leads to that version's file, one without to
-  the latest. Installed packages (`dbt_packages`, or the project's `packages-install-path`) are read too.
+  the latest. Installed packages (`dbt_packages`, or the project's `packages-install-path`) are read too, and dbt's own macros:
+  those of the dbt 1 in the project's Python environment lead to their text; dbt 2 keeps them inside its program, so there
+  they have only their names. `adapter.dispatch('name')` leads to each warehouse's macro, `doc('name')` to its block.
 - **Find Usages** (Shift+F12) lists what names the same model, source or macro in the project's SQL and YAML.
 - **Quick Documentation** (Ctrl+Q, in the terminal F10 and its name, or the pointer resting on the name): the description and
-  columns its YAML gives, or a macro's arguments.
-- **Completion** of models, sources, tables and macros. The quote in `ref('` or `source('` opens it.
+  columns its YAML gives, with the text of `doc(…)` blocks, or a macro's arguments.
+- **Completion** of models, sources, tables, macros and doc blocks. The quote in `ref('` or `source('` opens it.
+- **Columns.** Lenz works out what columns each model has from its SQL, through CTEs, joins, unions and `select *`, up to seeds'
+  headers and what YAML says of sources. So definition, usages, documentation and completion work on columns, CTEs and table
+  aliases too, with no SQL dialect chosen. See [what it can know](#dbt-columns).
+- **Problems.** A `ref`, `source` or column that is not there is marked, and says what there is. In YAML, so is a model that
+  is not there, or a column that the model does not give.
+- **Rename** (Rename Symbol…) of a model, seed, source, macro, doc block, CTE or column, everywhere in the project's SQL, YAML and Python.
+  A model's file is renamed with it. A preview shows every change first. Renaming a column keeps the name that a model
+  gives to those who read it (`o.settled as paid`), so nothing further down breaks. What cannot be renamed safely says why.
 - **Lineage.** **dbt: What It Needs** and **dbt: What Uses It** (under Go To in the context menu, and in Find Action) show a tree
-  whose levels open one by one. The macros that a model calls count as part of it.
+  whose levels open one by one. The macros that a model calls count as part of it. **dbt: What This Column Is Made Of** and
+  **dbt: What Is Made of This Column** show the same for one column, model by model.
+- **Python models**: `dbt.ref(…)` and `dbt.source(…)` have the same, and such a model is run like any other.
 
-In the project's YAML the same works on `ref(…)` and `source(…)`; everything else there is the YAML language server's.
+In the project's YAML the same works on `ref(…)`, `source(…)`, `doc(…)`, and the names of models and columns; everything else there is the YAML language server's.
 Unsaved changes in open files count.
 
-SQL with Jinja in it is not SQL until dbt has compiled it. So no SQL problems are reported in such a file, **Format Document**
+SQL with Jinja in it is not SQL until dbt has compiled it. So beyond those names no SQL problems are reported in such a file, **Format Document**
 refuses it with the reason, and Format on Save saves it as typed. With a [SQL dialect](#sql-dialect) chosen, completion of the
 query's own names reads around the tags.
+
+<a id="dbt-columns"></a>
+**What Lenz can know of columns.** It reads the SQL around the Jinja and runs no macro. Where a macro writes columns
+(`dbt_utils.star`), a source's YAML does not list them all, or the SQL cannot be read, a model may have more columns than Lenz
+sees. Lenz then marks nothing as wrong there. The same holds until the project's packages are installed (`dbt deps`).
+Lenz does not check types. A rename does not see names that a macro makes, and says so.
+
+**dbt 2's own language server** adds what only dbt knows: SQL that it cannot read and, where the project sets
+`static_analysis: strict` for a model and all above it, wrong types and functions. Lenz starts it by itself when the project's
+Python environment (or the `PATH`) has a dbt 2, in a folder you trust. It checks a file when it is saved. It writes to the project's
+`target` and `logs` folders, as running dbt does. dbt 1 has no such server, and needs none for the rest of this section.
 
 #### Running dbt
 
@@ -443,8 +466,7 @@ cancels its query. Rows are kept in a private folder that only you can read (`le
 Checked with dbt 1.12 on DuckDB and Postgres and dbt 2.0 on DuckDB, on Linux. Redshift, other warehouses and native macOS are
 unverified. dbt 2 has no Postgres adapter yet.
 
-Not covered yet: column names of a model, lineage of columns, dbt's built-in macros
-(`dbt.date_trunc`) and `adapter.dispatch`, the text of `doc(…)` blocks, and `ref` in Python models. A project is read up to 20,000
+A project is read up to 20,000
 files of 2 MiB each; a message says when that left something out.
 
 ### Environment files

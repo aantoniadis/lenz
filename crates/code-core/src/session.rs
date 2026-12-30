@@ -1291,6 +1291,8 @@ pub enum CommandId {
     DbtCompareBranch,
     DbtUpstream,
     DbtDownstream,
+    DbtColumnUpstream,
+    DbtColumnDownstream,
     DbtStop,
     RemoveWatch,
     CopyDebugValue,
@@ -1460,7 +1462,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 396] = [
+    pub const ALL: [CommandId; 398] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1632,6 +1634,8 @@ impl CommandId {
         Self::DbtCompareBranch,
         Self::DbtUpstream,
         Self::DbtDownstream,
+        Self::DbtColumnUpstream,
+        Self::DbtColumnDownstream,
         Self::DbtStop,
         Self::RemoveWatch,
         Self::CopyDebugValue,
@@ -2191,6 +2195,8 @@ impl CommandId {
             Self::DbtCompareBranch => "dbt: Compare Compiled SQL of Branch Changes",
             Self::DbtUpstream => "dbt: What It Needs",
             Self::DbtDownstream => "dbt: What Uses It",
+            Self::DbtColumnUpstream => "dbt: What This Column Is Made Of",
+            Self::DbtColumnDownstream => "dbt: What Is Made of This Column",
             Self::DbtStop => "dbt: Stop",
             Self::RemoveWatch => "Remove Watch",
             Self::CopyDebugValue => "Copy Value",
@@ -2848,6 +2854,8 @@ pub struct State {
     sql_view: sql_work::View,
     syntax_problems: std::collections::HashMap<crate::text::BufferId, Arc<crate::semantics::diagnostics::FileDiagnostics>>,
     merged_problems: std::sync::Mutex<diagnostics_work::MergedProblems>,
+    /// What the names in a dbt project's files get wrong ([`dbt_work`]).
+    dbt_problems: std::collections::HashMap<crate::text::BufferId, Arc<semantics::diagnostics::FileDiagnostics>>,
     syntax_locations: std::collections::HashMap<PathBuf, Vec<crate::semantics::diagnostics::PublishedDiagnostic>>,
     /// The snippet whose placeholders Tab visits, while it is still about the text it was inserted into.
     snippet: Option<LiveSnippet>,
@@ -4689,6 +4697,7 @@ impl Session {
                 sql_view: Default::default(),
                 syntax_problems: Default::default(),
                 merged_problems: Default::default(),
+                dbt_problems: Default::default(),
                 syntax_locations: Default::default(),
                 snippet: None,
                 commit: None,
@@ -5234,7 +5243,7 @@ impl Session {
             CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RunTestsInDirectory | CommandId::RunExplorerTests | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
-            CommandId::DbtActions | CommandId::DbtRows | CommandId::DbtCompiled | CommandId::DbtCompare | CommandId::DbtCompareBranch | CommandId::DbtUpstream | CommandId::DbtDownstream | CommandId::DbtStop => self.dbt_disabled(id),
+            CommandId::DbtActions | CommandId::DbtRows | CommandId::DbtCompiled | CommandId::DbtCompare | CommandId::DbtCompareBranch | CommandId::DbtUpstream | CommandId::DbtDownstream | CommandId::DbtColumnUpstream | CommandId::DbtColumnDownstream | CommandId::DbtStop => self.dbt_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
             CommandId::RunSelectedTest | CommandId::DebugSelectedTest | CommandId::GoToSelectedTest | CommandId::GoToSelectedFailure | CommandId::CopyTestFailure | CommandId::ShowFailedTestsOnly => self.test_view_disabled(id),
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
@@ -5378,7 +5387,7 @@ impl Session {
                 _ => None,
             },
             CommandId::Completion | CommandId::ParameterInfo | CommandId::QuickFix | CommandId::FormatDocument | CommandId::OrganizeImports if self.text_action_disabled(id).is_some() => self.text_action_disabled(id),
-            CommandId::Completion if self.state.dbt_completes() => None,
+            CommandId::Completion if self.state.dbt_completes() || self.state.dbt_sql() => None,
             CommandId::Completion | CommandId::ParameterInfo | CommandId::FormatDocument if current.as_ref().is_some_and(|d| d.language() == Some(Language::Sql)) => self.sql_action_disabled(id),
             CommandId::OrganizeImports if current.as_ref().is_some_and(|d| d.language() == Some(Language::Sql)) => Some("SQL files have no imports to organize"),
             CommandId::Completion if self.haml_markup_available() => None,
@@ -5901,7 +5910,7 @@ impl Session {
                 C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison), C(CommandId::ResolveExternalChange)],
             Submenu::Split => vec![C(CommandId::SplitRight), C(CommandId::SplitDown)],
         };
-        if menu == Submenu::GoTo && self.state.has_dbt() { entries.extend([Separator, C(CommandId::DbtUpstream), C(CommandId::DbtDownstream)]); }
+        if menu == Submenu::GoTo && self.state.has_dbt() { entries.extend([Separator, C(CommandId::DbtUpstream), C(CommandId::DbtDownstream), C(CommandId::DbtColumnUpstream), C(CommandId::DbtColumnDownstream)]); }
         if menu == Submenu::Split && self.state.settings.split.is_some() { entries.push(C(CommandId::Unsplit)); }
         self.shown_entries(entries)
     }
@@ -8647,6 +8656,7 @@ impl Session {
     fn sync_semantics(&mut self) {
         self.sync_documents();
         self.sync_sql();
+        self.sync_dbt();
         self.decorate_shown();
     }
 
@@ -8792,7 +8802,8 @@ impl Session {
             jobs.submit(Priority::Background, move || {
                 // No lookup above the opened folder (else the trusted folder holding the file, else its own folder).
                 let within = semantics::provider::lookup_bound(&file, browse.as_deref(), &settings);
-                let root = over.or_else(|| (semantics::provider::PROVIDERS[provider].root)(&file, browse.as_deref(), within.as_deref()));
+                let root = over.or_else(|| (semantics::provider::PROVIDERS[provider].root)(&file, browse.as_deref(), within.as_deref()))
+                    .filter(|r| semantics::provider::exists(provider, r, &settings, within.as_deref()));
                 // Trust is decided on the root with its links resolved; the project's own programs are found no higher
                 // than the trusted folder deciding it, nor than the opened folder.
                 let real = root.as_deref().and_then(|r| std::fs::canonicalize(r).ok());
@@ -9625,7 +9636,7 @@ impl Session {
                         }).collect());
                     }
                     self.state.syntax_problems.retain(|id, _| self.state.tabs.iter().any(|t| t.buffer == Some(*id)));
-                    self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|id, _| self.state.tabs.iter().any(|t| t.buffer == Some(*id)));
+                    self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|(id, _), _| self.state.tabs.iter().any(|t| t.buffer == Some(*id)));
                     self.state.syntax_problems.insert(snapshot.key().buffer, problems);
                 }
                 let mut repaint = false;
@@ -12746,7 +12757,7 @@ impl Session {
         let asked = Some(self.code_tab(id)).filter(|asked| *asked != id);
         let pane = self.state.tabs.remove(i).pane;
         self.state.syntax_problems.retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
-        self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
+        self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|(buffer, _), _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         if self.state.active == Some(id) {
             self.state.active = None;
             let messages = std::mem::take(&mut self.state.messages.current);
@@ -13435,7 +13446,7 @@ impl Session {
             let declarations = self.state.wants_declarations() && highlight::has_declarations(lang);
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
             // A dbt project's folder is looked for up to the opened one.
-            let dbt = matches!(lang, Language::Sql | Language::Yaml).then(|| self.state.project.as_ref().map(|p| p.root().to_owned())).flatten();
+            let dbt = matches!(lang, Language::Sql | Language::Yaml | Language::Python).then(|| self.state.project.as_ref().map(|p| p.root().to_owned())).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
                 // Only test files pay for the walk; ordinary sources get no run controls.

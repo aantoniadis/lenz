@@ -1,6 +1,6 @@
 //! dbt run through the Session command seam. A stand-in plays dbt in most tests; `real_dbt_…` runs the one in the Python
 //! environment that `LENZ_DBT` names, on DuckDB or, with `LENZ_DBT_PROFILE`, on the warehouse of that `profiles.yml`.
-use super::{dbt::{caret, here, said, show}, java_debug::slow, *};
+use super::{dbt::{caret, here, said, show}, dbt_columns::write, java_debug::slow, *};
 use crate::{navigation::{Chosen, Scope}, test_results::Outcome};
 use lenz_content::git::testing::{commit_all, git, write as put};
 
@@ -328,4 +328,54 @@ fn real_dbt_builds_reads_compiles_and_compares() {
     s.dispatch(Command::Dbt(DbtCommand::Here(DbtAct::Compiled)));
     idle(&mut s, "the refusal");
     assert!(said(&s, "nope"), "{:?}", s.state().notices());
+}
+
+/// Waits until the workspace of the shown file is known.
+fn here_settled(s: &mut Session) {
+    settle(s, |s| s.state.semantics.resolved_source(s.state().current_source().unwrap().source_meta()).is_some_and(|(_, root)| root.is_some()));
+}
+
+#[test]
+fn dbt_1_has_no_server_and_is_not_said_to_miss_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project(d.path(), true);
+    let root = d.path().join("work");
+    let of = |s: &Session| s.state.semantics.view_source(s.state().current_source().unwrap().source_meta(), false);
+    here_settled(&mut s);
+    assert!(of(&s).is_none(), "{:?}", of(&s).map(|v| v.status));
+    // Where the project's environment has a dbt 2, it serves the project's SQL.
+    stand_in(&root, "");
+    std::fs::create_dir_all(root.join("analytics/.venv/lib/python3.12/site-packages/dbt-2.0.20.dist-info")).unwrap();
+    let project = std::fs::canonicalize(root.join("analytics")).unwrap();
+    assert_eq!(crate::run_config::dbt::second(&project, Some(&project), Some("/none".as_ref())), Some(project.join(".venv/bin/dbt")));
+    std::fs::rename(root.join("analytics/.venv/lib/python3.12/site-packages/dbt-2.0.20.dist-info"), root.join("analytics/.venv/lib/python3.12/site-packages/dbt_core-1.12.8.dist-info")).unwrap();
+    assert_eq!(crate::run_config::dbt::second(&project, Some(&project), Some("/none".as_ref())), None);
+}
+
+/// dbt 2's own server finds what only it can: a column whose type does not fit.
+#[test]
+fn real_dbt_2_reports_what_its_server_finds() {
+    let Some(venv) = std::env::var_os("LENZ_DBT") else { return };
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("work");
+    put(&root, "analytics/dbt_project.yml", "");
+    std::os::unix::fs::symlink(venv, root.join("analytics/.venv")).unwrap();
+    // Its types are checked where the project asks for it.
+    let strict = "name: shop\nversion: '1.0'\nprofile: shop\nmodels:\n  shop:\n    +static_analysis: strict\nseeds:\n  shop:\n    +static_analysis: strict\n";
+    let mut s = project(d.path(), true);
+    put(&root, "analytics/dbt_project.yml", strict);
+    let second = crate::run_config::dbt::second(&root.join("analytics"), Some(&root), Some("/none".as_ref())).is_some();
+    if !second { assert!(s.state.semantics.view_source(s.state().current_source().unwrap().source_meta(), false).is_none()); return }
+    super::test_runs::provider(&mut s, d.path(), "dbt", "executable", "dbt".into());
+    show(&mut s, "analytics/models/totals.sql");
+    slow(&mut s, "dbt's server", |s| s.state.semantics.view_source(s.state().current_source().unwrap().source_meta(), false).is_some_and(|v| v.status == semantics::Status::Ready));
+    let tab = s.state().active().unwrap().id();
+    // It says what Lenz cannot know, and a wrong column once, whoever finds it.
+    for (text, says) in [("select date_trunc(id, amount) as x from {{ ref('orders') }}\n", "date_trunc"), ("select nope from {{ ref('orders') }}\n", "nope")] {
+        write(&mut s, text);
+        save(&mut s);
+        slow(&mut s, "a problem of dbt's", |s| s.state().diagnostics(tab).is_some_and(|f| f.items.iter().any(|i| i.source.as_deref() == Some("dbt") && i.message.contains(says))));
+        settle(&mut s, |s| s.state().diagnostics(tab).is_some_and(|f| f.items.len() == 1));
+    }
+    assert!(std::fs::read_to_string(root.join(".gitignore")).unwrap().ends_with(".user.yml\n"));
 }

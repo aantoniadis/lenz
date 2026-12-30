@@ -50,6 +50,71 @@ fn what_is_being_typed() {
     for text in ["select | from x", "{{ ref('a') }} | where", "select '{'|"] { assert_eq!(wants(text, Syntax::Sql), None, "{text}"); }
     assert_eq!(wants("  to: ref('o|", Syntax::Yaml), nodes("o"));
     assert_eq!(wants("  name: o|", Syntax::Yaml), None);
+    assert_eq!(wants("    x = dbt.ref('o|", Syntax::Python), nodes("o"));
+    assert_eq!(wants("    x = dbt.source(\"raw\", \"o|\")", Syntax::Python), Some(("o".into(), Wanted::Tables("raw".into()))));
+    assert_eq!(wants("    x = dbt.source(\"raw\", \"o|", Syntax::Python), Some(("o".into(), Wanted::Tables("raw".into()))));
+    assert_eq!(wants("  description: \"{{ doc('or|", Syntax::Yaml), Some(("or".into(), Wanted::Docs(None))));
+    assert_eq!(wants("{{ adapter.dispatch('c|') }}", Syntax::Sql), Some(("c".into(), Wanted::Dispatched)));
+    for text in ["x = ref('o|", "x = my.ref('o|", "# dbt.ref('o|"] { assert_eq!(wants(text, Syntax::Python), None, "{text}"); }
+}
+
+#[test]
+fn text_blocks_python_models_and_what_dispatch_leads_to() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    write(root, &[
+        ("p/dbt_project.yml", "name: shop\n"),
+        ("p/models/a.sql", "select {{ money('x') }}, {{ dbt.date_trunc('day', 'at') }}, {{ dbt.type_string() }} from {{ ref('b') }}"),
+        ("p/models/b.sql", "select 1 as x"),
+        ("p/models/score.py", "def model(dbt, session):\n    a = dbt.ref(\"a\")\n    b = dbt.source('raw', 'events')\n    return a\n"),
+        ("p/models/schema.yml", "models:\n  - name: a\n    description: \"{{ doc('a_text') }} Daily.\"\n    columns:\n      - name: x\n        description: '{{ doc(\"x_text\") }}'\n"),
+        ("p/models/texts.md", "# Texts\n{% docs a_text %}\nMoney of **a**.\n{% enddocs %}\n\n{% docs x_text %} In euro. {% enddocs %}\n"),
+        ("p/macros/money.sql", "{% macro money(c) %}{{ adapter.dispatch('money', 'shop')(c) }}{% endmacro %}\n{% macro default__money(c) %}{{ c }}{% endmacro %}\n{% macro duckdb__money(c) %}{{ round_it(c) }}{% endmacro %}\n{% macro round_it(c) %}round({{ c }}){% endmacro %}"),
+        ("env/bin/dbt", ""),
+        ("env/lib/python3.12/site-packages/dbt/include/global_project/dbt_project.yml", "name: dbt\nmacro-paths: [macros]\ntest-paths: [tests]\n"),
+        ("env/lib/python3.12/site-packages/dbt/include/global_project/macros/date.sql", "{% macro date_trunc(datepart, date) %}{{ return(adapter.dispatch('date_trunc', 'dbt')(datepart, date)) }}{% endmacro %}\n{% macro default__date_trunc(datepart, date) %}date_trunc{% endmacro %}\n{% macro run_hooks() %}{% endmacro %}"),
+        ("env/lib/python3.12/site-packages/dbt/include/duckdb/dbt_project.yml", "name: dbt_duckdb\n"),
+        ("env/lib/python3.12/site-packages/dbt/include/duckdb/macros/date.sql", "{% macro duckdb__date_trunc(datepart, date) %}date_trunc{% endmacro %}"),
+    ]);
+    let (home, folders) = (root.join("p"), builtin::folders(&root.join("p"), Some(&root.join("env/bin/dbt"))));
+    assert_eq!(folders.len(), 2);
+    let read = |builtin: &[PathBuf]| Project::read(&home, &home, builtin, &HashMap::new(), &mut Cache::default(), &|| true).unwrap();
+    let p = read(&folders);
+    let block = |name: &str| Mention::Doc { package: None, name: name.into() };
+    let dispatch = |package: &str, name: &str| Mention::Dispatch { package: Some(package.into()), name: name.into() };
+    assert_eq!(at("{% docs a_|text %}", Syntax::Markdown).unwrap().0, block("a_text"));
+    assert_eq!(at("{{ adapter.dispatch('mo|ney', macro_namespace='shop')(c) }}", Syntax::Sql).unwrap(), (dispatch("shop", "money"), "money".into()));
+    assert_eq!(at("  a = dbt.ref(\"or|ders\", v=1)", Syntax::Python).unwrap().0, Mention::Ref { package: None, name: "orders".into(), version: Some("1".into()) });
+    let lines = |mention: &Mention, file: &str| p.definitions(mention, &home.join(file)).iter().map(|t| format!("{}:{}", t.path.file_name().unwrap().to_str().unwrap(), t.place.line)).collect::<Vec<_>>();
+    assert_eq!(lines(&block("x_text"), "models/schema.yml"), ["texts.md:5"]);
+    assert_eq!(lines(&dispatch("shop", "money"), "macros/money.sql"), ["money.sql:1", "money.sql:2"]);
+    assert_eq!(lines(&call(Some("dbt"), "date_trunc"), "models/a.sql"), ["date.sql:0"]);
+    assert_eq!(lines(&dispatch("dbt", "date_trunc"), "models/a.sql").len(), 2);
+    let used = |mention: &Mention, file: &str| p.usages(mention, &home.join(file), &|| true).unwrap().iter().map(|t| format!("{}:{}", t.path.file_name().unwrap().to_str().unwrap(), t.place.line)).collect::<Vec<_>>();
+    assert_eq!(used(&block("a_text"), "models/texts.md"), ["schema.yml:2"]);
+    assert_eq!(used(&call(None, "duckdb__money"), "macros/money.sql"), ["money.sql:0"], "where it is dispatched");
+    assert_eq!(used(&reference("a"), "models/a.sql"), ["score.py:1"]);
+    assert_eq!(used(&call(Some("dbt"), "date_trunc"), "models/a.sql"), ["a.sql:0"], "what dbt does with it inside is left out");
+    let about = p.documentation(&reference("a"), &home.join("models/a.sql")).unwrap();
+    assert!(about.contains("Money of **a**. Daily.") && about.contains("- `x`: In euro."), "{about}");
+    assert!(p.documentation(&call(Some("dbt"), "date_trunc"), &home.join("models/a.sql")).unwrap().contains("part of dbt (`dbt`)"));
+    let names = |p: &Project, wanted: Wanted| p.suggestions(&wanted, &home.join("models/a.sql")).into_iter().map(|i| i.name).collect::<Vec<_>>();
+    assert_eq!(names(&p, Wanted::Docs(None)), ["a_text", "x_text"]);
+    assert_eq!(names(&p, Wanted::Dispatched), ["money"]);
+    let own = names(&p, Wanted::Macros(Some("dbt".into())));
+    assert!(own.contains(&"date_trunc".to_owned()) && own.contains(&"run_hooks".to_owned()) && !own.iter().any(|n| n.contains("__")), "{own:?}");
+    assert!(!names(&p, Wanted::Macros(None)).contains(&"run_hooks".to_owned()));
+    // What a model needs through every warehouse's way of a macro, dbt's own left out.
+    let graph = graph::Graph::new(&p);
+    let id = |name: &str| graph.id(&reference(name), &home).unwrap();
+    assert_eq!(graph.needs(&id("score")).iter().map(|i| graph.link(i).name).collect::<Vec<_>>(), ["a", "raw.events"]);
+    let old = std::fs::read_to_string(home.join("macros/money.sql")).unwrap().replace("round(", "ceil(");
+    assert_eq!(graph.touched(&[home.join("macros/money.sql")], &|_| Some(old.clone()), &|| true).unwrap().changed.into_iter().collect::<Vec<_>>(), ["a"]);
+    // dbt 2 has them in its program: what they are is known, not where.
+    let p = read(&[]);
+    assert!(p.definition(&call(Some("dbt"), "date_trunc"), &home.join("models/a.sql")).is_none());
+    assert!(p.documentation(&call(Some("dbt"), "date_trunc"), &home.join("models/a.sql")).unwrap().contains("(datepart, date)"));
+    assert!(names(&p, Wanted::Macros(Some("dbt".into()))).contains(&"safe_cast".to_owned()));
 }
 
 fn write(root: &Path, files: &[(&str, &str)]) {
@@ -81,7 +146,7 @@ fn shop() -> tempfile::TempDir {
     dir
 }
 
-fn read_with(root: &Path, open: &HashMap<PathBuf, String>, cache: &mut Cache) -> Project { Project::read(root, root, open, cache, &|| true).unwrap() }
+fn read_with(root: &Path, open: &HashMap<PathBuf, String>, cache: &mut Cache) -> Project { Project::read(root, root, &[], open, cache, &|| true).unwrap() }
 
 fn leads(p: &Project, root: &Path, mention: &Mention, file: &str) -> Option<(String, Place)> {
     p.definition(mention, &root.join(file)).map(|t| (t.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), t.place))
@@ -116,7 +181,7 @@ fn usages_documentation_and_suggestions() {
     let p = read_with(root, &HashMap::new(), &mut Cache::default());
     let from = root.join("models/orders.sql");
     let usages = |m: &Mention| { let mut v: Vec<String> = p.usages(m, &from, &|| true).unwrap().into_iter().map(|t| format!("{}:{}", t.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), t.place.line)).collect(); v.sort(); v };
-    assert_eq!(usages(&reference("orders")), ["models/schema.yml:16", "snapshots/history.sql:1"]);
+    assert_eq!(usages(&reference("orders")), ["models/schema.yml:16", "models/scores.py:1", "snapshots/history.sql:1"]);
     assert_eq!(usages(&reference("dim")), ["models/orders.sql:1", "snapshots/yaml.yml:2"], "not the pinned version");
     assert_eq!(usages(&call(None, "cents")), ["macros/money.sql:3", "models/staging/stg_orders.sql:0"]);
     assert_eq!(usages(&call(Some("util"), "star")), ["dbt_packages/util/macros/star.sql:1", "macros/money.sql:3"]);
@@ -158,16 +223,16 @@ fn drafts_changes_and_files_outside() {
     std::fs::remove_file(root.join("m/a.sql")).unwrap();
     let p = read_with(root, &HashMap::new(), &mut cache);
     assert!(p.definition(&call(None, "three"), root).is_some() && p.definition(&call(None, "one"), root).is_none() && p.definition(&reference("a"), root).is_none());
-    assert!(Project::read(root, root, &HashMap::new(), &mut cache, &|| false).is_none());
-    assert!(Project::read(&root.join("m"), root, &HashMap::new(), &mut cache, &|| true).is_none(), "no project there");
+    assert!(Project::read(root, root, &[], &HashMap::new(), &mut cache, &|| false).is_none());
+    assert!(Project::read(&root.join("m"), root, &[], &HashMap::new(), &mut cache, &|| true).is_none(), "no project there");
 }
 
 #[test]
 fn a_name_over_lines_and_empty_files_have_places() {
     for text in ["", "{{", "{% macro %}", "{{ ref('a\nb') }}", "{{ ref('é') }}", "{% macro é() %}", "{{ ref(\"", "{{ ref('') }}"] {
-        for path in ["a.sql", "a.yml"] { facts(Path::new(path), text); }
+        for path in ["a.sql", "a.yml", "a.py", "a.md"] { facts(Path::new(path), text); }
         for at in (0..=text.len()).filter(|i| text.is_char_boundary(*i)) {
-            for syntax in [Syntax::Sql, Syntax::Yaml] { mention_at(text, at, syntax); completing(text, at, syntax); }
+            for syntax in [Syntax::Sql, Syntax::Yaml, Syntax::Python, Syntax::Markdown] { mention_at(text, at, syntax); completing(text, at, syntax); }
         }
     }
 }

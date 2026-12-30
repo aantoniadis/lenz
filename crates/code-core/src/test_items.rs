@@ -54,7 +54,7 @@ pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Sel
 pub(crate) fn read(path: &Path) -> Option<TabTests> {
     let text = crate::run_config::blood::text(path);
     if matches!(detect(path, ""), Some(Language::Sql | Language::Yaml)) { return crate::dbt::items::of_file(path, None, || text).filter(|t| !t.items.is_empty()).map(|t| TabTests::new(Arc::new(t), 1)); }
-    let found = parse_with(detect(path, "")?, text.into(), Want { tests: true, ..Want::default() }, || true)?.tests?;
+    let found = parse_with(detect(path, "")?, text.into(), Want { tests: true, ..Want::default() }, || true)?.tests.or_else(|| crate::dbt::items::of_file(path, None, String::new))?;
     (!found.items.is_empty()).then(|| TabTests::new(Arc::new(found), 1))
 }
 

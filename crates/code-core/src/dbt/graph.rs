@@ -2,7 +2,7 @@
 //! the macros it calls, name. From that come a model's lineage, what a change touches, and where each of dbt's ids is.
 use std::{collections::{BTreeSet, HashMap, HashSet}, path::{Path, PathBuf}};
 
-use super::{Declared, Mention, Node, Of, PROJECT_FILE, Part, Place, Project, Target, What, facts, items, yaml_file};
+use super::{builtin, Declared, Mention, Node, Of, PROJECT_FILE, Part, Place, Project, Target, What, facts, items, yaml_file};
 
 /// One thing in the graph.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -35,7 +35,7 @@ pub(crate) struct Touched {
 }
 
 /// A project's names looked up once for a question about all of it.
-pub(crate) struct Graph<'a> { project: &'a Project, nodes: HashMap<&'a str, Vec<usize>>, macros: HashMap<&'a str, Vec<usize>>, facts: HashMap<&'a Path, usize> }
+pub(crate) struct Graph<'a> { project: &'a Project, nodes: HashMap<&'a str, Vec<usize>>, macros: HashMap<&'a str, Vec<usize>>, /** The macros that are a warehouse's own way of one, by its name. */ ways: HashMap<&'a str, Vec<usize>>, facts: HashMap<&'a Path, usize> }
 
 impl<'a> Graph<'a> {
     pub fn new(project: &'a Project) -> Self {
@@ -43,7 +43,9 @@ impl<'a> Graph<'a> {
         let mut macros: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, n) in project.nodes.iter().enumerate() { nodes.entry(&n.name).or_default().push(i); }
         for (i, m) in project.macros.iter().enumerate() { macros.entry(&m.declared.name).or_default().push(i); }
-        Self { project, nodes, macros, facts: project.files.iter().enumerate().map(|(i, (_, path, _))| (path.as_path(), i)).collect() }
+        let mut ways: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, m) in project.macros.iter().enumerate() { if let Some(name) = builtin::general(&m.declared.name) { ways.entry(name).or_default().push(i); } }
+        Self { project, nodes, macros, ways, facts: project.files.iter().enumerate().map(|(i, (_, path, _))| (path.as_path(), i)).collect() }
     }
 
     fn node_named(&self, package: Option<&str>, name: &str, version: Option<&str>, from: usize) -> Option<usize> {
@@ -56,7 +58,7 @@ impl<'a> Graph<'a> {
     fn macro_named(&self, package: Option<&str>, name: &str, from: usize) -> Option<usize> {
         let p = self.project;
         self.macros.get(name)?.iter().copied().filter_map(|i| Some((i, p.macros.get(i)?)))
-            .filter(|(_, m)| match package { Some(want) => p.package_name(m.package) == want, None => m.package == from || m.package == 0 })
+            .filter(|(_, m)| p.reaches(package, from, m.package))
             .min_by_key(|(_, m)| (m.package != from, m.package)).map(|(i, _)| i)
     }
 
@@ -65,7 +67,7 @@ impl<'a> Graph<'a> {
         match mention {
             Mention::Ref { package, name, version } => self.node_named(package.as_deref(), name, version.as_deref(), self.project.package_of(path)).map(Id::Node),
             Mention::Source { source, table } => Some(Id::Source { source: source.clone(), table: table.clone() }),
-            Mention::Macro { .. } => None,
+            Mention::Macro { .. } | Mention::Dispatch { .. } | Mention::Doc { .. } => None,
         }
     }
 
@@ -111,10 +113,18 @@ impl<'a> Graph<'a> {
         while let Some((path, place)) = waiting.pop() {
             let from = self.project.package_of(&path);
             for mention in self.body(&path, place) {
-                let Mention::Macro { package, name } = mention else { continue };
-                let Some(found) = self.macro_named(package.as_deref(), name, from).filter(|f| seen.insert(*f)) else { continue };
-                out.push(found);
-                if let Some(m) = self.project.macros.get(found) { waiting.push((m.path.clone(), m.declared.place)); }
+                let found: Vec<usize> = match mention {
+                    Mention::Macro { package, name } => self.macro_named(package.as_deref(), name, from).into_iter().collect(),
+                    Mention::Dispatch { package, name } => self.ways.get(name.as_str()).into_iter().flatten().copied().filter(|&i| self.project.macros.get(i).is_some_and(|m| self.project.dispatched(m, package.as_deref(), name, from))).collect(),
+                    _ => continue,
+                };
+                for found in found {
+                    // What dbt's own macros call is dbt's.
+                    let Some(m) = self.project.macros.get(found).filter(|m| !self.project.builtin(m.package)) else { continue };
+                    if !seen.insert(found) { continue; }
+                    out.push(found);
+                    waiting.push((m.path.clone(), m.declared.place));
+                }
             }
         }
         out
@@ -162,6 +172,21 @@ impl<'a> Graph<'a> {
         out.extend(self.project.files.iter().flat_map(|(_, path, f)| f.exposures.iter().map(move |e| (path, e))).filter(|(path, e)| e.needs.iter().any(|m| self.id(m, path).as_ref() == Some(id)))
             .map(|(path, e)| Id::Exposure { path: path.clone(), name: e.name.clone() }));
         out.sort_by_key(|id| self.link(id).name);
+        Some(out)
+    }
+
+    /// All of `from` and every model, seed or snapshot below them. `None`: superseded.
+    pub fn below(&self, from: impl IntoIterator<Item = Id>, current: &dyn Fn() -> bool) -> Option<HashSet<Id>> {
+        let mut readers: HashMap<Id, Vec<Id>> = HashMap::new();
+        for i in 0..self.project.nodes.len() {
+            if !current() { return None; }
+            for id in self.needs(&Id::Node(i)) { readers.entry(id).or_default().push(Id::Node(i)); }
+        }
+        let mut waiting: Vec<Id> = from.into_iter().collect();
+        let mut out = HashSet::new();
+        while let Some(id) = waiting.pop() {
+            if !out.contains(&id) { waiting.extend(readers.get(&id).into_iter().flatten().cloned()); out.insert(id); }
+        }
         Some(out)
     }
 
@@ -256,7 +281,7 @@ impl<'a> Graph<'a> {
 }
 
 impl Project {
-    fn facts_of(&self, path: &Path) -> Option<&super::Facts> { self.files.iter().find(|(_, p, _)| p == path).map(|(_, _, f)| &**f) }
+    pub(super) fn facts_of(&self, path: &Path) -> Option<&super::Facts> { self.files.iter().find(|(_, p, _)| p == path).map(|(_, _, f)| &**f) }
 }
 
 fn stem(path: &Path) -> String { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() }

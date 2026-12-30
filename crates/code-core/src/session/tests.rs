@@ -50,6 +50,7 @@ mod shell_tests;
 mod json;
 mod projects;
 mod yaml_erb;
+mod dbt_columns;
 mod dbt;
 #[cfg(unix)]
 mod dbt_runs;

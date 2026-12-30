@@ -114,6 +114,8 @@ impl Suggestions {
         self.query = typed.clone();
         let selected = self.shown.get(self.selected).copied();
         self.shown = (0..self.items.len()).filter(|i| subsequence(&typed, &self.items[*i].filter)).collect();
+        // A server ranks its own.
+        if self.local { self.shown.sort_by_key(|i| !self.items[*i].filter.starts_with(&typed)); }
         self.selected = selected.and_then(|s| self.shown.iter().position(|i| *i == s)).unwrap_or(0);
     }
 }

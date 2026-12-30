@@ -217,3 +217,113 @@ fn dbt_runs_shows_rows_and_lineage_alike_in_both_adapters(cx: &mut TestAppContex
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap().draw(|f| tui.draw(f)).unwrap();
     }
 }
+
+/// The columns of a project alike in both: a wrong one is a problem on its line, typing suggests the right ones, one leads
+/// to where it is made and shows what it is made of, and renaming it, or a model with its file, is reviewed first.
+#[gpui::test]
+fn dbt_columns_are_checked_suggested_followed_and_renamed_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    const TOTALS: &str = "select o.amuont, o.paid\nfrom {{ ref('stg_orders') }} o\n";
+    let make = |side: &str| {
+        let root = dir.path().join(side).join("shop");
+        for (path, text) in [
+            ("dbt_project.yml", "name: shop\n"), ("models/totals.sql", TOTALS),
+            ("models/stg_orders.sql", "select id, amount, amount - open as paid from {{ ref('raw_orders') }}\n"), ("seeds/raw_orders.csv", "id,amount,open\n1,2,3\n"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        (config(&dir.path().join(side).join("private")), root)
+    };
+    let ((gc, groot), (tc, troot)) = (make("gui"), make("tui"));
+    let mut session = Session::new(gc);
+    session.dispatch(Command::OpenRoot(groot.clone()));
+    let gui = cx.new(|cx| ReaderView::new(session, Some(groot.join("models/totals.sql")), cx));
+    let window = code_gui::testing::window(cx, &gui);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(700.0)));
+    let focus = gui.read_with(&visual, |v, _| v.focus_handle());
+    visual.update(|w, cx| focus.focus(w, cx));
+    let mut tui = App::new(tc, Some(troot.clone()));
+    tui.dispatch(Command::OpenRetained(troot.join("models/totals.sql")));
+    tui.focus = crate::app::Focus::Text;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+    let settle = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, what: &str, done: &dyn Fn(&Session) -> bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            gui.update(visual, |v, cx| v.poll(cx));
+            while let Ok(completion) = tui.session.completions().try_recv() { tui.apply(completion); }
+            visual.update(|w, cx| { let _ = w.draw(cx); });
+            terminal.draw(|f| tui.draw(f)).unwrap();
+            let both = (gui.read_with(visual, |v, _| done(v.session())), done(&tui.session));
+            if both == (true, true) { break; }
+            assert!(Instant::now() < until, "{what} {both:?}: GUI {:?}; TUI {:?}", gui.read_with(visual, |v, _| v.session().state().notices()), tui.session.state().notices());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let key = |visual: &mut VisualTestContext, tui: &mut App, name: &str, code, modifiers| { visual.simulate_keystrokes(name); tui.handle(Event::Key(KeyEvent::new(code, modifiers))); };
+    let run = |visual: &mut VisualTestContext, tui: &mut App, id: CommandId| { visual.update(|w, cx| gui.update(cx, |v, cx| v.run(id, w, cx))); tui.run(id); };
+    let drawn = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect::<String>();
+    let caret = |visual: &mut VisualTestContext, tui: &mut App, at: usize| {
+        let selection = code_core::session::Selection { anchor: at, head: at };
+        gui.update(visual, |v, cx| v.dispatch_for_test(Command::Select(selection), cx));
+        tui.session.dispatch(Command::Select(selection));
+    };
+    let problems = |s: &Session| s.state().active().and_then(|t| s.state().diagnostics(t.id())).map(|f| f.items.iter().map(|d| (d.range.clone(), d.message.clone())).collect::<Vec<_>>()).unwrap_or_default();
+
+    // The wrong name, on its line and in the list of problems.
+    settle(&mut visual, &mut tui, &mut terminal, "the problem", &|s| !problems(s).is_empty());
+    assert_eq!(problems(&tui.session), [(9..15, "No column amuont in o. It has id, amount, paid".to_owned())]);
+    assert_eq!(gui.read_with(&visual, |v, _| problems(v.session())), problems(&tui.session));
+    assert!(drawn(&terminal).contains("No column amuont"), "{}", drawn(&terminal));
+
+    // Typing suggests the columns that are there.
+    gui.update(&mut visual, |view, _| view.enable_draft_input_for_test()); tui.enable_draft_input_for_test();
+    caret(&mut visual, &mut tui, 15);
+    for _ in 0..6 { key(&mut visual, &mut tui, "backspace", KeyCode::Backspace, KeyModifiers::NONE); }
+    key(&mut visual, &mut tui, "a", KeyCode::Char('a'), KeyModifiers::NONE);
+    settle(&mut visual, &mut tui, &mut terminal, "the suggestions", &|s| s.state().completion().and_then(|c| c.rows().next()).is_some_and(|r| r.label == "amount"));
+    assert!(drawn(&terminal).contains("paid  column"), "{}", drawn(&terminal));
+    key(&mut visual, &mut tui, "enter", KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut visual, &mut tui, &mut terminal, "no problem", &|s| problems(s).is_empty() && s.state().current_source().is_some_and(|d| d.copy_range(0..23).is_some_and(|t| t == "select o.amount, o.paid")));
+
+    // What a column is made of, and where it is made.
+    caret(&mut visual, &mut tui, 21);
+    let calls = |s: &Session| { let r = s.state().results(); r.map(|r| (0..r.hits().len()).filter_map(|i| r.call(i)).map(|c| (c.depth, c.name, c.label)).collect::<Vec<_>>()).unwrap_or_default() };
+    run(&mut visual, &mut tui, CommandId::DbtColumnUpstream);
+    settle(&mut visual, &mut tui, &mut terminal, "the lineage", &|s| calls(s).len() == 2);
+    assert_eq!(gui.read_with(&visual, |v, _| calls(v.session())), calls(&tui.session));
+    assert!(calls(&tui.session)[1].1.contains("paid") && drawn(&terminal).contains("paid"), "{:?}", calls(&tui.session));
+
+    // Renaming it keeps the name that this model gives it, for who reads this one. Then its model, whose file goes along: reviewed first, and applied from the review.
+    let text = |s: &Session| s.state().current_source().map(|d| d.copy_range(0..d.len_bytes()).unwrap()).unwrap_or_default();
+    run(&mut visual, &mut tui, CommandId::CloseResults);
+    for (at, to, says, now) in [
+        (21, "settled", "Rename the column paid to settled", "select o.amount, o.settled as paid\nfrom {{ ref('stg_orders') }} o\n"),
+        (50, "orders", "Renames the file models/stg_orders.sql to orders.sql", "select o.amount, o.settled as paid\nfrom {{ ref('orders') }} o\n"),
+    ] {
+        caret(&mut visual, &mut tui, at);
+        run(&mut visual, &mut tui, CommandId::RenameSymbol);
+        visual.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(to.into())));
+        visual.simulate_keystrokes("ctrl-v enter");
+        tui.handle(Event::Paste(to.into())); tui.handle(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        settle(&mut visual, &mut tui, &mut terminal, says, &|s| s.workspace_preview().is_some());
+        let review = tui.session.workspace_preview().unwrap().text().to_owned();
+        assert!(review.contains(says) && drawn(&terminal).contains(says), "{review}\n{}", drawn(&terminal));
+        assert_eq!(gui.read_with(&visual, |v, _| v.session().workspace_preview().unwrap().text().to_owned()), review);
+        assert!(groot.join("models/stg_orders.sql").exists() && troot.join("models/stg_orders.sql").exists(), "nothing moves before it is applied");
+        key(&mut visual, &mut tui, "a", KeyCode::Char('a'), KeyModifiers::NONE);
+        settle(&mut visual, &mut tui, &mut terminal, "applied", &|s| !s.workspace_busy() && s.workspace_preview().is_none() && text(s) == now);
+    }
+    for root in [&groot, &troot] {
+        assert!(!root.join("models/stg_orders.sql").exists() && root.join("models/orders.sql").exists());
+        assert_eq!(std::fs::read_to_string(root.join("models/totals.sql")).unwrap(), TOTALS, "the text is a draft until it is saved");
+    }
+    settle(&mut visual, &mut tui, &mut terminal, "no problem after it", &|s| problems(s).is_empty());
+    for (w, h, cols, rows) in [(280., 180., 35, 8), (70., 55., 8, 3)] {
+        visual.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+        visual.update(|window, cx| { let _ = window.draw(cx); });
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap().draw(|f| tui.draw(f)).unwrap();
+    }
+}

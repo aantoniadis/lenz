@@ -13,9 +13,9 @@ const MAX_ITEMS: usize = 10_000;
 /// The items of the file `path`, whose text `text` gives, when the nearest project above it, inside the folder `within`, runs any of
 /// it. Reads that project's file.
 pub(crate) fn of_file(path: &Path, within: Option<&Path>, text: impl FnOnce() -> String) -> Option<TestItems> {
-    if !path.extension().is_some_and(|e| e == "sql" || e == "yml" || e == "yaml") { return None; }
+    if !path.extension().is_some_and(|e| e == "sql" || e == "yml" || e == "yaml" || e == "py") { return None; }
     let package = Package::above(path).filter(|p| within.is_none_or(|w| p.root.starts_with(w)))?;
-    let part = package.part(path)?;
+    let part = package.part(path).filter(|p| *p == Part::Models || path.extension().is_none_or(|e| e != "py"))?;
     let items = if yaml_file(path) { in_yaml(&text()) } else { in_sql(path, &text(), part) };
     Some(TestItems { limited: items.len() >= MAX_ITEMS, items, ..TestItems::default() })
 }
