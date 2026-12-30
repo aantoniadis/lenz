@@ -50,6 +50,7 @@ mod shell_tests;
 mod json;
 mod projects;
 mod yaml_erb;
+mod dbt;
 mod line_clipboard;
 mod vim;
 mod vim_perf;

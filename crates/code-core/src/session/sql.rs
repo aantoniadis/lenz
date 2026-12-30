@@ -37,6 +37,8 @@ pub(super) struct Metadata {
     file_checked: Option<std::time::Instant>,
 }
 impl Drop for Metadata { fn drop(&mut self) { self.seq.fetch_add(1, Ordering::Release); } }
+const JINJA_CHECK: &str = "this file has Jinja in it (a dbt model): only dbt knows the SQL it makes";
+const JINJA_FORMAT: &str = "this file has Jinja in it (a dbt model), which the offline SQL formatters cannot read; nothing was changed";
 const CATALOG_AGE: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Default)]
@@ -117,11 +119,27 @@ impl Session {
             if lane == 0 { Priority::Background } else { Priority::Visible }, move |doc, lease| {
                 if !lease.wanted() { return; }
                 let native = executable.map(|path| crate::duckdb_assistance::DuckDb::new(path).with_cancellation(lease.cancellation()));
-                let output = match identity.dialect {
+                // SQL with Jinja in it is read with its tags masked, for names; what dbt makes of it cannot be checked here.
+                let masked = lenz_content::jinja::sql_masked(doc.text());
+                let doc = match (&masked, operation) {
+                    (None, _) => doc,
+                    (Some(_), Operation::Check | Operation::Format(_)) => {
+                        let output = match operation {
+                            Operation::Format(_) => Output::Formatted(format_work::ToolResult::Failed(JINJA_FORMAT.into())),
+                            _ => Output::Failed(JINJA_CHECK.into()),
+                        };
+                        if lease.wanted() { lease.send(Completion::Sql(Box::new(Reply { identity, tab, request, caret, operation, output }))); }
+                        return;
+                    }
+                    (Some(text), _) => Arc::new(Document::from_snapshot_parts(doc.source_meta().clone(), doc.version(), text.as_str().into())),
+                };
+                let mut output = match identity.dialect {
                     Dialect::DuckDb => evaluate_duck(&doc, caret, operation, indent, native.as_ref(), catalog.as_deref()),
                     Dialect::Sqlite => evaluate_sqlite(&doc, caret, operation, indent, catalog.as_deref()),
                     Dialect::PostgreSql => evaluate(&doc, caret, operation, indent, catalog.as_deref()),
                 };
+                // A tag's stand-in is no name of the query.
+                if masked.is_some() && let Output::Names { names, .. } = &mut output { names.retain(|n| !n.starts_with("____")); }
                 if lease.wanted() { lease.send(Completion::Sql(Box::new(Reply { identity, tab, request, caret, operation, output }))); }
             });
         repaint

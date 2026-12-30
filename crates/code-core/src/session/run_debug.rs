@@ -1482,7 +1482,7 @@ impl Session {
         }
         let at = serde_json::json!({"line": line.saturating_sub(1), "character": 0});
         let target = crate::semantics::VirtualTarget { source, range: serde_json::json!({"start": at, "end": at}) };
-        self.state.asking = Some(Asking { request, ask: Ask::Frame, at: None, source: None, project: self.project_generation.load(Ordering::Relaxed), remaining: 1, since: self.state.semantics.now(), retrieving: Some(target), root: None });
+        self.state.asking = Some(Asking { request, ask: Ask::Frame, at: None, source: None, project: self.project_generation.load(Ordering::Relaxed), remaining: 1, since: self.state.semantics.now(), retrieving: Some(target), root: None, local: false });
         true
     }
 

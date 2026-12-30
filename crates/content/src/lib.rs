@@ -26,6 +26,7 @@ pub mod goto;
 pub mod highlight;
 pub mod image;
 pub mod icons;
+pub mod jinja;
 pub mod lines;
 pub mod launch_path;
 pub mod line_edit;

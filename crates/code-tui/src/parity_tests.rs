@@ -1,5 +1,6 @@
 //! Replay actual keys in both adapters and compare the resulting semantic state and source bytes.
 mod blank_line_completion;
+mod dbt;
 mod enter_indent;
 mod json;
 mod vim;

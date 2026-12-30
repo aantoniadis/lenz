@@ -68,6 +68,8 @@ explains how to launch it as `lenz [file-or-folder]`.
 - **Declare an SQL dialect** per project or file in the **SQL** menu: PostgreSQL, DuckDB and SQLite are distinct, an
   unset dialect stays visibly unset (Lenz never assumes PostgreSQL), and the status bar shows which one applies.
   Choosing one writes only Lenz Code settings, never a document or a database connection.
+- **Work on a [dbt project](#dbt-projects)**, v1 or v2: Jinja highlighted in the SQL, and definitions, usages, documentation
+  and completion of models, sources and macros, read from the project's files without running dbt.
 - **Reconcile an external change**: when a file changes on disk while you have unsaved text, the status bar says so
   at once and Save opens **Resolve External Change…** (also in the File menu) instead of overwriting it. It reads
   the file and shows the version on
@@ -384,6 +386,33 @@ would change a tag (formatting, a quick fix, a completion) is refused whole, wit
 such files as typed; Format Document still formats them where no tag is touched. `<%%` stays ERB's literal `<%`,
 and an unclosed `<%` is left as text, so its YAML error shows. Files named `*.yml.erb` are ERB templates (see Ruby
 and Rails assistance) and are not affected.
+
+### dbt projects
+
+A file is dbt's when a folder above it, inside the opened one, holds `dbt_project.yml`. Lenz reads the project's own files,
+so it works the same for dbt v1 and v2, needs neither dbt, Python nor a warehouse, and starts no process. In the project's SQL,
+in both apps:
+
+- **Highlighting.** Jinja (`{{ … }}`, `{% … %}`, `{# … #}`) is painted as code inside the SQL, and the SQL around it stays
+  highlighted. This holds for any SQL file with Jinja in it, in a dbt project or not.
+- **Go to Definition** and **Peek** (F12, or a click with Ctrl held) on a `ref`, a `source` or a macro's name: the model, seed or
+  snapshot, the source's place in its YAML, or the macro. A `ref` with a version leads to that version's file, one without to
+  the latest. Installed packages (`dbt_packages`, or the project's `packages-install-path`) are read too.
+- **Find Usages** (Shift+F12) lists what names the same model, source or macro in the project's SQL and YAML.
+- **Quick Documentation** (Ctrl+Q, in the terminal F10 and its name, or the pointer resting on the name): the description and
+  columns its YAML gives, or a macro's arguments.
+- **Completion** of models, sources, tables and macros. The quote in `ref('` or `source('` opens it.
+
+In the project's YAML the same works on `ref(…)` and `source(…)`; everything else there is the YAML language server's.
+Unsaved changes in open files count.
+
+SQL with Jinja in it is not SQL until dbt has compiled it. So no SQL problems are reported in such a file, **Format Document**
+refuses it with the reason, and Format on Save saves it as typed. With a [SQL dialect](#sql-dialect) chosen, completion of the
+query's own names reads around the tags.
+
+Not covered yet: running dbt, compiled SQL and row previews, lineage, column names of a model, dbt's built-in macros
+(`dbt.date_trunc`) and `adapter.dispatch`, the text of `doc(…)` blocks, and `ref` in Python models. A project is read up to 20,000
+files of 2 MiB each; a message says when that left something out.
 
 ### Environment files
 

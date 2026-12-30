@@ -142,7 +142,11 @@ impl Session {
             }
             crate::edit_ops::Pairing::Plan(edits, after) => {
                 let effect = self.apply_structural(tab, expected, edits, Some((after, primary)));
-                if effect.repaint { self.signature_typed(tab, typed); }
+                if effect.repaint {
+                    self.signature_typed(tab, typed);
+                    // The quote of a dbt model's `ref('` opens the names it can have.
+                    if matches!(typed, "'" | "\"") && self.state.auto_completion() { self.dbt_completion(CompletionTrigger::Typing); }
+                }
                 Some(effect)
             }
         }

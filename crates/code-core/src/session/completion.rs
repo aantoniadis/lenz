@@ -189,6 +189,7 @@ impl Session {
     pub(super) fn complete_at_caret(&mut self, trigger: CompletionTrigger) -> Effect {
         if trigger == CompletionTrigger::Typing && self.state.current_source().zip(self.state.selection())
             .is_none_or(|(snapshot, at)| blank_prefix(snapshot, at.head)) { return self.close_completion(); }
+        if let Some(effect) = self.dbt_completion(trigger) { return effect; }
         if self.state.current_source().is_some_and(|d| d.language() == Some(Language::Sql)) {
             if let Some(why) = self.sql_action_disabled(CommandId::Completion) { return self.completion_unavailable(trigger, why.into()); }
             if self.text_action_disabled(CommandId::Completion).is_some() { return Effect::default(); }
@@ -238,6 +239,7 @@ impl Session {
     pub(super) fn cancel_completion(&mut self) {
         self.sql_cancel(1);
         self.cancel_link_suggestions();
+        self.cancel_dbt_completion();
         if self.pending_completion.take().is_some() {
             self.semantic_wait.remove(&semantics::Lane::Completion);
             self.state.semantics.cancel_lane(semantics::Lane::Completion);
@@ -521,7 +523,7 @@ impl Session {
         // In Markdown, typing in a link's destination: `(` opens it, `/` and `#` go on to a folder or the headings.
         let auto = self.state.settings.auto_completion && typed.is_some_and(|e| kind == EditKind::Typing && !e.text.contains(['\r', '\n']) && e.text.chars().last().is_some_and(|last| match markdown {
             true => matches!(last, '(' | '/' | '#') || (self.state.completion.is_none() && crate::markdown_authoring::destination_char(last)),
-            false => self.state.completion.is_none() && (word_char(last) || (snapshot.language() == Some(Language::Sql) && last == '.') || self.state.semantics.completion_triggers(snapshot.source()).contains(&last)),
+            false => self.state.completion.is_none() && (word_char(last) || (snapshot.language() == Some(Language::Sql) && last == '.') || (matches!(last, '\'' | '"') && self.state.dbt_completes()) || self.state.semantics.completion_triggers(snapshot.source()).contains(&last)),
         }));
         if ask || auto {
             let trigger = self.state.completion.as_ref().map_or(CompletionTrigger::Typing, |c| c.trigger);

@@ -109,6 +109,8 @@ mod transition_work;
 mod markdown_work;
 #[path = "session/haml.rs"]
 mod haml_work;
+#[path = "session/dbt.rs"]
+mod dbt_work;
 #[path = "session/sql.rs"]
 mod sql_work;
 #[path = "session/csv.rs"]
@@ -2441,6 +2443,8 @@ pub enum Completion {
     /// The headings of a Markdown file, for link request `request` (why there are none: missing, too large, not
     /// Markdown).
     LinkHeadings { request: u64, headings: Result<Vec<crate::markdown_authoring::Heading>, String> },
+    /// What a dbt project's files answer to question `request` about a name.
+    Dbt { request: u64, reply: dbt_work::Reply },
     /// A batch of the root's files; `done` ends the walk.
     Scanned { generation: u64, batch: project::Batch },
     /// Finder results for query `seq`, ranked over `searched` files: the best hits and how many matched (`None`:
@@ -2593,6 +2597,7 @@ impl Input {
                 Completion::Rendered { .. } => "rendered",
                 Completion::PreviewImages { .. } => "preview images",
                 Completion::LinkHeadings { .. } => "link headings",
+                Completion::Dbt { .. } => "dbt names",
                 Completion::Scanned { .. } => "scanned",
                 Completion::LibraryRead { .. } => "library read",
                 Completion::Ranked { .. } => "ranked",
@@ -2913,6 +2918,13 @@ struct Asking {
     retrieving: Option<semantics::VirtualTarget>,
     /// A call hierarchy's root, while its place is read.
     root: Option<Call>,
+    /// Answered by Lenz itself, from a dbt project's files.
+    local: bool,
+}
+
+impl Asking {
+    /// It waits on no language server.
+    fn indexed(&self) -> bool { self.local || self.ask.indexed() }
 }
 
 /// A Ruby definition's by-name search: declarations Ruby LSP's index misses (methods made by ActiveSupport's
@@ -3237,7 +3249,9 @@ impl<'a> View<'a> {
         use lenz_content::highlight::Capture as C;
         let quiet = self.highlights().and_then(|parsed| parsed.capture_at(line, word.start))
             .is_some_and(|capture| matches!(capture, C::Keyword | C::String | C::Escape | C::Comment | C::DocComment | C::Number | C::ConstantBuiltin));
-        (!quiet).then_some(word)
+        if !quiet { return Some(word); }
+        // A dbt model's `ref('orders')` names a file, although in a string.
+        dbt_work::linked(&text, at - from, self.snapshot.language()).map(|name| from + name.start - source.start..from + name.end - source.start)
     }
 }
 
@@ -4399,6 +4413,7 @@ pub struct Session {
     /// The latest Markdown link work: headings for a link's fragment being suggested or followed.
     link_wait: Option<markdown_work::LinkWait>,
     link_seq: Arc<AtomicU64>,
+    dbt: dbt_work::Work,
     pending_signature: Option<signature::SignatureRequest>,
     /// What the server inserts after the character just typed (a closing tag), on its way.
     pending_auto_insert: Option<auto_insert::AutoInsertRequest>,
@@ -4766,6 +4781,7 @@ impl Session {
             pending_completion: None,
             link_wait: None,
             link_seq: Default::default(),
+            dbt: Default::default(),
             pending_signature: None,
             pending_auto_insert: None,
             auto_insert_due: None,
@@ -5331,6 +5347,7 @@ impl Session {
                 _ => None,
             },
             CommandId::Completion | CommandId::ParameterInfo | CommandId::QuickFix | CommandId::FormatDocument | CommandId::OrganizeImports if self.text_action_disabled(id).is_some() => self.text_action_disabled(id),
+            CommandId::Completion if self.state.dbt_completes() => None,
             CommandId::Completion | CommandId::ParameterInfo | CommandId::FormatDocument if current.as_ref().is_some_and(|d| d.language() == Some(Language::Sql)) => self.sql_action_disabled(id),
             CommandId::OrganizeImports if current.as_ref().is_some_and(|d| d.language() == Some(Language::Sql)) => Some("SQL files have no imports to organize"),
             CommandId::Completion if self.haml_markup_available() => None,
@@ -5373,6 +5390,7 @@ impl Session {
             CommandId::ShowProblems => (!open && self.state.project.is_none()).then_some("No file or project is open"),
             // While stopped, Quick Documentation on a variable shows its value, with or without a language server.
             CommandId::Documentation if self.state.active().zip(self.state.selection()).is_some_and(|(t, s)| self.state.debug_name_at(t.id, s.head).is_some()) => None,
+            CommandId::Definition | CommandId::PeekDefinition | CommandId::Usages | CommandId::Documentation if self.state.dbt_answers() => None,
             CommandId::Definition | CommandId::PeekDefinition | CommandId::TypeDefinition | CommandId::Implementation | CommandId::Documentation | CommandId::Completion | CommandId::ParameterInfo | CommandId::QuickFix | CommandId::FormatDocument | CommandId::OrganizeImports | CommandId::CallHierarchy | CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees | CommandId::TypeHierarchy | CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes | CommandId::Usages | CommandId::FileSymbols => match (current.as_ref(), self.state.provider()) {
                 (None, _) => Some("No file is open"),
                 _ if self.state.active().is_some_and(|t| t.retrieved.is_some()) => Some("Not available in source a language server returned"),
@@ -7847,11 +7865,13 @@ impl Session {
                 let (Some(t), Some(at)) = (self.state.active(), self.state.selection()) else { return Effect::default() };
                 let id = t.id;
                 if let Some(effect) = self.debug_documentation(id, at.head, DocTrigger::Caret) { return effect }
+                if let Some(effect) = self.dbt_document(id, at.head, DocTrigger::Caret) { return effect }
                 let name = self.current_name_at(id, at.head, true).unwrap_or(at.head..at.head);
                 self.document(id, name, DocTrigger::Caret)
             }
             Command::DocumentationAt { tab, offset } => {
                 if let Some(effect) = self.debug_documentation(tab, offset, DocTrigger::Pointer) { return effect }
+                if let Some(effect) = self.dbt_document(tab, offset, DocTrigger::Pointer) { return effect }
                 match self.current_name_at(tab, offset, false) {
                     Some(name) => self.document(tab, name, DocTrigger::Pointer),
                     None => Effect::default(),
@@ -8286,6 +8306,7 @@ impl Session {
     /// Ask about `offset` of `doc` (a snapshot a tab holds).
     fn ask_at(&mut self, tab: TabId, offset: usize, ask: Ask) -> Effect {
         if self.state.tabs.iter().any(|t| t.id == tab && t.read_only_side().is_some()) { return Effect::default(); }
+        if let Some(effect) = self.dbt_ask(tab, offset, ask) { return effect; }
         // `this` names the class around it: land on that class's name, as IntelliJ does (JDT LS answers nothing).
         // Before any wait for the server: a busy one may not hold this text yet.
         // A newer ask supersedes a `this` parse still running.
@@ -8316,7 +8337,7 @@ impl Session {
         self.forget_semantic_messages();
         let project = self.state.project.as_ref().map_or(0, |p| p.generation());
         self.state.asking = Some(Asking { request, ask, at: Some((snapshot.source().to_owned(), offset, snapshot.key().version)), source: Some(SemanticSource::new(&snapshot)), project, remaining: 1,
-            since: self.state.semantics.now(), retrieving: None, root: None });
+            since: self.state.semantics.now(), retrieving: None, root: None, local: false });
         self.defer_semantic(tab, request, offset, ask.question(), Some(ask));
         Effect { repaint: true, copy: None, ..Effect::default() }
     }
@@ -8334,7 +8355,7 @@ impl Session {
         let source = self.state.sources.buffers.iter().filter(|(id, _)| !self.state.saved_buffer(**id)).filter_map(|(_, entry)| entry.snapshot.as_ref())
             .find(|snapshot| snapshot.key().version == doc.version() && Arc::ptr_eq(snapshot.source_meta(), doc.source_meta())).map(|snapshot| SemanticSource::new(snapshot));
         match self.state.semantics.ask(&doc, offset, request, ask.question()) {
-            Ok(()) => self.state.asking = Some(Asking { request, ask, at: Some((doc.source().to_owned(), offset, doc.version())), source, project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None }),
+            Ok(()) => self.state.asking = Some(Asking { request, ask, at: Some((doc.source().to_owned(), offset, doc.version())), source, project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None, local: false }),
             Err(why) => {
                 self.state.asking = None;
                 self.state.messages.push(format!("{}: {why}", ask.label()));
@@ -8557,7 +8578,7 @@ impl Session {
         let project = self.state.project.as_ref().map(|p| (p.generation(), p.root().to_owned()));
         match self.state.semantics.symbols(&query, request, project.as_ref().map(|(_, r)| r.as_path())) {
             Ok(asked) => {
-                self.state.asking = Some(Asking { request, ask: Ask::Symbols, at: None, source: None, project: project.as_ref().map_or(0, |(g, _)| *g), remaining: asked.len(), since: self.state.semantics.now(), retrieving: None, root: None });
+                self.state.asking = Some(Asking { request, ask: Ask::Symbols, at: None, source: None, project: project.as_ref().map_or(0, |(g, _)| *g), remaining: asked.len(), since: self.state.semantics.now(), retrieving: None, root: None, local: false });
                 self.search_seq += 1;
                 let id = self.search_seq;
                 self.search_latest.store(id, Ordering::Relaxed);
@@ -8786,7 +8807,7 @@ impl Session {
             ResultSlot::Validate => fence.project == project && fence.request == open && fence.stage == ResultStage::Validate
                 && state.results.as_ref().is_some_and(|r| Some(r.id) == fence.result_set && fence.node.is_some_and(|i| i < r.hits.len())),
             ResultSlot::Index => fence.project == state.project.as_ref().map_or(0, |p| p.generation())
-                && state.asking.as_ref().is_some_and(|a| a.request == fence.request && a.ask.indexed() && a.project == fence.project),
+                && state.asking.as_ref().is_some_and(|a| a.request == fence.request && a.indexed() && a.project == fence.project),
             ResultSlot::Semantic { server, lane } => {
                 if fence.project != state.project.as_ref().map_or(0, |p| p.generation()) || !state.semantics.can_ask(server) { return false; }
                 if fence.source.as_ref().is_some_and(|source| !state.sources.buffers.get(&source.key.buffer).and_then(|entry| entry.snapshot.as_ref()).is_some_and(|snapshot| source.matches(snapshot))) { return false; }
@@ -9641,6 +9662,7 @@ impl Session {
                 Effect { repaint, copy: None, ..Effect::default() }
             }
             Completion::LinkHeadings { request, headings } => self.link_headings(request, headings),
+            Completion::Dbt { request, reply } => self.dbt_reply(request, reply),
             Completion::PlacesChecked { generation, missing } => {
                 if self.project_generation.load(Ordering::Relaxed) != generation {
                     return Effect::default(); // a replaced root's
@@ -10092,7 +10114,7 @@ impl Session {
                         semantics::Status::Missing(w) | semantics::Status::Failed(w) => Some(w),
                         semantics::Status::Restricted(_) => Some(semantics::provider::RESTRICTED.to_owned()),
                         _ => None,
-                    }) && self.state.asking.as_ref().is_some_and(|a| a.ask != Ask::Symbols && !a.ask.indexed())
+                    }) && self.state.asking.as_ref().is_some_and(|a| a.ask != Ask::Symbols && !a.indexed())
                     {
                         let label = self.state.asking.as_ref().map_or("Definition", |a| a.ask.label());
                         self.state.asking = None;
@@ -10152,7 +10174,7 @@ impl Session {
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::Targets { request, session, provider, origin, indexing, targets } => {
-                let index = self.state.asking.as_ref().is_some_and(|a| a.request == request && a.ask.indexed());
+                let index = self.state.asking.as_ref().is_some_and(|a| a.request == request && a.indexed());
                 if !index && !self.state.semantics.can_ask(session) {
                     return self.answered(request); // its server was stopped or replaced meanwhile: one answer fewer
                 }
@@ -10526,7 +10548,7 @@ impl Session {
         let project = self.state.project.as_ref().map_or(0, |p| p.generation());
         // Asked at the declaration's name: the list is named after it, and Rerun asks there again.
         self.state.asking = Some(Asking { request, ask, at: Some((snapshot.source().to_owned(), name.start, snapshot.key().version)), source: Some(SemanticSource::new(&snapshot)),
-            project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None });
+            project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None, local: false });
         let locations: Vec<serde_json::Value> = found.iter().map(|(path, i)| {
             let column = i.decl.name_range.start - i.line_start;
             let width = if i.decl.kind == highlight::DeclKind::Impl { 0 } else { i.decl.name_range.len() as u32 };
@@ -10799,7 +10821,7 @@ impl Session {
             let request = self.semantic_seq;
             let target = semantics::VirtualTarget { source, range: serde_json::Value::Null };
             match self.state.semantics.retrieve(&target.source, request) {
-                Ok(()) => self.state.asking = Some(Asking { request, ask: Ask::Definition, at: None, source: None, project: self.project_generation.load(Ordering::Relaxed), remaining: 1, since: std::time::Instant::now(), retrieving: Some(target), root: None }),
+                Ok(()) => self.state.asking = Some(Asking { request, ask: Ask::Definition, at: None, source: None, project: self.project_generation.load(Ordering::Relaxed), remaining: 1, since: std::time::Instant::now(), retrieving: Some(target), root: None, local: false }),
                 Err(why) => { self.state.asking = None; self.state.messages.push(format!("Library source unavailable: {why}")); }
             }
             return Effect { repaint: true, copy: None, ..Effect::default() };

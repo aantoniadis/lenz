@@ -36,6 +36,7 @@
 //! | Dockerfile | [tree-sitter-containerfile 0.9.2](https://github.com/wharflab/tree-sitter-containerfile) | MIT | bundled |
 //! | Makefile | [tree-sitter-make 1.1.1](https://github.com/tree-sitter-grammars/tree-sitter-make) | MIT | bundled |
 //! | XML | `xml-rs 0.8.29` validator and [`xml`] lexer | MIT | local |
+//! | Jinja in SQL (dbt) | none: [`crate::jinja`]'s lexer | — | — |
 //! | Environment files | none: [`env`]'s line lexer | — | — |
 //!
 //! Kotlin uses ast-grep's maintained fork of fwcd's grammar because `tree-sitter-kotlin` (0.3.8)
@@ -52,6 +53,7 @@ use tree_sitter::{ParseOptions, Parser, Query, QueryCursor, QueryCursorOptions, 
 
 mod blood_tests;
 mod env;
+mod jinja;
 mod markdown;
 mod json;
 mod xml;
@@ -663,13 +665,21 @@ fn parse_bounded(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
     if lang == Language::Yaml && let Some(found) = yaml_erb::parse(text, current, want, |l, t, w| parse_grammar(l, t, current, w)) {
         return found;
     }
+    // SQL written with Jinja (dbt models): its tags masked for the grammar and painted from their own tokens.
+    if lang == Language::Sql && let Some(found) = jinja::parse(text, current, want, |l, t, w| parse_grammar(l, t, current, w)) {
+        return found;
+    }
     if lang == Language::Rattle { return rattle::parse(text, |t| parse_grammar(lang, t, current, want)) }
     parse_grammar(lang, text, current, want)
 }
 
 /// What the grammar of `lang` reads for `text`, byte for byte as long.
 fn grammar_text(lang: Language, text: &str) -> std::borrow::Cow<'_, str> {
-    if lang == Language::Rattle { rattle::mask(text).text.into() } else { text.into() }
+    match lang {
+        Language::Rattle => rattle::mask(text).text.into(),
+        Language::Sql => crate::jinja::sql_masked(text).map_or_else(|| text.into(), Into::into),
+        _ => text.into(),
+    }
 }
 
 /// [`parse_now`] for the text as it is.

@@ -1,0 +1,173 @@
+use super::*;
+
+/// Text with `|` at the caret.
+fn caret(text: &str) -> (String, usize) { let at = text.find('|').unwrap(); (text.replacen('|', "", 1), at) }
+fn at(text: &str, syntax: Syntax) -> Option<(Mention, String)> {
+    let (text, at) = caret(text);
+    mention_at(&text, at, syntax).map(|(m, r)| (m, text[r].to_owned()))
+}
+fn wants(text: &str, syntax: Syntax) -> Option<(String, Wanted)> {
+    let (text, at) = caret(text);
+    completing(&text, at, syntax).map(|(from, wanted)| (text[from..at].to_owned(), wanted))
+}
+fn reference(name: &str) -> Mention { Mention::Ref { package: None, name: name.into(), version: None } }
+fn call(package: Option<&str>, name: &str) -> Mention { Mention::Macro { package: package.map(Into::into), name: name.into() } }
+
+#[test]
+fn the_name_at_the_caret() {
+    let orders = Some((reference("orders"), "orders".to_owned()));
+    for text in ["from {{ ref('or|ders') }}", "from {{ r|ef('orders') }}", "from {{ ref('orders'|) }}", "from {{- ref( \"orders|\" ) -}}", "{% set o = ref('|orders') %}"] {
+        assert_eq!(at(text, Syntax::Sql), orders, "{text}");
+    }
+    assert_eq!(at("{{ ref('shop', 'or|ders', v=2) }}", Syntax::Sql).unwrap().0, Mention::Ref { package: Some("shop".into()), name: "orders".into(), version: Some("2".into()) });
+    assert_eq!(at("{{ source('raw', 'o|rders') }}", Syntax::Sql).unwrap(), (Mention::Source { source: "raw".into(), table: "orders".into() }, "orders".into()));
+    assert_eq!(at("{{ cen|ts('amount') }}", Syntax::Sql).unwrap(), (call(None, "cents"), "cents".into()));
+    assert_eq!(at("{{ dbt_ut|ils.star(from=ref('a')) }}", Syntax::Sql).unwrap(), (call(Some("dbt_utils"), "star"), "star".into()));
+    assert_eq!(at("{{ dbt_utils.star(from=ref('|a')) }}", Syntax::Sql).unwrap().0, reference("a"));
+    assert_eq!(at("{% macro ce|nts(column) %}", Syntax::Sql).unwrap().0, call(None, "cents"));
+    assert_eq!(at("{% snapshot or|ders_history %}", Syntax::Sql).unwrap().0, reference("orders_history"));
+    for text in ["select or|ders from x", "-- ref('or|ders')", "{# ref('or|ders') #}", "{{ this.i|d }}", "{{ ref('') }}|", "{{ ref(na|me) }}"] { assert_eq!(at(text, Syntax::Sql), None, "{text}"); }
+    for text in ["      to: ref('or|ders')", "  relation: \"{{ ref('or|ders') }}\""] { assert_eq!(at(text, Syntax::Yaml), orders, "{text}"); }
+    for text in ["# ref('or|ders')", "x: my_ref('or|ders')", "name: or|ders"] { assert_eq!(at(text, Syntax::Yaml), None, "{text}"); }
+}
+
+#[test]
+fn what_is_being_typed() {
+    let nodes = |word: &str| Some((word.to_owned(), Wanted::Nodes(None)));
+    assert_eq!(wants("from {{ ref('|", Syntax::Sql), nodes(""));
+    assert_eq!(wants("from {{ ref('st|') }} join {{ ref('b') }}", Syntax::Sql), nodes("st"));
+    assert_eq!(wants("from {{ ref(\"stg|\nwhere x = '1'", Syntax::Sql), nodes("stg"));
+    assert_eq!(wants("{{ ref('shop', 'o|') }}", Syntax::Sql), Some(("o".into(), Wanted::Nodes(Some("shop".into())))));
+    assert_eq!(wants("{{ source('|') }}", Syntax::Sql), Some(("".into(), Wanted::Sources)));
+    assert_eq!(wants("{{ source('raw', 'o|') }}", Syntax::Sql), Some(("o".into(), Wanted::Tables("raw".into()))));
+    assert_eq!(wants("select {{ ce|", Syntax::Sql), Some(("ce".into(), Wanted::Macros(None))));
+    assert_eq!(wants("select {{ | }}", Syntax::Sql), Some(("".into(), Wanted::Macros(None))));
+    assert_eq!(wants("select {{ dbt_utils.| }}", Syntax::Sql), Some(("".into(), Wanted::Macros(Some("dbt_utils".into())))));
+    assert_eq!(wants("{% if is_i|", Syntax::Sql), Some(("is_i".into(), Wanted::Macros(None))));
+    for text in ["{# ref('| #}", "{% macro na|", "{{ var('x|') }}", "{% i|", "{{ ref('a')| }}"] {
+        assert!(matches!(wants(text, Syntax::Sql), Some((_, Wanted::Nothing))), "{text}: {:?}", wants(text, Syntax::Sql));
+    }
+    for text in ["select | from x", "{{ ref('a') }} | where", "select '{'|"] { assert_eq!(wants(text, Syntax::Sql), None, "{text}"); }
+    assert_eq!(wants("  to: ref('o|", Syntax::Yaml), nodes("o"));
+    assert_eq!(wants("  name: o|", Syntax::Yaml), None);
+}
+
+fn write(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+fn shop() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[
+        ("dbt_project.yml", "name: shop\nversion: '1.0'\nmodel-paths: [models]\n"),
+        ("seeds/raw_orders.csv", "id\n1\n"),
+        ("models/staging/stg_orders.sql", "select {{ cents('amount') }} from {{ ref('raw_orders') }} union all select 1 from {{ source('raw', 'payments') }}\n"),
+        ("models/orders.sql", "{{ config(materialized='table') }}\nselect * from {{ ref('stg_orders') }} join {{ ref('dim') }} using (id) join {{ ref('dim', v=1) }} using (id)\n"),
+        ("models/scores.py", "def model(dbt, session):\n    return dbt.ref('orders')\n"),
+        ("models/dim_v1.sql", "select 1"), ("models/dim.sql", "select 2"), ("models/dim_old.sql", "select 0"),
+        ("models/schema.yml", "models:\n  - name: orders\n    description: One row per order\n    columns:\n      - name: id\n        data_type: integer\n        description: The key\n  - name: dim\n    versions:\n      - v: 1\n      - v: 2\n      - v: 0\n        defined_in: dim_old\n  - name: x\n    data_tests:\n      - relationships:\n          to: ref('orders')\nsources:\n  - name: raw\n    tables:\n      - name: payments\n        description: Card payments\n"),
+        ("snapshots/history.sql", "{% snapshot orders_history %}\nselect * from {{ ref('orders') }}\n{% endsnapshot %}\n"),
+        ("snapshots/yaml.yml", "snapshots:\n  - name: dim_history\n    relation: ref('dim')\n"),
+        ("macros/money.sql", "{% macro cents(column, places=2) -%}\n  round({{ column }} / 100.0, {{ places }})\n{%- endmacro %}\n{% macro both() %}{{ cents('a') }}{{ util.star() }}{% endmacro %}\n"),
+        ("tests/generic/positive.sql", "{% test positive(model, column_name) %}select 1{% endtest %}"),
+        ("dbt_packages/util/dbt_project.yml", "name: util\n"),
+        ("dbt_packages/util/macros/star.sql", "{% macro star() %}*{% endmacro %}\n{% macro inner() %}{{ star() }}{% endmacro %}"),
+        ("dbt_packages/util/models/calendar.sql", "select 1"),
+    ]);
+    dir
+}
+
+fn read_with(root: &Path, open: &HashMap<PathBuf, String>, cache: &mut Cache) -> Project { Project::read(root, root, open, cache, &|| true).unwrap() }
+
+fn leads(p: &Project, root: &Path, mention: &Mention, file: &str) -> Option<(String, Place)> {
+    p.definition(mention, &root.join(file)).map(|t| (t.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), t.place))
+}
+
+#[test]
+fn definitions_versions_packages_and_yaml_snapshots() {
+    let dir = shop();
+    let root = dir.path();
+    let p = read_with(root, &HashMap::new(), &mut Cache::default());
+    let file = |m: &Mention| leads(&p, root, m, "models/orders.sql").map(|(path, _)| path);
+    let versioned = |v: &str| Mention::Ref { package: None, name: "dim".into(), version: Some(v.into()) };
+    for (mention, path) in [
+        (reference("stg_orders"), "models/staging/stg_orders.sql"), (reference("raw_orders"), "seeds/raw_orders.csv"), (reference("scores"), "models/scores.py"),
+        (reference("calendar"), "dbt_packages/util/models/calendar.sql"), (reference("orders_history"), "snapshots/history.sql"), (reference("dim_history"), "snapshots/yaml.yml"),
+        // The latest version may be in the file without a version.
+        (reference("dim"), "models/dim.sql"), (versioned("1"), "models/dim_v1.sql"), (versioned("2"), "models/dim.sql"), (versioned("0"), "models/dim_old.sql"),
+        (call(Some("util"), "star"), "dbt_packages/util/macros/star.sql"),
+        (Mention::Source { source: "raw".into(), table: "payments".into() }, "models/schema.yml"),
+    ] { assert_eq!(file(&mention).as_deref(), Some(path), "{mention:?}"); }
+    for missing in [reference("nope"), versioned("9"), call(None, "star"), call(Some("other"), "star"), Mention::Ref { package: Some("util".into()), name: "orders".into(), version: None }] {
+        assert_eq!(file(&missing), None, "{missing:?}");
+    }
+    assert_eq!(leads(&p, root, &call(None, "cents"), "models/orders.sql").unwrap().1, Place { line: 0, start: 9, end: 14 });
+    assert_eq!(leads(&p, root, &call(None, "star"), "dbt_packages/util/macros/star.sql").unwrap().0, "dbt_packages/util/macros/star.sql", "a package calls its own macro by its name");
+}
+
+#[test]
+fn usages_documentation_and_suggestions() {
+    let dir = shop();
+    let root = dir.path();
+    let p = read_with(root, &HashMap::new(), &mut Cache::default());
+    let from = root.join("models/orders.sql");
+    let usages = |m: &Mention| { let mut v: Vec<String> = p.usages(m, &from, &|| true).unwrap().into_iter().map(|t| format!("{}:{}", t.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), t.place.line)).collect(); v.sort(); v };
+    assert_eq!(usages(&reference("orders")), ["models/schema.yml:16", "snapshots/history.sql:1"]);
+    assert_eq!(usages(&reference("dim")), ["models/orders.sql:1", "snapshots/yaml.yml:2"], "not the pinned version");
+    assert_eq!(usages(&call(None, "cents")), ["macros/money.sql:3", "models/staging/stg_orders.sql:0"]);
+    assert_eq!(usages(&call(Some("util"), "star")), ["dbt_packages/util/macros/star.sql:1", "macros/money.sql:3"]);
+    assert_eq!(p.usages(&reference("orders"), &from, &|| false), None, "superseded");
+
+    let docs = p.documentation(&reference("orders"), &from).unwrap();
+    for part in ["**orders** · model", "`models", "One row per order", "- `id` *integer*: The key"] { assert!(docs.contains(part), "{part}: {docs}"); }
+    assert!(p.documentation(&call(None, "cents"), &from).unwrap().contains("cents(column, places=2)"));
+    assert!(p.documentation(&Mention::Source { source: "raw".into(), table: "payments".into() }, &from).unwrap().contains("Card payments"));
+    assert!(p.documentation(&call(None, "is_incremental"), &from).unwrap().contains("incremental"));
+    assert_eq!(p.documentation(&reference("nope"), &from), None);
+
+    let names = |w: Wanted| p.suggestions(&w, &from).into_iter().map(|i| i.name).collect::<Vec<_>>();
+    assert_eq!(names(Wanted::Nodes(None)), ["calendar", "dim", "dim_history", "orders_history", "raw_orders", "scores", "stg_orders"], "not the model itself, each name once");
+    assert_eq!(names(Wanted::Nodes(Some("util".into()))), ["calendar"]);
+    assert_eq!((names(Wanted::Sources), names(Wanted::Tables("raw".into()))), (vec!["raw".to_owned()], vec!["payments".to_owned()]));
+    assert_eq!(names(Wanted::Macros(Some("util".into()))), ["inner", "star"]);
+    let macros = names(Wanted::Macros(None));
+    assert!(["both", "cents", "config", "ref", "util"].iter().all(|n| macros.iter().any(|m| m == n)) && !macros.iter().any(|m| m.contains("positive") || m == "star"), "{macros:?}");
+}
+
+#[test]
+fn drafts_changes_and_files_outside() {
+    let dir = shop();
+    let root = &dir.path().join("inner");
+    write(root, &[("dbt_project.yml", "name: inner\nmodel-paths: ['../models', 'm']\nmacro-paths: ['macros']\n"), ("m/a.sql", "select 1"), ("macros/one.sql", "{% macro one() %}{% endmacro %}")]);
+    let mut cache = Cache::default();
+    let p = read_with(root, &HashMap::new(), &mut cache);
+    assert!(p.definition(&reference("orders"), root).is_none(), "a folder outside the opened one is not read");
+    assert!(p.definition(&reference("a"), root).is_some() && p.definition(&call(None, "one"), root).is_some());
+    // An unsaved draft is read as it stands; a changed file again; an unchanged one not.
+    let one = root.join("macros/one.sql");
+    let kept = cache.files[&one].1.clone();
+    let p = read_with(root, &HashMap::from([(one.clone(), "\n{% macro two() %}{% endmacro %}".to_owned())]), &mut cache);
+    assert_eq!(p.definition(&call(None, "two"), root).unwrap().place.line, 1);
+    read_with(root, &HashMap::new(), &mut cache);
+    assert!(Arc::ptr_eq(&kept, &cache.files[&one].1));
+    std::fs::write(&one, "{% macro three() %}{% endmacro %}").unwrap();
+    std::fs::remove_file(root.join("m/a.sql")).unwrap();
+    let p = read_with(root, &HashMap::new(), &mut cache);
+    assert!(p.definition(&call(None, "three"), root).is_some() && p.definition(&call(None, "one"), root).is_none() && p.definition(&reference("a"), root).is_none());
+    assert!(Project::read(root, root, &HashMap::new(), &mut cache, &|| false).is_none());
+    assert!(Project::read(&root.join("m"), root, &HashMap::new(), &mut cache, &|| true).is_none(), "no project there");
+}
+
+#[test]
+fn a_name_over_lines_and_empty_files_have_places() {
+    for text in ["", "{{", "{% macro %}", "{{ ref('a\nb') }}", "{{ ref('é') }}", "{% macro é() %}", "{{ ref(\"", "{{ ref('') }}"] {
+        for path in ["a.sql", "a.yml"] { facts(Path::new(path), text); }
+        for at in (0..=text.len()).filter(|i| text.is_char_boundary(*i)) {
+            for syntax in [Syntax::Sql, Syntax::Yaml] { mention_at(text, at, syntax); completing(text, at, syntax); }
+        }
+    }
+}

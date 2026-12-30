@@ -114,9 +114,9 @@ pub(super) fn parse(text: &str, current: &dyn Fn() -> bool, want: Want, grammar:
     Some(Some(syntax))
 }
 
-/// Each line's YAML spans with the tags taken out, and the tags painted in: delimiters as tags, a comment's text as
+/// Each line's outer spans (YAML's here, SQL's around Jinja) with the tags taken out, and the tags painted in: delimiters as tags, a comment's text as
 /// a comment, code as the Ruby grammar painted it.
-fn merge(text: &str, yaml: &Parsed, ruby: Option<&Parsed>, tags: &[Tag]) -> Parsed {
+pub(super) fn merge(text: &str, yaml: &Parsed, ruby: Option<&Parsed>, tags: &[Tag]) -> Parsed {
     let starts = crate::lines::line_starts(text);
     let n = yaml.offsets.len().saturating_sub(1);
     let mut out = Parsed { offsets: Vec::with_capacity(n + 1), spans: Vec::new(), limited: yaml.limited };
