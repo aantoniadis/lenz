@@ -25,12 +25,15 @@ fn filtered(root: &Path, text: &str, filter: Option<&str>) -> Vec<Event> {
     bytes(root, text.replace("ROOT", root.to_str().unwrap()).as_bytes(), filter)
 }
 
-fn bytes(root: &Path, text: &[u8], filter: Option<&str>) -> Vec<Event> {
+fn bytes(root: &Path, text: &[u8], filter: Option<&str>) -> Vec<Event> { with(root, text, filter, None) }
+
+/// The same in `locale`, or in that of the tests.
+fn with(root: &Path, text: &[u8], filter: Option<&str>, locale: Option<&str>) -> Vec<Event> {
     std::fs::create_dir_all(root.join("test")).unwrap();
     std::fs::write(root.join("test/cart.bats"), CART).unwrap();
     let file = root.join("report.jsonl");
     let _ = std::fs::remove_file(&file);
-    let mut bash = Command::new("bash").arg("-c").arg(BATS.1).current_dir(root).env("LENZ_TEST_REPORT", &file).env_remove("BATS_CWD").envs(filter.map(|f| ("LENZ_BATS_FILTER", f))).stdin(Stdio::piped()).spawn().unwrap();
+    let mut bash = Command::new("bash").arg("-c").arg(BATS.1).current_dir(root).env("LENZ_TEST_REPORT", &file).env_remove("BATS_CWD").envs(filter.map(|f| ("LENZ_BATS_FILTER", f))).envs(locale.map(|l| ("LC_ALL", l))).stdin(Stdio::piped()).spawn().unwrap();
     bash.stdin.take().unwrap().write_all(text).unwrap();
     assert!(bash.wait().unwrap().success());
     let mut reader = Reader::new(file);
@@ -85,8 +88,13 @@ fn long_and_coloured_output_is_read_at_once() {
     let root = d.path().canonicalize().unwrap();
     let began = std::time::Instant::now();
     let failed = |said: &str| examples(read(&root, &format!("1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\nnot ok 1 adds two prices\n{said}"))).remove(0).message.unwrap();
-    let line = failed(&format!("# \u{1b}[1m{}\n# after\n", "é".repeat(100_000)));
-    assert!(line.starts_with("\u{1b}[1mé") && (60_000..70_000).contains(&line.chars().count()), "{}", line.len());
+    // Bash counts characters or, as in a session without a language, bytes.
+    let long = format!("1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\nnot ok 1 adds two prices\n# \u{1b}[1m{}\n# after\n", "é".repeat(100_000)).replace("ROOT", root.to_str().unwrap());
+    let characters: fn(&str) -> usize = |l| l.chars().count();
+    for (locale, length) in [(if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" }, characters), ("C", str::len)] {
+        let line = examples(with(&root, long.as_bytes(), None, Some(locale))).remove(0).message.unwrap();
+        assert!(line.starts_with("\u{1b}[1mé") && (60_000..70_000).contains(&length(&line)), "{locale}: {}", line.len());
+    }
     let many = failed(&"# \u{1b}[31mred\u{1b}[0m\u{7f}\u{1}\n".repeat(3_000));
     assert!(many.starts_with("\u{1b}[31mred\u{1b}[0m\u{7f}\u{1}\n\u{1b}[31m"));
     // Bytes that are no text do not lose a result.

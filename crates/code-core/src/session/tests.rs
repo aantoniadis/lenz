@@ -10966,10 +10966,10 @@ fn lenz_reader_folders_move_to_lenz_code_once_and_never_lose_settings() {
     // The old one cannot be moved: it stays in use.
     let base = d.path().join("locked");
     std::fs::create_dir_all(base.join("lenz-reader")).unwrap();
-    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let kept = super::code_folder(&base);
-    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(kept, base.join("lenz-reader"));
+    // A link to nothing has the new name: unlike permissions, that stops root too.
+    std::os::unix::fs::symlink(base.join("none"), base.join("lenz-code")).unwrap();
+    assert_eq!(super::code_folder(&base), base.join("lenz-reader"));
+    assert!(base.join("lenz-reader").is_dir());
 }
 
 mod workspace_edit;
