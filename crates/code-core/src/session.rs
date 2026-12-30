@@ -12529,7 +12529,7 @@ impl Session {
         if self.state.comparison.is_some() { return false; }
         if self.restore_workspace { return false; } // A directory closed before its state arrived keeps the saved workspace.
         let Some(project) = &self.state.project else { return false };
-        let tabs: Vec<_> = self.state.tabs.iter().filter(|t| t.is_file()).take(crate::workspace::MAX_TABS).collect();
+        let tabs: Vec<_> = self.state.tabs.iter().filter(|t| t.is_file() && !self.passing(t)).take(crate::workspace::MAX_TABS).collect();
         let index = |id| tabs.iter().position(|t| Some(t.id) == id);
         let workspace = crate::workspace::Workspace {
             active: index(self.state.active.map(|id| self.code_tab(id))), other: index(self.state.other.map(|id| self.code_tab(id))), focused: self.state.focused,
@@ -12543,11 +12543,14 @@ impl Session {
         true
     }
 
+    /// Whether `tab` shows a result, which goes with the session: a canvas, or a file made for it alone.
+    fn passing(&self, tab: &Tab) -> bool { tab.is_canvas() || self.test_runs.holds(&tab.source) }
+
     /// Tab `id`, or for a result, which is not restored, the tab it was asked in.
     fn code_tab(&self, id: TabId) -> TabId {
-        let Some(at) = self.state.tabs.iter().position(|t| t.id == id && t.is_canvas()) else { return id };
+        let Some(at) = self.state.tabs.iter().position(|t| t.id == id && self.passing(t)) else { return id };
         let pane = self.state.tabs.get(at).map(|t| t.pane);
-        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane && !t.is_canvas()).map_or(id, |t| t.id)
+        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane && !self.passing(t)).map_or(id, |t| t.id)
     }
 
     fn apply_workspace(&mut self, mut saved: crate::workspace::Workspace) {

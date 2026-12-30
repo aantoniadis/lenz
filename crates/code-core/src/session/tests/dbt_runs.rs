@@ -188,6 +188,25 @@ fn a_run_has_its_target_and_work_behind_the_editor_stops() {
 }
 
 #[test]
+fn the_table_beside_a_model_is_not_opened_in_the_next_session() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project(d.path(), true);
+    stand_in(&d.path().join("work"), "echo '[{\"id\": 1}]'");
+    s.dispatch(Command::Dbt(DbtCommand::Here(DbtAct::Rows)));
+    slow(&mut s, "the table", |s| s.state().shown(1).is_some_and(|t| t.title() == "orders (dev).csv"));
+    s.dispatch(Command::FocusPane(1));
+    s.checkpoint_workspace();
+    let saved = s.state().places.workspace.clone().unwrap();
+    assert_eq!(saved.tabs.iter().map(|t| t.path.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["orders.sql"]);
+    // Asked again, the open table is read again.
+    stand_in(&d.path().join("work"), "echo '[{\"id\": 1}, {\"id\": 2}]'");
+    s.dispatch(Command::FocusPane(0));
+    s.dispatch(Command::Dbt(DbtCommand::Here(DbtAct::Rows)));
+    slow(&mut s, "the new rows", |s| beside(s).1.lines().count() == 3);
+    assert_eq!(s.state().tabs().iter().filter(|t| t.title() == "orders (dev).csv").count(), 1);
+}
+
+#[test]
 fn a_model_shows_what_it_needs_and_what_uses_it() {
     let d = tempfile::tempdir().unwrap();
     let mut s = project(d.path(), false);

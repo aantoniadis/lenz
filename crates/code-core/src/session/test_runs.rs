@@ -235,6 +235,9 @@ impl TestRuns {
         match &self.last { Some(Last::Configuration(c)) => Some(c), _ => None }
     }
 
+    /// Whether the file at `path` is one of this session's own, which go with it.
+    pub(super) fn holds(&self, path: &Path) -> bool { self.dir.as_ref().is_some_and(|dir| path.starts_with(&dir.0)) }
+
     /// The private folder, made when first needed.
     pub(super) fn private_dir(&mut self) -> std::io::Result<PathBuf> {
         if let Some(dir) = &self.dir { return Ok(dir.0.clone()); }
