@@ -68,6 +68,11 @@ pub(crate) struct Diagramming {
     pub(crate) waiting: usize,
     pub(crate) tables: Vec<Arc<TableInfo>>,
     pub(crate) title: String,
+    /// The connection, by id and kind, how many tables are read, and what to say of those left out.
+    pub(crate) connection: String,
+    pub(crate) kind: crate::connections::Kind,
+    pub(crate) total: usize,
+    pub(crate) note: String,
 }
 
 /// A side of a data compare: its link, its export, the file written, how it went (rows or why not) and its
@@ -79,8 +84,8 @@ pub(crate) struct DataCompare {
     pub(crate) sides: Vec<Side>,
 }
 
-/// The most tables a schema diagram describes.
-pub const DIAGRAM_TABLES: usize = 60;
+/// The most tables a schema diagram describes: each is read on its own.
+pub const DIAGRAM_TABLES: usize = 300;
 
 /// Edits being applied, a statement at a time.
 pub(crate) struct Applying {
@@ -282,6 +287,7 @@ impl Sql {
                 if self.data_compare.is_some() { return Err("A data compare is on its way"); }
                 Ok(())
             }
+            Command::SchemaDiagram if self.diagram().is_some() => Ok(()),
             Command::SchemaDiagram => {
                 let c = self.target(editor).ok_or("Select a connection in the Database panel first")?;
                 match self.links.iter().find(|l| l.connection.id == c.id) {
@@ -470,7 +476,8 @@ impl Sql {
             }
             Command::CancelSession | Command::TerminateSession => self.session_action(command == Command::TerminateSession),
             Command::CompareData => self.dialog = Some(Dialog::Pick(crate::Pick { kind: crate::PickKind::CompareData, selected: 0, filter: String::new() })),
-            Command::SchemaDiagram => self.start_diagram(editor.session()),
+            // Again closes the one in front.
+            Command::SchemaDiagram if !self.hide_diagram() => self.start_diagram(editor.session()),
             _ => {}
         }
     }

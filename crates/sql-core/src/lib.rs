@@ -28,6 +28,7 @@ pub mod agent;
 #[path = "agent_none.rs"]
 mod agent;
 pub mod db;
+pub mod diagram;
 pub mod duckdb;
 pub mod export;
 mod extras;
@@ -553,8 +554,10 @@ pub enum Command {
     TerminateSession,
     /// Compare the selected panel table's rows with the same table on another connection, in Lenz Diff.
     CompareData,
-    /// The target connection's tables and the foreign keys between them, as a diagram.
+    /// The target connection's tables and the foreign keys between them, as a diagram; again closes it.
     SchemaDiagram,
+    /// What the schema diagram in front does.
+    Diagram(diagram::Do),
 }
 
 /// The most text a dialog highlights ([`Sql::highlight`]).
@@ -639,6 +642,7 @@ pub fn menu_group(command: &Command) -> &'static str {
             | Command::ReadOnly | Command::Commit | Command::Rollback | Command::Reload => "Connections",
         Command::History | Command::Snippets | Command::SaveSnippet | Command::SaveChart | Command::DeleteChart | Command::Dash(dash::Dash::AddTo | dash::Dash::New | dash::Dash::Delete) => "Library",
         Command::Dash(_) => "Dashboard",
+        Command::Diagram(_) => "Schema Diagram",
         Command::ShowAnswer | Command::AboutAnswer | Command::StopAgentQuery | Command::AgentRows | Command::AllowFolder | Command::AgentConnections | Command::ToggleAgentConnection | Command::AskAgent | Command::DropAbout => "Agents",
         Command::About | Command::Quit => "Lenz SQL",
         _ => "Results",
@@ -838,6 +842,7 @@ impl Command {
             Command::TerminateSession => "End Session…",
             Command::CompareData => "Compare Data…",
             Command::SchemaDiagram => "Schema Diagram",
+            Command::Diagram(d) => d.label(),
         }
     }
 
@@ -894,6 +899,7 @@ impl Command {
             Command::Plan(plan::tab::Do::Text) => Some("t in the plan"),
             Command::SaveChart => Some("S on the chart"),
             Command::Dash(d) => d.key(),
+            Command::Diagram(d) => d.key(),
             _ => None,
         }
     }
@@ -953,8 +959,7 @@ pub enum Dialog {
     GridMenu { selected: usize },
     /// Text in pages (Object Details: columns, keys and indexes, DDL; a plan; pending changes), page `page` shown.
     Pages { title: String, pages: Vec<Page>, page: usize },
-    /// The tables of a schema and the foreign keys between them.
-    Diagram(Diagram),
+
     /// The menu of the panel's selected row's connection, with the row index of [`PANEL_MENU`] selected.
     RowMenu { selected: usize },
     /// The connection list, to choose one `to` use.
@@ -1013,27 +1018,7 @@ pub struct Place {
     pub waits: Option<&'static str>,
 }
 
-/// A schema's tables, each with its columns (name, type, key, reference), and its foreign keys.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Diagram {
-    pub title: String,
-    pub tables: Vec<DiagramTable>,
-    /// Foreign keys: (table, column) → (table, column), tables by their index in `tables`.
-    pub links: Vec<((usize, String), (usize, String))>,
-    /// The diagram's scroll, in tables (the terminal) or pixels (the window), set by the adapter.
-    pub selected: usize,
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiagramTable {
-    /// Its name as shown: unquoted, its schema first when it has one.
-    pub name: String,
-    /// The table, as a statement names it.
-    pub table: Option<meta::TableRef>,
-    pub view: bool,
-    /// Name, type, part of the primary key, a foreign key's column.
-    pub columns: Vec<(String, String, bool, bool)>,
-}
 
 /// The value viewer's cell: its result, fetched row and column, and how it shows the value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1229,6 +1214,8 @@ pub enum TextField {
     MenuFilter,
     /// The Database panel's filter.
     PanelFilter,
+    /// What the schema diagram finds.
+    DiagramFind,
 }
 
 /// The text field taking the keys, as both adapters draw it.
@@ -1379,6 +1366,10 @@ struct Told {
     /// The gutter controls told per file, and the count of control clicks acted on.
     runs: HashSet<PathBuf>,
     click: u64,
+    /// Whether Search Everywhere was open, what it was given, and the count of choices acted on.
+    searching: bool,
+    search: Vec<Command>,
+    action: u64,
     /// The files told to be warned about: Production connections'.
     warn: Vec<PathBuf>,
     /// The plan whose notes a file has, and the line its statement starts on.
@@ -1465,6 +1456,8 @@ pub struct Sql {
     sessions: Option<(u64, db::Table)>,
     /// A schema diagram being read.
     diagramming: Option<work::Diagramming>,
+    /// The schema diagram: in front, or as it was left.
+    diagram: Option<diagram::Diagram>,
     /// Compare Data on its way.
     data_compare: Option<work::DataCompare>,
     /// What was chosen for the last comparison, with its earlier result.
@@ -1554,7 +1547,7 @@ impl Sql {
             comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None, ai: false, terminal: false,
             #[cfg(all(feature = "ai", unix))]
             desk: agent::Desk::default(),
-            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, data_compare: None, wished: None, dash: dash::Desk::default(),
+            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None, sessions: None, diagramming: None, diagram: None, data_compare: None, wished: None, dash: dash::Desk::default(),
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -1908,7 +1901,7 @@ impl Sql {
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
             | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. } | Dialog::AgentConnections { .. } | Dialog::MatchBy { .. }
-            | Dialog::Pick(_) | Dialog::Prompt(_) | Dialog::GridMenu { .. } | Dialog::Diagram(_)));
+            | Dialog::Pick(_) | Dialog::Prompt(_) | Dialog::GridMenu { .. }));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -1919,7 +1912,7 @@ impl Sql {
             Command::MenuRun | Command::MenuPick(_) => {
                 let pick = match (command, &self.dialog) {
                     (Command::MenuPick(i), _) => *i,
-                    (_, Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
+                    (_, Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                         | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
                         | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::MatchBy { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
                     _ => 0,
@@ -1927,7 +1920,7 @@ impl Sql {
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => self.menu(editor).get(pick).map_or(Err("No such command"), |(_, ready)| *ready),
                     Some(Dialog::GridMenu { .. }) => self.grid_menu().get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
-                    Some(Dialog::Diagram(d)) => d.tables.get(pick).map(|_| ()).ok_or("No such table"),
+
                     Some(Dialog::RowMenu { .. }) => self.row_commands().get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Pick(_)) => self.pick(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.ready)).unwrap_or(Err("No such row")),
                     Some(Dialog::Prompt(p)) => match pick.checked_sub(p.fields.len()) {
@@ -2019,6 +2012,7 @@ impl Sql {
 
     /// A command's availability with no dialog open: how the command menu shows its rows.
     pub fn ready(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
+        self.diagram_gate(command)?;
         let results = self.results(editor);
         let shown = results.and_then(Results::shown);
         let runnable = || self.runnable(editor);
@@ -2208,6 +2202,7 @@ impl Sql {
                 active_file(editor).and_then(|f| self.connection_of(&f)).map(|_| ()).ok_or("This file has no connection")
             }
             Command::Dash(d) => self.dash_ready(d, editor),
+            Command::Diagram(d) => self.diagram_ready(d),
             Command::DeleteChart => {
                 let Some(panel::Item::Chart(file)) = self.panel.selected_row().map(|r| &r.item) else { return Err("Select a saved chart in the Database panel first") };
                 if !cfg!(target_os = "linux") { return Err("This platform has no trash Lenz SQL can use"); }
@@ -2341,7 +2336,7 @@ impl Sql {
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => self.menu(editor.session()).len(),
                     Some(Dialog::GridMenu { .. }) => self.grid_menu().len(),
-                    Some(Dialog::Diagram(d)) => d.tables.len(),
+
                     Some(Dialog::RowMenu { .. }) => self.row_commands().len(),
                     Some(Dialog::Pick(_)) => self.pick(editor.session()).map_or(0, |p| p.1.len()),
                     Some(Dialog::Prompt(p)) => p.fields.len() + 2,
@@ -2352,7 +2347,7 @@ impl Sql {
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
-                if let Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Diagram(Diagram { selected, .. }) | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
+                if let Some(Dialog::Commands { selected, .. } | Dialog::RowMenu { selected } | Dialog::GridMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                     | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
                     | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::AgentConnections { selected } | Dialog::MatchBy { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
                     = &mut self.dialog {
@@ -2422,13 +2417,7 @@ impl Sql {
                             return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
-                    Some(Dialog::Diagram(d)) => {
-                        // A table of the diagram opens as a table view.
-                        let table = d.tables.get(pick(d.selected)).and_then(|t| t.table.clone());
-                        if let (Some(table), Some(c)) = (table, self.target(editor.session()).cloned()) {
-                            self.open_table_view(&c.id, &table, None, editor);
-                        }
-                    }
+
                     Some(Dialog::Connections { selected, to }) => {
                         let Some(connection) = self.connections.get(pick(selected)).cloned() else { return Effect::None };
                         match to {
@@ -2729,6 +2718,7 @@ impl Sql {
             Command::SaveChart => self.ask_chart_name(editor.session()),
             Command::DeleteChart => self.delete_chart(),
             Command::Dash(d) => self.dash_run(d, editor),
+            Command::Diagram(d) => self.diagram_run(d, editor),
             Command::ShowTheseRows => self.with_shown(editor.session(), Statement::show_marked),
             Command::Diff(step) => self.diff_run(step, editor.session()),
             Command::KeepResult => {
@@ -2811,7 +2801,13 @@ impl Sql {
         self.run_pending(editor.session());
         self.deliver_insert(editor);
         self.tell_sql(editor, &open);
+        // The question about unsaved files stands over all: no list or form of Lenz SQL's holds the keys before it.
+        let asks = editor.session().close_prompt().is_some();
+        if asks { self.dialog = None; }
+        // Nor does the diagram, which covers Lenz Code's view with whatever it asks; it opens again as it was.
+        if (asks || editor.modal()) && let Some(d) = &mut self.diagram { d.front = false; }
         self.click(editor);
+        self.tell_search(editor);
         self.tell_runs(editor, &open);
         self.tell_plan(editor);
         // Production connections' open files: their tabs and the status item take the error colour.
@@ -2827,6 +2823,27 @@ impl Sql {
         self.agent_sync(editor);
         self.dash_sync(editor);
         self.tell(editor);
+    }
+
+    /// Search Everywhere, once each time it opens, gets the command menu's commands as they can run now, and the
+    /// dashboards, whose folder is not the one that is open.
+    fn tell_search(&mut self, editor: &mut dyn Editor) {
+        let state = editor.session().state();
+        let searching = state.navigation().is_some_and(|n| !n.scope.standalone());
+        if searching && !self.told.searching {
+            let menu = self.menu(editor.session());
+            let actions = menu.iter().map(|(c, ready)| code_core::host::HostAction { label: c.label(), group: menu_group(c), shortcut: c.shortcut(self.config.terminal), disabled: ready.err() }).collect();
+            self.told.search = menu.into_iter().map(|(c, _)| c).collect();
+            editor.dispatch(Code::SetHostSearch(code_core::host::HostSearch { actions, files: self.dashboards() }));
+        }
+        self.told.searching = searching;
+    }
+
+    /// The command just chosen in Search Everywhere, for the adapter to run as its menu's.
+    pub fn take_chosen(&mut self, editor: &Session) -> Option<Command> {
+        let (n, i) = editor.state().host_action().filter(|(n, _)| *n != self.told.action)?;
+        self.told.action = n;
+        self.told.search.get(i).cloned()
     }
 
     /// A click on a gutter control: an outcome shows its result tab; ▶ runs its statement.
@@ -3152,7 +3169,7 @@ impl Sql {
         let words: Vec<&str> = filter.split_whitespace().collect();
         let (first, last) = MENU.split_at(MENU.iter().position(|c| *c == Command::About).unwrap_or(MENU.len()));
         let agents = if self.ai { AGENT_MENU } else { &[] };
-        let page = if self.board(editor).is_some() { dash::MENU } else { &[] };
+        let page = if self.diagram().is_some() { diagram::MENU } else if self.board(editor).is_some() { dash::MENU } else { &[] };
         page.iter().chain(first).chain(agents).chain(last).filter(|c| { let label = c.label().to_lowercase(); words.iter().all(|w| label.contains(w)) })
             .map(|c| (c.clone(), self.ready(c, editor))).collect()
     }
@@ -3585,6 +3602,7 @@ impl Sql {
                 _ => Err("Nothing to type in here"),
             },
             Some(_) => Err("Nothing to type in here"),
+            None if let Some(d) = self.diagram() => if d.finding { Ok((TextField::DiagramFind, d.find.as_str(), true)) } else { Err("Nothing to type in here") },
             None if self.area == Area::Panel && let Some(text) = self.panel.filter() => Ok((TextField::PanelFilter, text, true)),
             None => {
                 let shown = self.results(editor).and_then(Results::shown);
@@ -3653,6 +3671,7 @@ impl Sql {
             (TextField::WritesName, Some(Dialog::AllowWrites { typed, .. })) => *typed = text,
             (TextField::HistoryFilter, Some(Dialog::History { selected, filter })) => (*filter, *selected) = (text, 0),
             (TextField::PanelFilter, None) => { self.panel.set_filter(text); self.panel_dirty = true; }
+            (TextField::DiagramFind, None) => self.set_diagram_find(text),
             (TextField::ResultFilter(_), None) => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
             (TextField::Cell(_), None) => self.with_shown(editor.session(), |s| if let Some(t) = &mut s.edits.typing { t.2 = text; }),
             (TextField::PickFilter, Some(Dialog::Pick(p))) => (p.filter, p.selected) = (text, 0),

@@ -1,6 +1,6 @@
 //! The window's controls for the command menu's filter, the grid's menu, rows added and previewed, column filters,
-//! paged dialogs, the schema diagram's canvas, result tabs' ×, the panel's title buttons, a dialog's ×, the empty
-//! pane's button and the form's logos, through clicks and keys; each new dialog drawn in a narrow window.
+//! paged dialogs, result tabs' ×, the panel's title buttons, a dialog's ×, the empty pane's button and the form's
+//! logos, through clicks and keys; each new dialog drawn in a narrow window.
 use super::*;
 
 const SHOP: &str = "create table c(id integer primary key, name text);
@@ -117,33 +117,6 @@ fn rows_insert_and_preview_and_the_toolbar_offers_allow_writes_until_writes_are_
     assert_eq!(page(&mut f), 0);
     f.v.simulate_keystrokes("2");
     assert_eq!(page(&mut f), 1);
-}
-
-#[gpui::test]
-fn the_diagrams_canvas_selects_a_table_on_a_click_and_opens_it_on_two(cx: &mut TestAppContext) {
-    let mut f = fixture(cx, Some(SHOP));
-    tables(&mut f);
-    menu(&mut f, &Command::SchemaDiagram);
-    settle(&mut f, |w, _| matches!(w.sql.dialog(), Some(Dialog::Diagram(_))));
-    let canvas = bounds(&mut f, "diagram-canvas");
-    assert!(canvas.size.height < px(400.0), "a diagram of two tables takes the room they need: {canvas:?}");
-    // The second table's box, as laid out.
-    let (d, char_w, line_h) = read(&mut f, |w, _| match w.sql.dialog() { Some(Dialog::Diagram(d)) => (d.clone(), lenz_gpui::cell_w(w.font_size), w.line_h()), _ => unreachable!() });
-    let laid = crate::diagram::layout(&d, f32::from(canvas.size.width) - 2.0 * char_w, char_w, line_h);
-    let painted = read(&mut f, |w, _| w.diagram_at.get());
-    let (x, y, bw, _) = laid.boxes[1];
-    let at = point(painted.origin.x + px(char_w + x + bw / 2.0), painted.origin.y + px(line_h * 0.5 + y + line_h * 0.6));
-    f.v.simulate_click(at, Modifiers::none());
-    assert!(matches!(dialog(&mut f), Some(Dialog::Diagram(d)) if d.selected == 1));
-    sizes(&mut f);
-    f.v.simulate_keystrokes("left");
-    assert!(matches!(dialog(&mut f), Some(Dialog::Diagram(d)) if d.selected == 0));
-    f.v.simulate_keystrokes("right enter");
-    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(Results::shown).is_some_and(|s| s.state == State::Done));
-    assert!(read(&mut f, |w, cx| w.session(cx).state().active().unwrap().source().ends_with(".tables/o.sql")));
-    // The result's tab is its table's, with a × that closes it.
-    click(&mut f, "close-result-0");
-    assert!(read(&mut f, |w, cx| w.sql.results(w.session(cx)).is_none_or(|r| r.statements.is_empty())));
 }
 
 #[gpui::test]

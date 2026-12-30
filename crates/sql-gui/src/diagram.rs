@@ -1,301 +1,629 @@
-//! The schema diagram's canvas: each table a box of its columns (a key's marked, a reference's with an arrow), laid
-//! out in a grid, and a line per foreign key from its column to the column it references, run between the boxes. The
-//! selected table is lit with the lines that touch it; a click selects a table, two open it, the wheel scrolls.
-use gpui::{Bounds, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, ScrollEvent, Window, div, point, prelude::*, px, size};
-use lenz_content::theme::{Palette, mix};
-use lenz_gpui::color;
-use sql_core::{Command, Diagram};
+//! The schema diagram, over the window's body: a heading (what it shows, the find, its buttons), the canvas, and a
+//! line on it about the table under the pointer. The core places the tables and holds the selection, the find and
+//! which tables show their columns; the window owns the zoom, the scroll, the pointer's table and a drag.
+//!
+//! The wheel scrolls and, with Ctrl, zooms at the pointer, as a pinch does; a drag moves a table, or the canvas from
+//! an empty place. A table under the pointer, else the selected one, is lit with its related tables and the links
+//! between them, and the rest is quiet. Only what the canvas shows is painted, and under a size its text reads at, a
+//! table is a block, its name on it at a size that reads wherever no other name stands.
+use gpui::{Bounds, Context, CursorStyle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent, Stateful, Window, div, point, prelude::*, px, size};
+use lenz_content::theme::{Ink, Palette, mix};
+use lenz_gpui::{cell_w, color, ui::{self, Look}};
+use sql_core::{Command, Move, TextField, dash::board::Side, diagram::{CHAR, COLUMNS, Diagram, Do, HEAD, HUES, Link, ROW, hues}};
 
-use crate::SqlWindow;
+use crate::{SqlWindow, glyphs, tip_view};
 
-/// Where each table's box goes, from the canvas's top left, the lines between them, and the room they take.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Layout {
-    /// x, y, width, height.
-    pub boxes: Vec<(f32, f32, f32, f32)>,
-    /// Each link's corners, from its column's box to the box it references; it runs only between the boxes.
-    pub links: Vec<Vec<(f32, f32)>>,
-    pub size: (f32, f32),
+pub(crate) const MIN_ZOOM: f32 = 0.05;
+const MAX_ZOOM: f32 = 2.5;
+/// The code font's size from which a table's text reads: under it a table is a block.
+const READS: f32 = 7.5;
+/// The canvas's edge left free around all tables shown at once, and under them for the line about the pointer's.
+const MARGIN: f32 = 28.0;
+const UNDER: f32 = 32.0;
+/// The key held to zoom with the wheel and to follow a reference by a click.
+const HELD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+/// The size of a block's name.
+const NAME: f32 = 10.0;
+
+/// What a held button drags, from where the pointer went down: the canvas, with its scroll then, or a table, with
+/// the pointer's place on it in units. A press that never moves is a click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    Canvas { from: Point<Pixels>, pan: (f32, f32), moved: bool },
+    Table { table: usize, from: Point<Pixels>, grab: (f32, f32), moved: bool },
 }
 
-/// The widest a box gets, in characters; longer names are cut.
-const BOX_CHARS: usize = 44;
-
-/// A box's characters: its widest row (a column's mark, name and type, or the table's name), within bounds.
-fn box_chars(t: &sql_core::DiagramTable) -> usize {
-    t.columns.iter().map(|(name, ty, ..)| name.chars().count() + ty.chars().count() + 5)
-        .chain([t.name.chars().count() + 2 + if t.view { 7 } else { 0 }]).max().unwrap_or(14).clamp(14, BOX_CHARS)
+/// What of a table is under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hit {
+    Table(usize),
+    /// Its heading's arrow, which shows or hides its columns.
+    Fold(usize),
+    /// A column that references another table: the table, and the link.
+    Reference(usize, usize),
 }
 
-/// The middle of a box's row for `column`, from the box's top; its header's when the column is not there.
-fn row_middle(t: &sql_core::DiagramTable, column: &str, line_h: f32) -> f32 {
-    t.columns.iter().position(|c| c.0 == column).map_or(line_h * 0.625, |n| line_h * (n as f32 + 1.75))
+impl Hit {
+    fn table(self) -> usize { match self { Hit::Table(i) | Hit::Fold(i) | Hit::Reference(i, _) => i } }
 }
 
-/// The boxes in a grid, left to right and as many beside each other as fit in `width`: a column as wide as its widest
-/// box and a row as tall as its tallest, so the gaps between them are clear all the way through for the links.
-pub(crate) fn layout(d: &Diagram, width: f32, char_w: f32, line_h: f32) -> Layout {
-    let (gap_x, gap_y) = (char_w * 8.0, line_h * 1.5);
-    let sizes: Vec<(f32, f32)> = d.tables.iter().map(|t| (box_chars(t) as f32 * char_w + 2.0 * char_w, line_h * (t.columns.len() as f32 + 1.5))).collect();
-    let widths = |n: usize| -> Vec<f32> { (0..n).map(|c| sizes.iter().skip(c).step_by(n).fold(0.0, |w, s| s.0.max(w))).collect() };
-    // No box is narrower than this, so no more columns than that are worth a try.
-    let most = ((width + gap_x) / (16.0 * char_w + gap_x)).floor().max(1.0) as usize;
-    let across = (1..=most.min(sizes.len().max(1))).rev().find(|&n| n == 1 || widths(n).iter().sum::<f32>() + gap_x * (n as f32 - 1.0) <= width).unwrap_or(1);
-    // Each column's left edge and each row's top, and where the next one would be.
-    let mut lefts = vec![0.0];
-    for w in widths(across) { lefts.push(lefts.last().copied().unwrap_or(0.0) + w + gap_x); }
-    let mut tops = vec![0.0];
-    for row in sizes.chunks(across) { tops.push(tops.last().copied().unwrap_or(0.0) + row.iter().fold(0.0, |h, s| s.1.max(h)) + gap_y); }
-    let boxes: Vec<_> = sizes.iter().enumerate().map(|(i, &(w, h))| (lefts[i % across], tops[i / across], w, h)).collect();
+/// How the window shows the diagram.
+#[derive(Default)]
+pub(crate) struct View {
+    /// 1 draws the tables' text at the code font's size.
+    pub(crate) zoom: f32,
+    /// The diagram's corner from the canvas's, in pixels.
+    pub(crate) pan: (f32, f32),
+    /// The canvas as last laid out.
+    pub(crate) bounds: Bounds<Pixels>,
+    /// The arrangement last shown whole, and the selected table last brought into view.
+    fitted: Option<u32>,
+    seen: Option<usize>,
+    pub(crate) hover: Option<Hit>,
+    drag: Option<Drag>,
+    /// The diagram was in front when last drawn.
+    front: bool,
+}
 
-    // Each link's way: out of a side of its box into the gap beside it and, when the other box is not at the same gap,
-    // along the gap under a row to the gap beside that box. Gap `g` is left of column `g`.
-    struct Way { from: (f32, f32), to: (f32, f32), gaps: (usize, usize), under: Option<usize> }
-    let ways: Vec<Option<Way>> = d.links.iter().map(|((a, from), (b, to))| {
-        let (&(ax, ay, aw, _), &(bx, by, bw, _)) = (boxes.get(*a)?, boxes.get(*b)?);
-        let (ca, cb) = (a % across, b % across);
-        // The sides facing each other; within one column both leave by the same side, the last column's by its left.
-        let (right_a, right_b) = match ca.cmp(&cb) {
-            std::cmp::Ordering::Less => (true, false),
-            std::cmp::Ordering::Greater => (false, true),
-            std::cmp::Ordering::Equal => { let right = ca == 0 || ca + 1 < across; (right, right) }
-        };
-        let gaps = (ca + usize::from(right_a), cb + usize::from(right_b));
-        Some(Way {
-            from: (if right_a { ax + aw } else { ax }, ay + row_middle(&d.tables[*a], from, line_h)),
-            to: (if right_b { bx + bw } else { bx }, by + row_middle(&d.tables[*b], to, line_h)),
-            gaps, under: (gaps.0 != gaps.1).then_some((a / across).min(b / across)),
-        })
-    }).collect();
-    // Links sharing a gap run beside each other in it.
-    let (mut beside, mut below) = (vec![0usize; across + 1], vec![0usize; tops.len()]);
-    for w in ways.iter().flatten() {
-        beside[w.gaps.0] += 1;
-        if let Some(row) = w.under { beside[w.gaps.1] += 1; below[row] += 1; }
+impl View {
+    /// A unit's pixels: half a character of the code font, zoomed.
+    pub(crate) fn unit(&self, font_size: f32) -> f32 { cell_w(font_size) / CHAR as f32 * self.zoom }
+
+    /// The diagram's place under a point of the window, in units.
+    pub(crate) fn units(&self, at: Point<Pixels>, font_size: f32) -> (f32, f32) {
+        let unit = self.unit(font_size).max(f32::EPSILON);
+        ((f32::from(at.x - self.bounds.origin.x) - self.pan.0) / unit, (f32::from(at.y - self.bounds.origin.y) - self.pan.1) / unit)
     }
-    let (all_beside, all_below) = (beside.clone(), below.clone());
-    let mut lane = |g: usize| { let n = beside[g]; beside[g] -= 1; lefts[g] - gap_x * n as f32 / (all_beside[g] as f32 + 1.0) };
-    let mut links = Vec::with_capacity(ways.len());
-    for w in ways {
-        let Some(w) = w else { links.push(Vec::new()); continue };
-        let x = lane(w.gaps.0);
-        links.push(match w.under {
-            None => vec![w.from, (x, w.from.1), (x, w.to.1), w.to],
-            Some(row) => {
-                let y = tops[row + 1] - gap_y * below[row] as f32 / (all_below[row] as f32 + 1.0);
-                below[row] -= 1;
-                let last = lane(w.gaps.1);
-                vec![w.from, (x, w.from.1), (x, y), (last, y), (last, w.to.1), w.to]
-            }
-        });
+
+    /// Zooms by `factor`, the diagram's place under the window's point `at` staying under it.
+    fn zoom_at(&mut self, at: Point<Pixels>, factor: f32) {
+        let zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let (by, x, y) = (zoom / self.zoom.max(f32::EPSILON), f32::from(at.x - self.bounds.origin.x), f32::from(at.y - self.bounds.origin.y));
+        (self.zoom, self.pan) = (zoom, (x - (x - self.pan.0) * by, y - (y - self.pan.1) * by));
     }
-    // The room the boxes and the lines outside them take.
-    let size = boxes.iter().map(|&(x, y, w, h)| (x + w, y + h)).chain(links.iter().flatten().map(|&(x, y)| (x + char_w, y + char_w)))
-        .fold((0.0f32, 0.0f32), |(w, h), (x, y)| (w.max(x), h.max(y)));
-    Layout { boxes, links, size }
+
+    fn middle(&self) -> Point<Pixels> { self.bounds.center() }
+
+    /// Every table on the canvas, as large as fits and no larger than the code font's size, in its middle.
+    fn fit(&mut self, d: &Diagram, font_size: f32) {
+        let Some((x0, y0, x1, y1)) = extent(d) else { return };
+        let (w, h) = (f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
+        let at_1 = cell_w(font_size) / CHAR as f32;
+        self.zoom = ((w - 2.0 * MARGIN) / ((x1 - x0) as f32 * at_1)).min((h - 2.0 * MARGIN - UNDER) / ((y1 - y0) as f32 * at_1)).clamp(MIN_ZOOM, 1.0);
+        let unit = at_1 * self.zoom;
+        self.pan = ((w - (x0 + x1) as f32 * unit) / 2.0, (h - UNDER - (y0 + y1) as f32 * unit) / 2.0);
+    }
+
+    /// A new arrangement is shown whole; a table selected with the keys comes into view; and the scroll never loses
+    /// the diagram.
+    fn settle(&mut self, d: &Diagram, font_size: f32) {
+        // What the pointer was on or held is not of a diagram read since.
+        if self.hover.is_some_and(|hit| hit.table() >= d.tables.len() || matches!(hit, Hit::Reference(_, link) if link >= d.links.len())) { self.hover = None; }
+        if matches!(self.drag, Some(Drag::Table { table, .. }) if table >= d.tables.len()) { self.drag = None; }
+        if self.fitted != Some(d.arranged) || self.zoom <= 0.0 {
+            self.fit(d, font_size);
+            (self.fitted, self.seen) = (Some(d.arranged), d.selected);
+        }
+        let (unit, w, h) = (self.unit(font_size), f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
+        if self.seen != d.selected && let Some(i) = d.selected.filter(|_| self.drag.is_none()) {
+            let ((x, y), (tw, th)) = (d.at[i], d.size(i));
+            let (left, top, right, bottom) = (x as f32 * unit + self.pan.0, y as f32 * unit + self.pan.1, (x + tw) as f32 * unit + self.pan.0, (y + th) as f32 * unit + self.pan.1);
+            // Out of view, it comes to the middle, so its related tables come with it.
+            if left < 0.0 || top < 0.0 || right > w || bottom > h { self.pan = (self.pan.0 + (w - left - right) / 2.0, self.pan.1 + (h - top - bottom) / 2.0); }
+        }
+        self.seen = d.selected;
+        if let Some((x0, y0, x1, y1)) = extent(d) {
+            let keep = MARGIN * 2.0;
+            let within = |pan: f32, low: i32, high: i32, room: f32| { let (a, b) = (keep - high as f32 * unit, room - keep - low as f32 * unit); pan.clamp(a.min(b), a.max(b)) };
+            self.pan = (within(self.pan.0, x0, x1, w), within(self.pan.1, y0, y1, h));
+        }
+    }
 }
 
-/// The table whose box holds `at` (from the canvas's top left, scroll included).
-pub(crate) fn table_at(layout: &Layout, at: (f32, f32)) -> Option<usize> {
-    layout.boxes.iter().position(|&(x, y, w, h)| at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h)
+/// The corners of the room all tables take, in units.
+fn extent(d: &Diagram) -> Option<(i32, i32, i32, i32)> {
+    (0..d.tables.len()).map(|i| (d.at[i], d.size(i))).map(|((x, y), (w, h))| (x, y, x + w, y + h)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
 }
 
-/// `text` cut to `chars` characters with an ellipsis.
-fn cut(text: &str, chars: usize) -> String {
-    if text.chars().count() <= chars { return text.to_owned(); }
-    let mut out: String = text.chars().take(chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
+/// What is at `at`, in units: the selected table first, which is painted over the others. Drawn as blocks (`far`),
+/// a table has no parts.
+pub(crate) fn hit(d: &Diagram, at: (f32, f32), far: bool) -> Option<Hit> {
+    let inside = |&i: &usize| { let ((x, y), (w, h)) = (d.at[i], d.size(i)); at.0 >= x as f32 && at.0 < (x + w) as f32 && at.1 >= y as f32 && at.1 < (y + h) as f32 };
+    let i = d.selected.into_iter().chain((0..d.tables.len()).rev()).find(inside)?;
+    let (t, (dx, dy)) = (&d.tables[i], (at.0 - d.at[i].0 as f32, at.1 - d.at[i].1 as f32));
+    if far { return Some(Hit::Table(i)); }
+    if dy < HEAD as f32 { return Some(if dx >= (d.size(i).0 - 4 * CHAR) as f32 && !t.columns.is_empty() { Hit::Fold(i) } else { Hit::Table(i) }); }
+    let row = ((dy - HEAD as f32 - 1.0) / ROW as f32).floor();
+    let column = t.columns.get(row.max(0.0) as usize).filter(|c| row >= 0.0 && (row as usize) < COLUMNS && c.3);
+    let link = column.and_then(|c| d.links.iter().position(|l| l.from == i && l.columns.iter().any(|pair| pair.0 == c.0)));
+    Some(link.map_or(Hit::Table(i), |link| Hit::Reference(i, link)))
+}
+
+/// A link's curve in units, from its column's row to the row it references: its ends and the two points it bends
+/// toward. It leaves each table by the side nearer the other; a table's link to itself loops at its right side.
+pub(crate) fn curve(d: &Diagram, l: &Link) -> [(f32, f32); 4] {
+    let side = |i: usize| (d.at[i].0 as f32, d.at[i].1 as f32, d.size(i).0 as f32);
+    let ((ax, ay, aw), (bx, by, bw)) = (side(l.from), side(l.to));
+    let (from, to) = l.columns.first().map_or(("", ""), |c| (c.0.as_str(), c.1.as_str()));
+    let (y1, y2) = (ay + d.row_middle(l.from, from), by + d.row_middle(l.to, to));
+    if l.from == l.to {
+        let (x, y1, y2) = if y1 == y2 { (ax + aw, y1 - 1.5, y1 + 1.5) } else { (ax + aw, y1, y2) };
+        return [(x, y1), (x + 9.0, y1), (x + 9.0, y2), (x, y2)];
+    }
+    if ax >= bx + bw {
+        let bend = ((ax - bx - bw) / 2.0).max(6.0);
+        [(ax, y1), (ax - bend, y1), (bx + bw + bend, y2), (bx + bw, y2)]
+    } else if bx >= ax + aw {
+        let bend = ((bx - ax - aw) / 2.0).max(6.0);
+        [(ax + aw, y1), (ax + aw + bend, y1), (bx - bend, y2), (bx, y2)]
+    } else {
+        // One over the other: around their right sides.
+        let bend = 8.0 + (y2 - y1).abs() / 8.0;
+        [(ax + aw, y1), (ax + aw + bend, y1), (bx + bw + bend, y2), (bx + bw, y2)]
+    }
+}
+
+/// `text` within `room` characters, its end an ellipsis when cut.
+fn cut(text: &str, room: usize) -> std::borrow::Cow<'_, str> {
+    if text.chars().count() <= room { return text.into(); }
+    text.chars().take(room.saturating_sub(1)).chain(['…']).collect::<String>().into()
 }
 
 impl SqlWindow {
-    /// The diagram's dialog: its title and counts, the canvas, and the keys.
-    pub(crate) fn diagram_view(&mut self, d: &Diagram, palette: &Palette, width: f32, height: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let (char_w, line_h) = (lenz_gpui::cell_w(self.font_size), self.line_h());
-        let layout = layout(d, (width - 2.0 * char_w).max(char_w * 20.0), char_w, line_h);
-        // The selected table stays in view when it changed.
-        if self.diagram_seen != Some(d.selected) && let Some(&(x, y, w, h)) = layout.boxes.get(d.selected) {
-            let (sx, sy) = &mut self.diagram_scroll;
-            let (view_w, view_h) = (width - 2.0 * char_w, height);
-            if x < *sx { *sx = x; } else if x + w > *sx + view_w { *sx = (x + w - view_w).min(x); }
-            if y < *sy { *sy = y; } else if y + h > *sy + view_h { *sy = (y + h - view_h).min(y); }
-            self.diagram_seen = Some(d.selected);
+    /// The diagram over the window's body of `width` by `height`, while it is in front. The keys are the window's
+    /// then, and Lenz Code's view's again after.
+    pub(crate) fn diagram_view(&mut self, palette: &Palette, (width, height): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+        let front = self.sql.diagram().is_some();
+        if front != self.diagram.front {
+            self.diagram = View { front, ..View::default() };
+            self.settle_focus(window, cx);
         }
-        let (max_x, max_y) = ((layout.size.0 - width + 2.0 * char_w + char_w).max(0.0), (layout.size.1 - height + line_h).max(0.0));
-        self.diagram_scroll = (self.diagram_scroll.0.clamp(0.0, max_x), self.diagram_scroll.1.clamp(0.0, max_y));
-        let scroll = self.diagram_scroll;
-        let at = self.diagram_at.clone();
-        let (font, font_size, pal, diagram, painted) = (self.font.clone(), self.font_size, *palette, d.clone(), layout.clone());
-        let canvas = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
-            at.set(bounds);
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                paint(window, cx, &diagram, &painted, bounds, scroll, (&font, font_size, line_h), &pal);
-            });
-        }).size_full();
-        let hint = format!("{} tables · {} references · ↑↓ select · Enter or a double click opens a table · the wheel scrolls", d.tables.len(), d.links.len());
-        div()
-            .id("diagram")
-            .debug_selector(|| "diagram".into())
-            .flex()
-            .flex_col()
-            .child(Self::title(d.title.clone()))
-            .child(div()
-                .id("diagram-canvas")
-                .debug_selector(|| "diagram-canvas".into())
-                .mx_2()
-                .h(px(height))
-                .flex_none()
-                .rounded_md()
-                .border_1()
-                .border_color(color(palette.border))
-                .bg(color(mix(palette.bg, palette.fg, 0.03)))
-                .overflow_hidden()
+        let d = self.sql.diagram()?;
+        let (k, chrome, ink) = (self.k(1.0), self.chrome(palette), palette.ink(palette.bg));
+        let (head_h, roomy) = (self.head_h(), width >= 900.0 * k);
+        self.diagram.bounds = Bounds { origin: point(px(0.0), px(self.top_h() + head_h)), size: size(px(width), px((height - head_h).max(0.0))) };
+        self.diagram.settle(d, self.font_size);
+        let entity = cx.entity();
+        let canvas = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| entity.update(cx, |this, cx| this.paint_diagram(bounds, window, cx))).size_full();
+
+        // The find: a field while it takes the typing, else what it holds, or what to press.
+        let found = d.shown().len();
+        let field = if d.finding {
+            self.text_box(TextField::DiagramFind, d.find.clone(), "diagram-find".into(), palette, cx).into_any_element()
+        } else {
+            let (text, tone) = if d.find.is_empty() { ("Find table".to_owned(), ink.secondary) } else { (d.find.clone(), ink.normal) };
+            div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_color(color(tone)).child(text).into_any_element()
+        };
+        let beside = if d.find.is_empty() { "/".to_owned() } else { format!("{found} of {}", d.tables.len()) };
+        let find = div().id("diagram-find-box").debug_selector(|| "diagram-find-box".into()).flex().flex_none().items_center().gap(px(6.0 * k)).w(px(if roomy { 240.0 } else { 150.0 } * k)).h(px(24.0 * k)).px(px(8.0 * k))
+            .rounded(px(5.0)).border_1().border_color(color(if d.finding { palette.accent } else { chrome.line })).bg(color(palette.bg)).cursor(CursorStyle::IBeam)
+            .child(ui::glyph(&self.ui, k, glyphs::SEARCH, 14.0).text_color(color(ink.secondary)))
+            .child(field)
+            .child(div().flex_none().text_size(self.small()).text_color(color(ink.secondary)).child(beside))
+            .when(!d.finding, |b| b.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.command(Command::Diagram(Do::Find), window, cx); })));
+
+        let small = Look { small: true, ..Look::default() };
+        let zoom = ui::button(&self.ui, &chrome, palette, k, "diagram-zoom", None, format!("{}%", (self.diagram.zoom * 100.0).round()).into(), small)
+            .tooltip(tip_view(format!("Zoom to 100%  1  ·  {HELD}+wheel, + and - zoom"), palette))
+            .on_click(cx.listener(|this, _, _, cx| this.diagram_zoom(1.0 / this.diagram.zoom.max(f32::EPSILON), cx)));
+        let fit = ui::button(&self.ui, &chrome, palette, k, "diagram-fit", Some(glyphs::SCREEN_FULL), "".into(), small)
+            .tooltip(tip_view("Show All Tables  0".into(), palette))
+            .on_click(cx.listener(|this, _, _, cx| { this.diagram.fitted = None; cx.notify(); }));
+        let about = if d.note.is_empty() { d.counts() } else { format!("{} · {}", d.counts(), d.note) };
+        let head = div().h(px(head_h)).flex_none().flex().items_center().gap(px(8.0 * k)).px(px(10.0 * k)).overflow_hidden()
+            .bg(color(chrome.bar)).border_b_1().border_color(color(chrome.line)).text_color(color(chrome.ink.normal))
+            .child(ui::glyph(&self.ui, k, glyphs::GRAPH, 16.0).text_color(color(chrome.ink.secondary)))
+            .child(div().debug_selector(|| "diagram-title".into()).flex_none().font_weight(FontWeight::SEMIBOLD).text_color(color(chrome.ink.strong)).child(d.title.clone()))
+            .child(div().debug_selector(|| "diagram-about".into()).flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(self.small()).text_color(color(chrome.ink.secondary)).child(about))
+            .child(find)
+            .child(self.diagram_tool("diagram-columns", glyphs::COLLAPSE_ALL, if roomy { "Columns" } else { "" }, Do::ToggleAll, !d.all_collapsed(), palette, cx))
+            .child(self.diagram_tool("diagram-arrange", glyphs::TYPE_HIERARCHY, if roomy { "Arrange" } else { "" }, Do::Arrange, false, palette, cx))
+            .child(zoom)
+            .child(fit)
+            .child(self.diagram_tool("diagram-close", glyphs::CLOSE, "", Do::Close, false, palette, cx));
+
+        // What the pointer is on, else the selection, else how the canvas is used.
+        let hover = self.diagram.hover.filter(|_| self.diagram.drag.is_none());
+        let (raised, edge) = palette.raised();
+        let (about, tone) = match (d.marked(), hover, d.selected) {
+            (Some(link), None, _) => (format!("{}  ·  g goes there", d.link_text(link)), palette.ink(raised).normal),
+            (_, Some(Hit::Reference(_, link)), _) => (format!("{}  ·  {HELD}+click goes there", d.link_text(link)), palette.ink(raised).normal),
+            (_, Some(hit), _) => (d.summary(hit.table()), palette.ink(raised).normal),
+            (_, None, Some(i)) => (d.summary(i), palette.ink(raised).normal),
+            _ if found == 0 => (format!("No table's name holds “{}”", d.find), palette.ink(raised).normal),
+            _ => (format!("Drag a table to move it  ·  the wheel scrolls, with {HELD} it zooms  ·  a click lights a table's relations, two open it"), palette.ink(raised).secondary),
+        };
+        let line = div().debug_selector(|| "diagram-info".into()).absolute().left(px(12.0 * k)).bottom(px(12.0 * k)).max_w(px((width - 24.0 * k).max(0.0))).px(px(9.0 * k)).py(px(4.0 * k))
+            .rounded(px(6.0)).border_1().border_color(color(edge)).bg(color(raised)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(self.small()).text_color(color(tone)).child(about);
+
+        let cursor = match (self.diagram.drag, hover) {
+            (Some(Drag::Canvas { moved: true, .. } | Drag::Table { moved: true, .. }), _) => CursorStyle::ClosedHand,
+            (_, Some(Hit::Fold(_))) => CursorStyle::PointingHand,
+            _ => CursorStyle::Arrow,
+        };
+        Some(div().id("diagram").debug_selector(|| "diagram".into()).absolute().inset_0().occlude().flex().flex_col().bg(color(palette.sidebar_bg))
+            .on_mouse_move(cx.listener(Self::diagram_moved))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::diagram_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::diagram_up))
+            .child(head)
+            .child(div().id("diagram-canvas").debug_selector(|| "diagram-canvas".into()).flex_1().min_h(px(0.0)).relative().overflow_hidden().cursor(cursor)
                 .child(canvas)
-                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                    let delta = ev.delta.pixel_delta(px(this.line_h()));
-                    let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-                    // Shift turns the wheel sideways.
-                    let (dx, dy) = if ev.modifiers.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
-                    this.diagram_scroll = ((this.diagram_scroll.0 - dx).max(0.0), (this.diagram_scroll.1 - dy).max(0.0));
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    let origin = this.diagram_at.get().origin;
-                    let at = (f32::from(ev.position.x - origin.x) + this.diagram_scroll.0, f32::from(ev.position.y - origin.y) + this.diagram_scroll.1);
-                    let Some(i) = table_at(&layout, at) else { return };
-                    // Selecting it here keeps the scroll where it is.
-                    this.diagram_seen = Some(i);
-                    this.command(if ev.click_count >= 2 { Command::MenuPick(i) } else { Command::MenuSelect(i) }, window, cx);
-                })))
-            .child(div().px_3().py_1().text_size(px(self.font_size * 0.9)).text_color(color(palette.dim)).child(hint))
+                .child(line)
+                // Off the canvas, the pointer is on no table.
+                .on_hover(cx.listener(|this, over: &bool, _, cx| if !*over && this.diagram.hover.take().is_some() { cx.notify() }))
+                .on_scroll(cx.listener(Self::diagram_wheel))
+                .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| { this.diagram.zoom_at(ev.position, 1.0 + ev.delta); cx.stop_propagation(); cx.notify(); }))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::diagram_down))))
+    }
+
+    /// One of the diagram's commands as a button of its heading: its name and key, or why it cannot run now, under
+    /// the pointer.
+    #[allow(clippy::too_many_arguments)]
+    fn diagram_tool(&self, id: &'static str, icon: char, label: &'static str, what: Do, on: bool, palette: &Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let command = Command::Diagram(what);
+        let ready = self.sql.ready(&command, self.session(cx));
+        let tip = match (&ready, command.local_key(false).map(|key| key.trim_end_matches(" in the diagram"))) {
+            (Err(why), _) => format!("{} — {why}", command.label()),
+            (Ok(()), Some(key)) => format!("{}  {key}", command.label()),
+            (Ok(()), None) => command.label().to_owned(),
+        };
+        ui::button(&self.ui, &self.chrome(palette), palette, self.k(1.0), id, Some(icon), label.into(), Look { on, disabled: ready.is_err(), small: true, ..Look::default() })
+            .tooltip(tip_view(tip, palette))
+            .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
+    }
+
+    /// The diagram holds every key while it is in front: the find's while it is typed in, else its own, with the
+    /// command menu's and Stop's as everywhere.
+    pub(crate) fn diagram_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let (ctrl, alt, shift, key) = (k.modifiers.control || k.modifiers.platform, k.modifiers.alt, k.modifiers.shift, k.key.as_str());
+        let pressed = crate::chord(k);
+        if let Some(command) = [Command::ShowCommands, Command::Stop].into_iter().find(|c| c.key(false) == Some(pressed.as_str())) { return self.command(command, window, cx); }
+        let Some(d) = self.sql.diagram() else { return };
+        let what = if d.finding {
+            match key {
+                "enter" => Do::EndFind,
+                "escape" => Do::Back,
+                "up" => Do::Step(Move::Up),
+                "down" => Do::Step(Move::Down),
+                _ => return if let Some(edit) = crate::field_command(event, cx) { self.command(Command::Edit(edit), window, cx) },
+            }
+        } else {
+            let typed = k.key_char.as_deref().filter(|_| !alt).unwrap_or(key);
+            match (key, typed) {
+                ("f", _) if ctrl => Do::Find,
+                (_, "+" | "=") => return self.diagram_zoom(1.25, cx),
+                (_, "-") => return self.diagram_zoom(0.8, cx),
+                (_, "0") => { self.diagram.fitted = None; return cx.notify(); }
+                (_, "1") => return self.diagram_zoom(1.0 / self.diagram.zoom.max(f32::EPSILON), cx),
+                _ if ctrl || alt => return,
+                (_, "/") => Do::Find,
+                ("escape", _) => Do::Back,
+                ("left", _) => Do::Go(Side::Left),
+                ("right", _) => Do::Go(Side::Right),
+                ("up", _) => Do::Go(Side::Up),
+                ("down", _) => Do::Go(Side::Down),
+                ("home", _) => Do::Step(Move::First),
+                ("end", _) => Do::Step(Move::Last),
+                ("tab", _) => Do::Relation(!shift),
+                ("enter", _) => Do::Open,
+                ("space", _) => Do::Toggle(None),
+                ("g", _) => Do::Follow(None),
+                ("c", _) => Do::ToggleAll,
+                ("a", _) => Do::Arrange,
+                _ => return,
+            }
+        };
+        self.command(Command::Diagram(what), window, cx);
+    }
+
+    /// Zooms by `by` at the canvas's middle.
+    fn diagram_zoom(&mut self, by: f32, cx: &mut Context<Self>) {
+        let at = self.diagram.middle();
+        self.diagram.zoom_at(at, by);
+        cx.notify();
+    }
+
+    fn diagram_hit(&self, at: Point<Pixels>) -> Option<Hit> {
+        hit(self.sql.diagram()?, self.diagram.units(at, self.font_size), self.font_size * self.diagram.zoom < READS)
+    }
+
+    /// A press: a heading's arrow shows or hides its table's columns; a table is selected, opened by a second press,
+    /// and dragged while the button is held; Ctrl on a reference's column goes to the table it references; the
+    /// canvas itself is dragged.
+    fn diagram_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let Some(d) = self.sql.diagram() else { return };
+        let (selected, finding) = (d.selected, d.finding);
+        let hit = self.diagram_hit(ev.position);
+        // Out of the find, the keys are the diagram's again.
+        if finding { self.command(Command::Diagram(Do::EndFind), window, cx); }
+        match hit {
+            Some(Hit::Fold(i)) => self.command(Command::Diagram(Do::Toggle(Some(i))), window, cx),
+            Some(Hit::Reference(_, link)) if ev.modifiers.control || ev.modifiers.platform => self.command(Command::Diagram(Do::Follow(Some(link))), window, cx),
+            Some(hit) => {
+                let i = hit.table();
+                // Selected here, it stays where it is on the canvas.
+                self.diagram.seen = Some(i);
+                if selected != Some(i) { self.command(Command::Diagram(Do::Select(Some(i))), window, cx); }
+                if ev.click_count >= 2 { return self.command(Command::Diagram(Do::Open), window, cx); }
+                let Some(d) = self.sql.diagram() else { return };
+                let at = self.diagram.units(ev.position, self.font_size);
+                self.diagram.drag = Some(Drag::Table { table: i, from: ev.position, grab: (at.0 - d.at[i].0 as f32, at.1 - d.at[i].1 as f32), moved: false });
+            }
+            None => self.diagram.drag = Some(Drag::Canvas { from: ev.position, pan: self.diagram.pan, moved: false }),
+        }
+        cx.notify();
+    }
+
+    fn diagram_moved(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) { self.diagram.drag = None; }
+        let by = |from: Point<Pixels>| (f32::from(ev.position.x - from.x), f32::from(ev.position.y - from.y));
+        match self.diagram.drag {
+            Some(Drag::Canvas { from, pan, moved }) => {
+                let (dx, dy) = by(from);
+                if !moved && dx.abs() + dy.abs() < 3.0 { return; }
+                (self.diagram.pan, self.diagram.drag) = ((pan.0 + dx, pan.1 + dy), Some(Drag::Canvas { from, pan, moved: true }));
+            }
+            Some(Drag::Table { table, from, grab, moved }) => {
+                let (dx, dy) = by(from);
+                if !moved && dx.abs() + dy.abs() < 3.0 { return; }
+                self.diagram.drag = Some(Drag::Table { table, from, grab, moved: true });
+                let at = self.diagram.units(ev.position, self.font_size);
+                let to = ((at.0 - grab.0).round() as i32, (at.1 - grab.1).round() as i32);
+                if self.sql.diagram().is_some_and(|d| d.at.get(table) != Some(&to)) { self.command(Command::Diagram(Do::Move { table, to }), window, cx); }
+            }
+            None => {
+                let over = self.diagram.bounds.contains(&ev.position).then(|| self.diagram_hit(ev.position)).flatten();
+                if over == self.diagram.hover { return; }
+                self.diagram.hover = over;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The button let go: a press on the canvas that moved nothing selects no table.
+    fn diagram_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let drag = self.diagram.drag.take();
+        if matches!(drag, Some(Drag::Canvas { moved: false, .. })) && self.sql.diagram().is_some_and(|d| d.selected.is_some()) {
+            self.command(Command::Diagram(Do::Select(None)), window, cx);
+        }
+        if drag.is_some() { cx.notify(); }
+    }
+
+    /// The wheel scrolls, sideways with Shift; with Ctrl it zooms at the pointer.
+    fn diagram_wheel(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = ev.delta.pixel_delta(px(self.line_h()));
+        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        if ev.modifiers.control || ev.modifiers.platform {
+            self.diagram.zoom_at(ev.position, (dy * 0.002).exp());
+        } else {
+            let (dx, dy) = if ev.modifiers.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
+            self.diagram.pan = (self.diagram.pan.0 + dx, self.diagram.pan.1 + dy);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn paint_diagram(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = **self.session(cx).state().palette();
+        let Some(d) = self.sql.diagram() else { return };
+        let view = &self.diagram;
+        let pen = Pen { ui: &self.ui, font: &self.font, size: self.font_size * view.zoom, unit: view.unit(self.font_size), pal: &palette, ink: palette.ink(palette.bg), hues: hues(&palette) };
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| paint(window, cx, d, view, bounds, &pen));
     }
 }
 
-/// Paints the links, then the boxes over them.
-#[allow(clippy::too_many_arguments)]
-fn paint(window: &mut Window, cx: &mut gpui::App, d: &Diagram, layout: &Layout, bounds: Bounds<Pixels>, scroll: (f32, f32),
-    (font, font_size, line_h): (&gpui::Font, f32, f32), pal: &Palette) {
-    let char_w = lenz_gpui::cell_w(font_size);
-    let (ox, oy) = (f32::from(bounds.origin.x) + char_w - scroll.0, f32::from(bounds.origin.y) + line_h * 0.5 - scroll.1);
-    let m = lenz_gpui::Metrics { font, font_size, line_h, num_w: char_w };
-    let bold = gpui::Font { weight: FontWeight::BOLD, ..font.clone() };
-    let mb = lenz_gpui::Metrics { font: &bold, ..m };
-    let quiet = mix(pal.border, pal.dim, 0.5);
-    let lit = |((a, _), (b, _)): &((usize, String), (usize, String))| *a == d.selected || *b == d.selected;
-    // The selected table's lines last, over the others.
-    for on in [false, true] {
-        for (_, points) in d.links.iter().zip(&layout.links).filter(|(link, _)| lit(link) == on) {
-            let points: Vec<_> = points.iter().map(|&(x, y)| (ox + x, oy + y)).collect();
-            let (Some(&start), Some(&end)) = (points.first(), points.last()) else { continue };
-            let tone = if on { pal.accent } else { quiet };
-            let mut path = gpui::PathBuilder::stroke(px(if on { 2.0 } else { 1.25 }));
-            path.move_to(point(px(start.0), px(start.1)));
-            for at in points.windows(3) {
-                let ((ax, ay), (bx, by), (cx, cy)) = (at[0], at[1], at[2]);
-                // Each corner rounded, by no more than half of a side.
-                let (before, after) = ((bx - ax).abs() + (by - ay).abs(), (cx - bx).abs() + (cy - by).abs());
-                let r = (before / 2.0).min(after / 2.0).min(6.0);
-                if r < 0.5 { path.line_to(point(px(bx), px(by))); continue; }
-                path.line_to(point(px(bx + (ax - bx) / before * r), px(by + (ay - by) / before * r)));
-                path.curve_to(point(px(bx + (cx - bx) / after * r), px(by + (cy - by) / after * r)), point(px(bx), px(by)));
-            }
-            path.line_to(point(px(end.0), px(end.1)));
+/// What the canvas is painted with.
+struct Pen<'a> {
+    ui: &'a ui::Ui,
+    font: &'a gpui::Font,
+    /// The code font's size at this zoom, and a unit's pixels.
+    size: f32,
+    unit: f32,
+    pal: &'a Palette,
+    /// The text levels on a table.
+    ink: Ink,
+    hues: [u32; HUES],
+}
+
+/// Paints what the canvas shows of the diagram: the links, the quiet tables over them, then the lit links and the
+/// tables they join, and the blocks' names.
+fn paint(window: &mut Window, cx: &mut gpui::App, d: &Diagram, view: &View, bounds: Bounds<Pixels>, pen: &Pen) {
+    let (pal, unit, far) = (pen.pal, pen.unit, pen.size < READS);
+    let (ox, oy) = (f32::from(bounds.origin.x) + view.pan.0, f32::from(bounds.origin.y) + view.pan.1);
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    // What the canvas shows, in units.
+    let shown = (-view.pan.0 / unit, -view.pan.1 / unit, (w - view.pan.0) / unit, (h - view.pan.1) / unit);
+    let dragged = match view.drag { Some(Drag::Table { table, .. }) => Some(table), _ => None };
+    // The table whose relations are lit: the one under the pointer, else the selected one.
+    let focus = dragged.or(view.hover.map(Hit::table)).or(d.selected);
+    let mut lit = vec![false; d.tables.len()];
+    if let Some(f) = focus {
+        lit[f] = true;
+        for (_, other, _) in d.relations(f) { lit[other] = true; }
+    }
+    let finding = !d.find.is_empty();
+    let bright: Vec<bool> = (0..d.tables.len()).map(|i| if finding { d.found(i) || lit[i] } else { focus.is_none() || lit[i] }).collect();
+    let quiet = focus.is_some() || finding;
+    let hue = |i: usize| d.hue[i].map(|h| pen.hues[h as usize % HUES]);
+    let marked = d.marked();
+
+    // The links, one stroke for each colour: under the tables, but those of the lit table over the quiet ones.
+    let mut strokes: Vec<Stroke> = Vec::new();
+    for (n, l) in d.links.iter().enumerate() {
+        let c = curve(d, l);
+        let (x0, x1, y0, y1) = c.iter().fold((f32::MAX, f32::MIN, f32::MAX, f32::MIN), |m, p| (m.0.min(p.0), m.1.max(p.0), m.2.min(p.1), m.3.max(p.1)));
+        if x1 < shown.0 || x0 > shown.2 || y1 < shown.1 || y0 > shown.3 { continue; }
+        let on = focus.is_some_and(|f| l.from == f || l.to == f);
+        let (over, tone, width) = if marked == Some(n) { (true, pal.accent, 2.5) }
+            else if on { (true, hue(l.to).unwrap_or(pen.ink.strong), 2.0) }
+            else if quiet { (false, mix(pal.sidebar_bg, pal.fg, 0.10), 1.0) }
+            else { (false, hue(l.to).map_or(mix(pal.sidebar_bg, pal.fg, 0.34), |h| mix(pal.sidebar_bg, h, 0.62)), 1.25) };
+        let at = |p: (f32, f32)| point(px(ox + p.0 * unit), px(oy + p.1 * unit));
+        let found = strokes.iter().position(|s| (s.over, s.tone, s.width) == (over, tone, width)).unwrap_or_else(|| {
+            strokes.push(Stroke { over, tone, width, path: gpui::PathBuilder::stroke(px(width)), dots: Vec::new() });
+            strokes.len() - 1
+        });
+        let stroke = &mut strokes[found];
+        stroke.path.move_to(at(c[0]));
+        stroke.path.cubic_bezier_to(at(c[3]), at(c[1]), at(c[2]));
+        // The referenced end: a dot on the table's edge.
+        if unit >= 1.2 { stroke.dots.push((ox + c[3].0 * unit, oy + c[3].1 * unit)); }
+    }
+    let mut links = |window: &mut Window, over: bool| {
+        for Stroke { tone, width, path, dots, .. } in strokes.extract_if(.., |s| s.over == over) {
             if let Ok(path) = path.build() { window.paint_path(path, color(tone)); }
-            // The referenced end: a dot on the box's edge.
-            let r = 3.0;
-            window.paint_quad(gpui::fill(Bounds { origin: point(px(end.0 - r), px(end.1 - r)), size: size(px(2.0 * r), px(2.0 * r)) }, color(tone)).corner_radii(px(r)));
+            let r = (unit * 0.8).clamp(1.5, 3.0) + (width - 1.25).max(0.0);
+            for (x, y) in dots { ui::round(window, x - r, y - r, 2.0 * r, 2.0 * r, r, tone); }
+        }
+    };
+    links(window, false);
+
+    // The tables the canvas shows: the quiet ones, the lit links over them, then the others, the selected one last.
+    let visible: Vec<usize> = (0..d.tables.len()).filter(|&i| {
+        let ((x, y), (tw, th)) = (d.at[i], d.size(i));
+        (x + tw) as f32 >= shown.0 && x as f32 <= shown.2 && (y + th) as f32 >= shown.1 && y as f32 <= shown.3
+    }).collect();
+    let last = dragged.or(d.selected);
+    let mut labels: Vec<(u8, usize)> = Vec::new();
+    for pass in 0..3 {
+        if pass == 1 { links(window, true); }
+        for &i in &visible {
+            if (if Some(i) == last { 2 } else { usize::from(bright[i]) }) != pass { continue; }
+            let ((x, y), (tw, th)) = (d.at[i], d.size(i));
+            let (x, y, tw, th) = ((ox + x as f32 * unit).round(), (oy + y as f32 * unit).round(), (tw as f32 * unit).round(), (th as f32 * unit).round());
+            let look = Table { selected: d.selected == Some(i), hover: view.hover.map(Hit::table) == Some(i), quiet: !bright[i], found: finding && d.found(i), hue: hue(i),
+                related: marked.is_some_and(|m| d.links[m].from == i || d.links[m].to == i) && d.selected != Some(i) };
+            if far {
+                block(window, d, i, (x, y, tw, th), &look, pen);
+                // The names that matter most take their places first: the lit tables', the found ones', the coloured ones'.
+                let rank = if look.selected || look.hover { 0 } else if focus.is_some() && lit[i] { 1 } else if look.found { 2 } else if look.hue.is_some() { 3 } else { 4 };
+                labels.push((rank + if look.quiet { 5 } else { 0 }, i));
+            } else {
+                table(window, cx, d, i, (x, y, tw, th), (oy + shown.1 * unit, oy + shown.3 * unit), &look, pen);
+            }
         }
     }
-    for (i, (t, &(x, y, w, h))) in d.tables.iter().zip(&layout.boxes).enumerate() {
-        let (x, y) = (ox + x, oy + y);
-        let on = i == d.selected;
-        let at = Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
-        // A soft shadow under each box, then the box, its header band and a line under it.
-        window.paint_quad(gpui::fill(Bounds { origin: point(px(x + 1.0), px(y + 2.0)), ..at }, gpui::hsla(0.0, 0.0, 0.0, 0.18)).corner_radii(px(6.0)));
-        window.paint_quad(gpui::quad(at, px(6.0), color(pal.bg), px(if on { 2.0 } else { 1.0 }), color(if on { pal.accent } else { pal.border }), Default::default()));
-        let band = Bounds { origin: point(px(x + 1.0), px(y + 1.0)), size: size(px(w - 2.0), px(line_h * 1.25 - 1.0)) };
-        let corners = gpui::Corners { top_left: px(5.0), top_right: px(5.0), ..Default::default() };
-        window.paint_quad(gpui::fill(band, color(mix(pal.bg, pal.accent, if on { 0.32 } else { 0.14 }))).corner_radii(corners));
-        lenz_gpui::fill(window, x + 1.0, y + line_h * 1.25, w - 2.0, 1.0, pal.border);
-        let room = ((w / char_w) as usize).saturating_sub(2);
-        let name = if t.view { format!("{} (view)", t.name) } else { t.name.clone() };
-        lenz_gpui::text(window, cx, mb, x + char_w, y + line_h * 0.125, &cut(&name, room), if t.view { pal.syntax.type_ } else { pal.fg });
-        for (n, (column, ty, key, reference)) in t.columns.iter().enumerate() {
-            let ry = y + line_h * (n as f32 + 1.25) + line_h * 0.125;
-            // A key's column: a filled mark in the accent and its name bold; a reference's: an arrow.
-            if *key {
-                let s = char_w * 0.7;
-                window.paint_quad(gpui::fill(Bounds { origin: point(px(x + char_w * 0.65), px(ry + (line_h - s) / 2.0)), size: size(px(s), px(s)) }, color(pal.accent)).corner_radii(px(2.0)));
-            } else if *reference {
-                lenz_gpui::text(window, cx, m, x + char_w * 0.5, ry, "→", pal.syntax.type_);
-            }
-            let type_chars = ty.chars().count().min(room / 2);
-            let name_room = room.saturating_sub(type_chars + 3);
-            lenz_gpui::text(window, cx, if *key { mb } else { m }, x + char_w * 2.0, ry, &cut(column, name_room), pal.fg);
-            let ty = cut(ty, type_chars.max(1));
-            lenz_gpui::text(window, cx, m, x + w - char_w * (ty.chars().count() as f32 + 1.0), ry, &ty, pal.dim);
-        }
+    // A block's name starts on it and may end past it, in the room for the links, unless a name before it stands
+    // there. The names taken stand in bands as tall as one, so each looks only at those near it.
+    labels.sort_unstable();
+    let (line, top) = (NAME + 3.0, f32::from(bounds.origin.y));
+    let mut taken: Vec<Vec<(f32, f32, f32)>> = vec![Vec::new(); (h / line) as usize + 2];
+    for (rank, i) in labels {
+        let name = &d.tables[i].name;
+        let head = if d.collapsed[i] { d.size(i).1 } else { HEAD } as f32 * unit;
+        let (lx, ly, lw) = ((ox + d.at[i].0 as f32 * unit).round() + 4.0, (oy + d.at[i].1 as f32 * unit + (head - line) / 2.0).round(), pen.ui.width(name, NAME, true));
+        let band = ((ly - top) / line).floor() as i64;
+        let near = (band - 1..=band + 1).filter_map(|b| taken.get(usize::try_from(b).ok()?)).flatten();
+        if near.into_iter().any(|&(x0, x1, y)| lx < x1 + 5.0 && x0 < lx + lw + 5.0 && (ly - y).abs() < line) { continue; }
+        let Some(own) = usize::try_from(band).ok().and_then(|b| taken.get_mut(b)) else { continue };
+        own.push((lx, lx + lw, ly));
+        let tone = if rank >= 5 { pal.ink(pal.sidebar_bg).disabled } else if finding && d.found(i) { pal.ink(pal.found_bg).strong } else { pen.ink.strong };
+        pen.ui.text(window, cx, lx, ly, line, name, NAME, true, tone);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sql_core::DiagramTable;
+/// The links of one colour and width, drawn as one path: under the tables, or `over` the quiet ones; and the dots
+/// at their referenced ends.
+struct Stroke {
+    over: bool,
+    tone: u32,
+    width: f32,
+    path: gpui::PathBuilder,
+    dots: Vec<(f32, f32)>,
+}
 
-    fn table(name: &str, columns: usize) -> DiagramTable {
-        DiagramTable { name: name.into(), table: None, view: false, columns: (0..columns).map(|n| (format!("c{n}"), "integer".into(), n == 0, false)).collect() }
+/// How one table is drawn now.
+struct Table {
+    selected: bool,
+    hover: bool,
+    /// Not among what is lit or found.
+    quiet: bool,
+    found: bool,
+    /// The other end of the marked link.
+    related: bool,
+    hue: Option<u32>,
+}
+
+impl Table {
+    /// Its heading's fill, its edge and the edge's width, on a table filled with `fill`; a block's (`far`) are
+    /// stronger, being all there is of it.
+    fn tones(&self, fill: u32, far: bool, pen: &Pen) -> (u32, u32, f32) {
+        let pal = pen.pal;
+        let band = if self.found { pal.found_bg } else if self.quiet { self.hue.map_or(mix(fill, pal.fg, 0.04), |h| mix(fill, h, 0.10)) }
+            else { self.hue.map_or(mix(fill, pal.fg, if far { 0.14 } else { 0.06 }), |h| mix(fill, h, if far { 0.36 } else { 0.24 })) };
+        let (edge, width) = if self.selected { (pal.accent, 2.0) } else if self.related { (pal.accent, 1.0) } else if self.hover { (pen.ink.secondary, 1.0) }
+            else if self.quiet { (mix(pal.sidebar_bg, pal.border, 0.55), 1.0) } else { (self.hue.map_or(pal.border, |h| mix(pal.border, h, 0.45)), 1.0) };
+        (band, edge, width)
     }
+}
 
-    #[test]
-    fn boxes_fill_rows_then_wrap_and_a_click_finds_its_table() {
-        let d = Diagram { title: "t".into(), tables: vec![table("a", 2), table("b", 5), table("c", 1)], links: Vec::new(), selected: 0 };
-        // Each box is 16 characters (14 and its padding) of 10 pixels; two fit in 400 with the 8 between them.
-        let l = layout(&d, 400.0, 10.0, 20.0);
-        assert_eq!(l.boxes[0], (0.0, 0.0, 160.0, 70.0));
-        assert_eq!(l.boxes[1], (240.0, 0.0, 160.0, 130.0));
-        assert_eq!(l.boxes[2], (0.0, 160.0, 160.0, 50.0), "the third wraps under the taller of the first row");
-        assert_eq!(l.size, (400.0, 210.0));
-        assert_eq!((table_at(&l, (250.0, 100.0)), table_at(&l, (200.0, 10.0)), table_at(&l, (5.0, 170.0))), (Some(1), None, Some(2)));
-        // The second row's box is under the first of its column, whose width both have.
-        let wide = Diagram { tables: vec![table("a", 1), table("b", 1), table(&"x".repeat(20), 1)], ..d.clone() };
-        assert_eq!(layout(&wide, 480.0, 10.0, 20.0).boxes.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(0.0, 0.0), (320.0, 0.0), (0.0, 80.0)]);
-        // A long name widens its box, up to a bound.
-        let long = Diagram { tables: vec![table(&"x".repeat(80), 1)], ..d };
-        assert_eq!(layout(&long, 4000.0, 10.0, 20.0).boxes[0].2, (BOX_CHARS as f32 + 2.0) * 10.0);
+/// A table too small to read, at `x, y, w, h`: a block in its colour, its heading's over one that shows its columns.
+fn block(window: &mut Window, d: &Diagram, i: usize, (x, y, w, h): (f32, f32, f32, f32), look: &Table, pen: &Pen) {
+    let pal = pen.pal;
+    let fill = if look.quiet { mix(pal.sidebar_bg, pal.bg, 0.5) } else { pal.bg };
+    let (band, edge, width) = look.tones(fill, true, pen);
+    let head = (HEAD as f32 * pen.unit).round().min(h);
+    let at = Bounds { origin: point(px(x), px(y)), size: size(px(w.max(2.0)), px(h.max(2.0))) };
+    let radius = px((pen.unit * 1.5).clamp(1.0, 5.0));
+    window.paint_quad(gpui::quad(at, radius, color(if d.collapsed[i] { band } else { fill }), px(width), color(edge), Default::default()));
+    if !d.collapsed[i] && head >= 3.0 { lenz_gpui::fill(window, x + width, y + width, w - 2.0 * width, head - width, band); }
+}
+
+/// A table at `x, y, w, h`: its heading (its schema quieter than its name, and the arrow that shows or hides its
+/// columns), then a row for each column between `top` and `bottom`: a key's with a key and its name bold, a
+/// reference's with a link in its table's colour, and the type at the right.
+#[allow(clippy::too_many_arguments)]
+fn table(window: &mut Window, cx: &mut gpui::App, d: &Diagram, i: usize, (x, y, w, h): (f32, f32, f32, f32), (top, bottom): (f32, f32), look: &Table, pen: &Pen) {
+    let (pal, unit, t) = (pen.pal, pen.unit, &d.tables[i]);
+    let fill = if look.quiet { mix(pal.sidebar_bg, pal.bg, 0.5) } else { pal.bg };
+    let (band, edge, width) = look.tones(fill, false, pen);
+    let ink = if look.quiet { let quiet = pal.ink(fill).disabled; Ink { strong: quiet, normal: quiet, secondary: quiet, disabled: quiet } } else { pen.ink };
+    let (char_w, row_h, head) = (CHAR as f32 * unit, ROW as f32 * unit, (HEAD as f32 * unit).round());
+    let radius = px((6.0 * unit / 3.9).clamp(2.0, 6.0));
+    let at = Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
+    window.paint_quad(gpui::quad(at, radius, color(if d.collapsed[i] { band } else { fill }), px(width), color(edge), Default::default()));
+    if !d.collapsed[i] {
+        let corners = gpui::Corners { top_left: radius - px(width), top_right: radius - px(width), ..Default::default() };
+        window.paint_quad(gpui::fill(Bounds { origin: point(px(x + width), px(y + width)), size: size(px(w - 2.0 * width), px(head - width)) }, color(band)).corner_radii(corners));
+        lenz_gpui::fill(window, x + width, y + head, w - 2.0 * width, 1.0, mix(fill, edge, 0.6));
     }
-
-    /// No line crosses a box, whatever the tables' sizes, the window's width and the links; each starts at its
-    /// column's row and ends at the row it references.
-    #[test]
-    fn links_run_between_the_boxes_from_column_to_column() {
-        let sizes = [5, 4, 9, 1, 3, 12, 2];
-        let tables: Vec<_> = sizes.iter().enumerate().map(|(i, &n)| table(&"t".repeat(i * 5 + 1), n)).collect();
-        // Every table references every table, itself too.
-        let links: Vec<_> = (0..tables.len()).flat_map(|a| (0..sizes.len()).map(move |b| ((a, format!("c{}", sizes[a] - 1)), (b, "c0".to_owned())))).collect();
-        let d = Diagram { title: "t".into(), tables, links, selected: 0 };
-        let mut across = std::collections::BTreeSet::new();
-        for width in [100.0, 500.0, 800.0, 1200.0, 4000.0] {
-            let l = layout(&d, width, 10.0, 20.0);
-            across.insert(l.boxes.iter().filter(|b| b.1 == 0.0).count());
-            for (link, points) in d.links.iter().zip(&l.links) {
-                let ((a, _), (b, _)) = link;
-                let (from, to) = (l.boxes[*a], l.boxes[*b]);
-                let (start, end) = (points[0], points[points.len() - 1]);
-                assert!((start.0 == from.0 || start.0 == from.0 + from.2) && start.1 == from.1 + 20.0 * (sizes[*a] as f32 + 0.75), "{link:?} {start:?}");
-                assert!((end.0 == to.0 || end.0 == to.0 + to.2) && end.1 == to.1 + 35.0, "{link:?} {end:?}");
-                for s in points.windows(2) {
-                    assert!(s[0].0 == s[1].0 || s[0].1 == s[1].1, "{link:?} runs straight: {points:?}");
-                    let ((x0, x1), (y0, y1)) = ((s[0].0.min(s[1].0), s[0].0.max(s[1].0)), (s[0].1.min(s[1].1), s[0].1.max(s[1].1)));
-                    assert!(x0 >= 0.0 && x1 <= l.size.0 && y1 <= l.size.1, "{link:?} stays on the canvas");
-                    for (i, &(x, y, w, h)) in l.boxes.iter().enumerate() {
-                        assert!(x1 <= x || x0 >= x + w || y1 <= y || y0 >= y + h, "at {width}, {link:?} crosses table {i}: {points:?}");
-                    }
-                }
-            }
+    let line_h = (pen.size * 1.4).round();
+    let m = lenz_gpui::Metrics { font: pen.font, font_size: pen.size, line_h, num_w: char_w };
+    let bold = gpui::Font { weight: FontWeight::BOLD, ..pen.font.clone() };
+    let mb = lenz_gpui::Metrics { font: &bold, ..m };
+    let room = (d.size(i).0 / CHAR - 2).max(0) as usize;
+    // The heading: the schema, then the name; the arrow at its right.
+    let name = cut(&t.name, room.saturating_sub(if t.columns.is_empty() { 0 } else { 3 }));
+    let head_ink = if look.found && !look.quiet { pal.ink(pal.found_bg) } else { ink };
+    let (schema, short) = name.rfind('.').map_or(("", &*name), |dot| name.split_at(dot + 1));
+    let ty = y + (head - line_h) / 2.0;
+    lenz_gpui::text(window, cx, m, x + char_w, ty, schema, head_ink.secondary);
+    lenz_gpui::text(window, cx, mb, x + char_w * (1 + schema.chars().count()) as f32, ty, short, head_ink.strong);
+    if !t.columns.is_empty() {
+        let arrow = if d.collapsed[i] { glyphs::CHEVRON_RIGHT } else { glyphs::CHEVRON_DOWN };
+        pen.ui.icon(window, cx, x + w - char_w * 3.0, y, head, arrow, pen.size * 1.1, if look.hover { head_ink.normal } else { head_ink.secondary });
+    }
+    if d.collapsed[i] { return; }
+    let own = &d.links[d.links.partition_point(|l| l.from < i)..d.links.partition_point(|l| l.from <= i)];
+    for (n, (column, kind, key, reference)) in t.columns.iter().take(COLUMNS).enumerate() {
+        let ry = y + (HEAD as f32 + 1.0 + ROW as f32 * n as f32) * unit;
+        if ry + row_h < top || ry > bottom { continue; }
+        let ty = ry + (row_h - line_h) / 2.0;
+        if *key {
+            pen.ui.icon(window, cx, x + char_w, ry, row_h, glyphs::KEY, pen.size, ink.strong);
+        } else if *reference {
+            let to = own.iter().find(|l| l.columns.iter().any(|pair| pair.0 == *column)).and_then(|l| d.hue[l.to]).map(|h| pen.hues[h as usize % HUES]);
+            pen.ui.icon(window, cx, x + char_w, ry, row_h, glyphs::LINK, pen.size, to.filter(|_| !look.quiet).unwrap_or(ink.secondary));
         }
-        assert!(across.contains(&1) && across.contains(&sizes.len()) && across.len() > 3, "{across:?}");
+        let kind_room = kind.chars().count().min(room / 2);
+        lenz_gpui::text(window, cx, if *key { mb } else { m }, x + char_w * 3.5, ty, &cut(column, room.saturating_sub(kind_room + 4)), ink.normal);
+        let kind = cut(kind, kind_room.max(1));
+        lenz_gpui::text(window, cx, m, x + w - char_w * (kind.chars().count() as f32 + 1.0), ty, &kind, ink.secondary);
+    }
+    if t.columns.len() > COLUMNS {
+        let ry = y + (HEAD as f32 + 1.0 + (ROW * COLUMNS as i32) as f32) * unit;
+        lenz_gpui::text(window, cx, m, x + char_w * 3.5, ry + (row_h - line_h) / 2.0, &format!("and {} more", t.columns.len() - COLUMNS), ink.secondary);
     }
 }

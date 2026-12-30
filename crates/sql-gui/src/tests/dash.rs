@@ -224,3 +224,79 @@ fn a_chart_of_many_points_is_one_picture_until_it_changes_or_goes(cx: &mut TestA
     images(&mut f);
     assert!(third[0].upgrade().is_none());
 }
+
+#[gpui::test]
+fn a_question_over_a_dashboard_takes_the_click_and_the_close_button_closes(cx: &mut TestAppContext) {
+    let (mut f, page) = opened(cx);
+    // A change of the layout leaves the file unsaved.
+    for d in [Dash::EditLayout, Dash::Wider] { f.window.update(&mut f.v, |w, window, cx| w.command(Command::Dash(d), window, cx)).unwrap(); }
+    f.v.run_until_parked();
+    draw(&mut f.v);
+    assert!(!f.v.simulate_close());
+    f.v.run_until_parked();
+    draw(&mut f.v);
+    assert!(read(&mut f, |w, cx| w.session(cx).close_prompt().is_some()));
+    // The question is drawn over the page and is what a click there reaches.
+    let discard = read(&mut f, |w, cx| w.editor.read(cx).details_button_for_test(1)).expect("the question's Discard");
+    let covered = read(&mut f, |w, _| w.page.at.has(f32::from(discard.x), f32::from(discard.y)));
+    assert!(covered, "{discard:?} is over the page");
+    f.v.simulate_mouse_down(discard, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()), "Discard was clicked");
+    assert_eq!(std::fs::read_to_string(page).unwrap(), PAGE);
+}
+
+#[gpui::test]
+fn shift_twice_on_a_dashboard_finds_dashboards_and_their_commands(cx: &mut TestAppContext) {
+    let (mut f, page) = opened(cx);
+    shift_twice(&mut f);
+    f.v.simulate_input("shop sales");
+    settle(&mut f, |w, cx| w.session(cx).state().navigation().is_some_and(|n| !n.pending && n.rows.iter().any(|r| r.label == "Shop sales.toml" && r.detail == "dashboards/Shop sales.toml")));
+    f.v.simulate_keystrokes("escape");
+    f.v.run_until_parked();
+    let active = read(&mut f, |w, cx| w.session(cx).state().active().unwrap().id());
+    editor(&mut f, Code::CloseTab(active));
+    settle(&mut f, |w, cx| w.session(cx).state().active().is_none());
+    // Nothing is open: the file still is found, and opens as a page.
+    f.window.update(&mut f.v, |w, window, cx| w.code(code_core::session::CommandId::SearchEverywhere, window, cx)).unwrap();
+    f.v.run_until_parked();
+    f.v.simulate_input("shop sales");
+    settle(&mut f, |w, cx| w.session(cx).state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    f.v.simulate_keystrokes("enter");
+    settle(&mut f, all_read);
+    assert_eq!(read(&mut f, |w, cx| w.session(cx).state().active().map(|t| t.source().to_path_buf())), Some(page));
+}
+
+#[gpui::test]
+fn a_dashboard_beside_its_own_code_stays_where_it_is(cx: &mut TestAppContext) {
+    let (mut f, _) = opened(cx);
+    editor(&mut f, Code::Split(code_core::session::Split::Columns));
+    settle(&mut f, |_, _| true);
+    let place = |f: &mut Fixture| { draw(&mut f.v); read(f, |w, cx| (w.session(cx).state().focused_pane(), w.sql.page_covers(w.session(cx)), w.page.at.left)) };
+    let (front, covers, left) = place(&mut f);
+    let covers = covers.expect("the page shows");
+    for pane in [1 - front, front, 1 - front] {
+        editor(&mut f, Code::FocusPane(pane));
+        settle(&mut f, |_, _| true);
+        assert_eq!(place(&mut f), (pane, Some(covers), left), "the page keeps its pane");
+    }
+    // The text beside it takes typing, and the page follows it.
+    editor(&mut f, Code::FocusPane(1 - covers));
+    settle(&mut f, |_, _| true);
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Editor);
+    let at = text_of(&mut f).find("Shop sales").unwrap();
+    editor(&mut f, Code::Select(Selection { anchor: at, head: at }));
+    f.v.simulate_input("My ");
+    settle(&mut f, |_, _| true);
+    assert!(text_of(&mut f).contains("title = \"My Shop sales\""), "{}", text_of(&mut f));
+    assert_eq!(read(&mut f, |w, cx| w.sql.page(w.session(cx)).map(|(pane, b)| (pane, b.sheet.title.clone()))), Some((covers, "My Shop sales".into())));
+    // A click on the page brings it to the front.
+    let (x, y) = mid(tile(&mut f, 1).0);
+    f.v.simulate_click(point(px(x), px(y)), Modifiers::none());
+    settle(&mut f, |_, _| true);
+    assert_eq!((place(&mut f), read(&mut f, |w, _| w.sql.area())), ((covers, Some(covers), left), Area::Results));
+    // The page's own control shows the code and hides it.
+    press_on(&mut f, &Dash::Text);
+    settle(&mut f, |_, _| true);
+    assert!(board(&mut f, |b| b.text_shown && b.word(&Dash::Text) == "Hide Code"));
+}

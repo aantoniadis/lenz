@@ -61,10 +61,31 @@ directly. A connection that could not be opened has a red `!`, and the reason on
 on that line shows it in full. A column's row notes its place in the primary key or the table it references. The panel's title has
 **Refresh Schema**, **Collapse All**, **Find**, **Add Connection** and hide.
 
-**Schema Diagram** (F7) draws the connection's tables with their columns and a line for each foreign key (in the
-terminal, each reference names what it references); a double click or Enter opens a table. **Sessions…** lists a
-PostgreSQL server's sessions, to cancel a query (Enter) or end a session (Delete). **Compare Data…** compares the
-selected table's rows with the same table on another connection in Lenz Diff.
+**Schema Diagram** (F7, or **Diagram** in the top bar; again closes it) draws the connection's tables over the
+window, placed by their foreign keys: a table stands right of the tables it references, a line joins each reference's
+column to the key it references, and tables with no reference stand under the rest. The tables most referenced each
+have a colour, which their lines and the references to them share. A schema of more than 24 tables opens with the
+tables' names alone.
+
+| In the diagram | Pointer | Key |
+| --- | --- | --- |
+| Light a table's relations, the rest quieter | point at it, or click it | arrows, Home, End |
+| Open the table as a table view | double click | Enter |
+| Move a table / the canvas | drag it / drag an empty place | |
+| Scroll / zoom at the pointer | wheel (Shift: sideways) / Ctrl+wheel (macOS: Cmd) or a pinch | `+` `-`, `0` shows all, `1` is 100% |
+| Show or hide a table's columns / every table's | the arrow in its heading / **Columns** | Space / `c` |
+| Step through the selected table's relations, go to the other end | Ctrl+click a reference's column | Tab, Shift+Tab, then `g` |
+| Find tables by name | the find in the heading | `/` or Ctrl+F, Enter keeps what it found |
+| Arrange the tables again | **Arrange** | `a` |
+| Close | × | Esc |
+
+The diagram's commands are also the first in the command menu while it is in front; other commands wait until it
+closes. Closed, it keeps where the tables were put, which show their columns and the selection for the next time. It
+reads up to 300 tables, each on its own, and its heading says when the schema has more. The terminal shows the same
+diagram as a list ([what differs](tui.md)).
+
+**Sessions…** lists a PostgreSQL server's sessions, to cancel a query (Enter) or end a session (Delete).
+**Compare Data…** compares the selected table's rows with the same table on another connection in Lenz Diff.
 
 ## Running and results
 
@@ -226,8 +247,10 @@ before it runs.
 
 ## Dashboards
 
-A dashboard shows saved charts on one page, read together. **New Dashboard…** (F7) makes one, **Add Chart…** adds a saved
-chart, and **Add to Dashboard…** on a chart in the Database panel does the same from there.
+A dashboard shows saved charts on one page, read together. Its charts may come from different connections, so
+dashboards stand beside the connections in the Database panel, under **Dashboards**, and Search Everywhere finds them
+by name. **New Dashboard…** (F7) makes one, **Add Chart…** adds a saved chart, and **Add to Dashboard…** on a chart in
+the Database panel does the same from there.
 
 - **Point at a date** in one chart and it is marked in every chart; where they group by different periods, the period that
   holds it. A place set to show **figures** gives that period's numbers and their change from the one before.
@@ -245,10 +268,11 @@ chart, and **Add to Dashboard…** on a chart in the Database panel does the sam
 **Edit Layout** (`e`) moves a chart by dragging it and sizes it by its edges, or with Shift+arrows, `+`, `-`, `>` and `<`. A
 chart stands beside the one before, below it, or on a new row, and shows as a chart, a table or figures.
 
-The page is a small TOML file in `$XDG_DATA_HOME/lenz-sql/dashboards/`, and **Show / Hide Dashboard Text** (`t`) shows it.
-Every change to the layout is an edit of that text, so Undo and Save work as in any file. A `.toml` file with a
-`[lenz-dashboard]` table opens as a page from any folder, so a team can keep one with its charts in a repository. There each
-chart needs `connection = "…"`, the connection's name on your machine.
+The page is a small TOML file in `$XDG_DATA_HOME/lenz-sql/dashboards/`, and **Code** beside its title (`t`, or
+**Show / Hide Dashboard Code** in F7) shows it. In a split view the page and its code stand side by side, each in its
+own pane. Every change to the layout is an edit of that text, so Undo and Save work as in any file. A `.toml` file with a
+`[lenz-dashboard]` table opens as a page from any folder, so a team can keep one with its charts in a repository.
+There each chart needs `connection = "…"`, the connection's name on your machine.
 
 ```toml
 [lenz-dashboard]

@@ -315,7 +315,7 @@ fn a_dashboard_is_made_filled_and_refreshed_by_itself() {
     assert_ne!(board(&f).cells[0].shown.as_ref().unwrap().id, first);
     // The text over the page, and a page whose text is wrong for a while.
     does(&mut f, Dash::Text);
-    assert!(f.sql.area() == Area::Editor && !f.sql.page_covers(&f.editor));
+    assert!(f.sql.area() == Area::Editor && f.sql.page_covers(&f.editor).is_none());
     f.editor.dispatch(Code::SelectAll);
     f.editor.dispatch(Code::InsertText { text: "[lenz-dashboard]\n[[chart]]\nwidth = \"x\"".into(), kind: code_core::text::EditKind::Paste });
     f.settle(|_, _| true);

@@ -119,28 +119,29 @@ fn wrap(text: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Vec<String> {
 }
 
 impl SqlWindow {
-    /// The page: over the focused pane of Lenz Code's view, or filling its element when the file's text is shown too.
-    pub(crate) fn page(&self, covers: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The page: over `pane` of Lenz Code's view, or filling its element when the file's text is shown too.
+    pub(crate) fn page(&self, pane: Option<u8>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
         let owner = entity.clone();
+        // A menu or a question of Lenz Code's stands over the page, and takes the pointer.
+        let live = self.editor.read(cx).modal.is_none();
         gpui::canvas(
             move |bounds, window, cx| {
-                let at = if covers { owner.read(cx).editor.read(cx).host_page() } else { bounds };
+                let at = pane.map_or(bounds, |pane| owner.read(cx).editor.read(cx).host_page(pane));
                 owner.update(cx, |w, cx| w.measure_page(at, cx));
-                window.insert_hitbox(at, HitboxBehavior::BlockMouse)
+                window.insert_hitbox(at, if live { HitboxBehavior::BlockMouse } else { HitboxBehavior::Normal })
             },
             move |_, hitbox: Hitbox, window, cx| {
                 entity.update(cx, |w, cx| w.paint_page(window, cx));
+                if !live { return; }
                 let page = &entity.read(cx).page;
-                if hitbox.is_hovered(window) {
-                    let style = match page.drag.as_ref().map(|d| matches!(d, Drag::Size { tall: true, .. })) {
-                        Some(true) => gpui::CursorStyle::ResizeUpDown,
-                        Some(false) if matches!(page.drag, Some(Drag::Size { .. })) => gpui::CursorStyle::ResizeLeftRight,
-                        _ if page.hot.is_some() => gpui::CursorStyle::PointingHand,
-                        _ => gpui::CursorStyle::Arrow,
-                    };
-                    window.set_window_cursor_style(style);
-                }
+                let style = match page.drag.as_ref().map(|d| matches!(d, Drag::Size { tall: true, .. })) {
+                    Some(true) => gpui::CursorStyle::ResizeUpDown,
+                    Some(false) if matches!(page.drag, Some(Drag::Size { .. })) => gpui::CursorStyle::ResizeLeftRight,
+                    _ if page.hot.is_some() => gpui::CursorStyle::PointingHand,
+                    _ => gpui::CursorStyle::Arrow,
+                };
+                window.set_cursor_style(style, &hitbox);
                 let at = |p: gpui::Point<gpui::Pixels>| (f32::from(p.x), f32::from(p.y));
                 let (e, h) = (entity.clone(), hitbox.clone());
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| if phase == DispatchPhase::Bubble {
@@ -165,7 +166,8 @@ impl SqlWindow {
         ).size_full()
     }
 
-    fn board(&self, cx: &App) -> Option<&Board> { self.sql.board(self.editor.read(cx).session()) }
+    /// The dashboard whose page shows.
+    fn board(&self, cx: &App) -> Option<&Board> { self.sql.page(self.editor.read(cx).session()).map(|p| p.1) }
 
     /// Gives the core the room the charts have at `at`, under the heading.
     fn measure_page(&mut self, at: Bounds<gpui::Pixels>, cx: &mut Context<Self>) {
@@ -241,9 +243,9 @@ impl SqlWindow {
     fn paint_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut page = std::mem::take(&mut self.page);
         let palette = self.session(cx).state().palette().clone();
-        let live = self.sql.area() == Area::Results && self.sql.dialog().is_none() && self.editor.read(cx).modal.is_none();
+        let live = self.sql.area() == Area::Results && self.sql.board(self.session(cx)).is_some() && self.sql.dialog().is_none() && self.editor.read(cx).modal.is_none();
         page.tiles.clear();
-        if let Some(b) = self.sql.board(self.editor.read(cx).session()) {
+        if let Some((_, b)) = self.sql.page(self.editor.read(cx).session()) {
             let mut pen = Pen { window, cx, ui: &self.ui, font: &self.font, font_size: self.font_size, k: self.k(1.0), line: self.line_h(), pal: &palette, mouse: page.mouse, hits: Vec::new(), dots: &self.dots };
             pen.fill(page.at, palette.bg);
             paint_head(&mut pen, &page.head);
@@ -352,6 +354,7 @@ impl SqlWindow {
 
     pub(crate) fn page_down(&mut self, (x, y): (f32, f32), extend: bool, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.page.keys = false;
+        self.with_editor(cx, |sql, editor| sql.focus_page(editor));
         if let Some((_, d)) = self.page.hits.iter().rfind(|h| h.0.has(x, y)) {
             let d = match d.clone() { Dash::PickSeries { tile, series, .. } => Dash::PickSeries { tile, series, add: extend }, d => d };
             return self.command(Command::Dash(d), window, cx);

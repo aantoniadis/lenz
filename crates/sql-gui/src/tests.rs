@@ -13,6 +13,7 @@ mod chart_bench;
 #[cfg(all(feature = "ai", unix))]
 mod agent;
 mod dash;
+mod diagram;
 mod diff;
 mod extras;
 mod fields;
@@ -420,6 +421,70 @@ fn quit_asks_lenz_code_about_unsaved_files_before_the_window_goes(cx: &mut TestA
     cx.run_until_parked();
     assert!(cx.update(|cx| cx.windows().is_empty()), "an unchanged workspace quits");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "-- select 1;");
+}
+
+#[gpui::test]
+fn the_windows_own_close_button_asks_about_an_unsaved_file_whatever_is_open(cx: &mut TestAppContext) {
+    // Nothing, Lenz SQL's menu, the results, a list of Lenz Code's, and the schema diagram.
+    for keys in ["", "f7", "f6", "ctrl-shift-a", "diagram"] {
+        let mut f = fixture(cx, Some(NUMBERS));
+        let path = console(&mut f, "select 1;", 0);
+        editor(&mut f, Code::InsertText { text: "-- ".into(), kind: code_core::text::EditKind::Typing });
+        if keys == "diagram" {
+            f.window.update(&mut f.v, |w, window, cx| w.command(Command::SchemaDiagram, window, cx)).unwrap();
+            settle(&mut f, |w, _| w.sql.diagram().is_some());
+        } else if !keys.is_empty() { f.v.simulate_keystrokes(keys); }
+        draw(&mut f.v);
+        assert!(!f.v.simulate_close());
+        f.v.run_until_parked();
+        assert!(read(&mut f, |w, cx| w.session(cx).close_prompt().is_some()), "it asks, after {keys:?}");
+        draw(&mut f.v);
+        f.v.simulate_keystrokes("d");
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()), "discarded, the window goes, after {keys:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "select 1;");
+    }
+}
+
+/// Shift, tapped twice.
+fn shift_twice(f: &mut Fixture) {
+    for _ in 0..2 { f.v.simulate_modifiers_change(Modifiers::shift()); f.v.simulate_modifiers_change(Modifiers::none()); }
+    settle(f, |w, cx| w.session(cx).state().navigation().is_none_or(|n| !n.pending));
+}
+
+#[gpui::test]
+fn shift_twice_opens_the_search_from_the_results_and_the_panel_and_runs_lenz_sqls_commands(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select x from t;", 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    for area in [Area::Results, Area::Panel] {
+        f.v.simulate_keystrokes(if area == Area::Results { "f6" } else { "alt-1" });
+        assert_eq!(read(&mut f, |w, _| w.sql.area()), area);
+        // A key between the taps makes them two single ones.
+        f.v.simulate_modifiers_change(Modifiers::shift());
+        f.v.simulate_modifiers_change(Modifiers::none());
+        f.v.simulate_keystrokes("down");
+        f.v.simulate_modifiers_change(Modifiers::shift());
+        f.v.simulate_modifiers_change(Modifiers::none());
+        f.v.run_until_parked();
+        assert!(read(&mut f, |w, cx| w.session(cx).state().navigation().is_none()), "one tap each side of a key, in {area:?}");
+        f.v.simulate_keystrokes("down");
+        shift_twice(&mut f);
+        assert!(read(&mut f, |w, cx| w.session(cx).state().navigation().is_some()), "it opens from {area:?}");
+        f.v.simulate_keystrokes("escape");
+        f.v.run_until_parked();
+    }
+    // The schema diagram gives way to the search.
+    f.window.update(&mut f.v, |w, window, cx| w.command(Command::SchemaDiagram, window, cx)).unwrap();
+    settle(&mut f, |w, _| w.sql.diagram().is_some());
+    shift_twice(&mut f);
+    assert!(read(&mut f, |w, cx| w.sql.diagram().is_none() && w.session(cx).state().navigation().is_some()));
+    f.v.simulate_input("add connection");
+    settle(&mut f, |w, cx| w.session(cx).state().navigation().is_some_and(|n| !n.pending && n.rows.first().is_some_and(|r| r.label == Command::AddConnection.label())));
+    f.v.simulate_keystrokes("enter");
+    f.v.run_until_parked();
+    assert!(dialog(&mut f).is_some() && read(&mut f, |w, cx| w.session(cx).state().navigation().is_none()), "the command ran: {:?}", dialog(&mut f));
 }
 
 #[gpui::test]

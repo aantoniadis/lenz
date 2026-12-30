@@ -6,6 +6,7 @@ mod agent;
 mod pivot;
 mod saved;
 mod dash;
+mod diagram;
 mod diff;
 mod extras;
 mod fields;

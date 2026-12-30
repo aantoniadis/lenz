@@ -169,7 +169,13 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
             let editor = cx.new(|cx| ReaderView::new(session, Some(root), cx));
             if let Some(path) = path { editor.update(cx, |v, cx| v.host_dispatch(Code::Open(path), cx)); }
             // Every change of Lenz Code's view (a key, a click, a file opened or closed) reaches the core.
-            let observed = cx.observe(&editor, |w: &mut SqlWindow, _, cx| w.sync(cx));
+            let observed = cx.observe_in(&editor, window, |w: &mut SqlWindow, _, window, cx| {
+                w.sync(cx);
+                // A question that Lenz Code opened by itself (its window's close button) takes the keys.
+                if w.sql.dialog().is_none() && w.editor.read(cx).modal.is_some() && w.focus.is_focused(window) { w.editor.read(cx).focus_handle().focus(window, cx); }
+                // Lenz SQL's own command, chosen in Lenz Code's Search Everywhere.
+                if let Some(command) = w.with_editor(cx, |sql, editor| sql.take_chosen(editor.session())) { w.command(command, window, cx); }
+            });
             let replies = replies(&sql, cx);
             let line = (fonts.font_size * 1.4).round();
             let mut w = SqlWindow {
@@ -218,9 +224,8 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 marking: false, page: dash::Page::default(),
                 field_boxes: Default::default(),
                 field_drag: None,
-                diagram_scroll: (0.0, 0.0),
-                diagram_seen: None,
-                diagram_at: Default::default(),
+                double_shift: Default::default(),
+                diagram: Default::default(),
                 kind_logos: Default::default(),
                 kind_uploads: Default::default(),
                 spans: Default::default(),
@@ -338,10 +343,10 @@ pub struct SqlWindow {
     field_boxes: FieldBoxes,
     /// A drag from a click in a text field: the field and its selection's anchor.
     field_drag: Option<(TextField, usize)>,
-    /// The schema diagram's scroll, the selected table it last scrolled to, and its canvas as last painted.
-    diagram_scroll: (f32, f32),
-    diagram_seen: Option<usize>,
-    diagram_at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Shift tapped twice while the keys are not Lenz Code's view's, which has its own.
+    double_shift: lenz_content::double_shift::DoubleShift,
+    /// The schema diagram's zoom and scroll, and what the pointer does on it.
+    diagram: diagram::View,
     /// The connection kinds' logos the form's cards draw, rasterized while the form is open, and their textures.
     pub(crate) kind_logos: std::collections::HashMap<&'static str, std::sync::Arc<gpui::RenderImage>>,
     pub(crate) kind_uploads: lenz_gpui::image::Uploads,
@@ -459,7 +464,7 @@ impl SqlWindow {
 
     /// Lenz SQL's dialogs and the result grid take keys at the window; Lenz Code's view otherwise.
     fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let window_keys = self.sql.dialog().is_some() || self.sql.area() != Area::Editor;
+        let window_keys = self.sql.dialog().is_some() || self.sql.area() != Area::Editor || self.sql.diagram().is_some();
         let target = if window_keys { self.focus.clone() } else { self.editor.read(cx).focus_handle() };
         if !target.is_focused(window) { target.focus(window, cx); }
     }
@@ -467,10 +472,18 @@ impl SqlWindow {
     /// Keys reach an open dialog of Lenz Code's (it keeps them) or Lenz SQL's first, then Lenz SQL's keys, then the
     /// result grid; the rest go on to Lenz Code's view.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.double_shift.interrupt();
         if self.key(event, window, cx) {
             cx.stop_propagation();
             cx.notify();
         }
+    }
+
+    /// Shift twice opens Search Everywhere from the results, a dashboard and the Database panel too.
+    fn modifiers(&mut self, event: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = event.modifiers;
+        if self.sql.dialog().is_some() || self.editor.read(cx).modal.is_some() || !self.focus.is_focused(window) { self.double_shift.reset(); }
+        else if self.double_shift.update(m.shift, m.control || m.alt || m.platform || m.function, std::time::Instant::now()) { self.code(CommandId::SearchEverywhere, window, cx); }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -495,10 +508,12 @@ impl SqlWindow {
             else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, k.modifiers.shift, window, cx); }
             return true;
         }
+        // The schema diagram covers what the other keys are for, and holds them too.
+        if self.sql.diagram().is_some() { self.diagram_key(event, window, cx); return true; }
         // Keys went back to Lenz Code's view by a click there.
         // Over a page there is no text for them: they come back to the page.
         if self.sql.area() != Area::Editor && !self.focus.is_focused(window) {
-            let paged = self.sql.page_covers(self.session(cx)) && !self.session(cx).state().terminal().focused();
+            let paged = self.sql.page_in_front(self.session(cx)) && !self.session(cx).state().terminal().focused();
             if !paged || self.sql.area() == Area::Panel { self.command(Command::SwitchArea, window, cx); }
             if paged { self.focus.focus(window, cx); }
         }
@@ -1009,12 +1024,7 @@ impl SqlWindow {
         };
         let command = match dialog {
             Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::GridMenu { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } | Dialog::RunTargets { .. } => list(key),
-            // The arrows move between tables, Enter opens the selected one as a table view.
-            Dialog::Diagram(_) => match key {
-                "left" => Some(Command::MenuMove(Move::Up)),
-                "right" => Some(Command::MenuMove(Move::Down)),
-                k => list(k),
-            },
+
             // Tab and the arrows turn the pages, the digits pick one; the text scrolls as a value's does.
             Dialog::Pages { pages, page, .. } => {
                 let n = pages.len().max(1);
@@ -2251,8 +2261,10 @@ impl Render for SqlWindow {
         // Lenz Code's view lays out and places its own painted buttons in the room left of the panel and above the
         // pane, not the window.
         // A dashboard is a page in place of its file's text, or in the pane's place under it.
-        let (dashed, covers) = (self.sql.board(self.session(cx)).is_some(), self.sql.page_covers(self.session(cx)));
-        if !dashed { self.page = dash::Page::default(); }
+        // One in the other pane of a split view stands there beside the file in front and its results.
+        let (dashed, over) = (self.sql.board(self.session(cx)).is_some(), self.sql.page_covers(self.session(cx)));
+        let covers = dashed && over.is_some();
+        if self.sql.page(self.session(cx)).is_none() { self.page = dash::Page::default(); }
         if covers { self.pane_h = 0.0; }
         let editor_h = if covers { body_h } else { (body_h - self.pane_h - EDGE).max(0.0) };
         let editor_w = (total_w - right).max(0.0);
@@ -2285,7 +2297,7 @@ impl Render for SqlWindow {
                 this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
                 cx.stop_propagation();
             })));
-        let (pane, grid) = if dashed { (div().size_full().when(!covers, |d| d.child(self.page(false, cx))), None) } else { self.pane(&palette, work_w, cx) };
+        let (pane, grid) = if dashed { (div().size_full().when(!covers, |d| d.child(self.page(None, cx))), None) } else { self.pane(&palette, work_w, cx) };
         if let Some(grid) = grid { self.grid = grid; }
         // The edge between Lenz Code's view and the pane: a line, and over it a handle three times as tall that
         // reaches into both (drawn last, so it gets the pointer there), lit while the pointer is over it. A double
@@ -2318,10 +2330,13 @@ impl Render for SqlWindow {
         // Nothing to run yet: what to connect, over the empty panes. Lenz Code's popups are drawn above it.
         let start = (self.sql.connections().is_empty() && self.session(cx).state().active().is_none())
             .then(|| div().absolute().left(px(work_x)).w(px(work_w)).top_0().bottom_0().child(self.start(self.editor.read(cx).modal.is_none(), &palette, cx)));
+        let diagram = self.diagram_view(&palette, (total_w, body_h), window, cx);
         let root = div()
             .id("sql")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key))
+            .on_modifiers_changed(cx.listener(Self::modifiers))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.double_shift.interrupt()))
             .on_mouse_move(cx.listener(Self::dragged))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::dropped))
             .size_full()
@@ -2339,7 +2354,7 @@ impl Render for SqlWindow {
                 .child(div().w(px(editor_w)).flex_none().h_full().relative().overflow_hidden()
                     .child(self.editor.clone())
                     .child(div().absolute().left(px(work_x)).w(px(work_w)).top_0().children(run.map(|r| r.0)))
-                    .when(covers, |d| d.child(div().absolute().size_full().child(self.page(true, cx))))
+                    .when(over.is_some(), |d| d.child(div().absolute().size_full().child(self.page(over, cx))))
                     // Over Lenz Code's view, whose own part ends above it: the pointer here is the pane's alone.
                     .when(!covers, |d| d.child(div().absolute().occlude().left(px(work_x)).w(px(work_w)).top(px(editor_h)).bottom_0().flex().flex_col()
                         .on_mouse_move(cx.listener(Self::dragged))
@@ -2350,14 +2365,15 @@ impl Render for SqlWindow {
                     .children(start))
                 .when(self.sql.panel().shown, |d| d.child(div().w(px(EDGE)).flex_none()))
                 .children(panel)
-                .children(panel_edge))
+                .children(panel_edge)
+                .children(diagram))
             .child(self.status_bar(&palette, cx));
         // The form's cards' logos are kept only while it is open.
         if !matches!(self.sql.dialog(), Some(Dialog::Form(_))) && !self.kind_logos.is_empty() {
             self.kind_logos.clear();
             self.kind_uploads.keep(Vec::new(), window);
         }
-        if !matches!(self.sql.dialog(), Some(Dialog::Diagram(_))) { (self.diagram_seen, self.diagram_scroll) = (None, (0.0, 0.0)); }
+
         // After every chart is painted: the pictures none of them used go.
         let dots = self.dots.clone();
         let root = root.child(gpui::canvas(|_, _, _| (), move |_, _, window, _| dots.end(window)).absolute().size_0());
@@ -2410,15 +2426,7 @@ impl Render for SqlWindow {
                     .child(text)
                     .child(close)
             }
-            Dialog::Diagram(d) => {
-                // As large as its tables, within the window.
-                let (char_w, line_h) = (lenz_gpui::cell_w(self.font_size), self.line_h());
-                let room = (total_w - 48.0).max(320.0);
-                let laid = diagram::layout(d, room - 16.0 - 2.0 * char_w, char_w, line_h);
-                max_w = (laid.size.0 + 16.0 + 4.0 * char_w).clamp(480.0_f32.min(room), room);
-                let canvas_h = (laid.size.1 + 2.0 * line_h).clamp(line_h * 6.0, (height * 0.86 - 4.0 * line_h).max(line_h * 6.0));
-                self.diagram_view(d, &palette, max_w - 16.0, canvas_h, cx)
-            }
+
             Dialog::Connections { selected, to } => {
                 let rows = self.sql.connection_choices().into_iter().map(|(label, ready)| (label, ready.err())).collect();
                 div().id("connections").child(Self::title(to.title())).child(self.list("connection", rows, *selected, &palette, cx))

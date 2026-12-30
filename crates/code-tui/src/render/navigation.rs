@@ -10,7 +10,11 @@ impl App {
         let mut order: Vec<usize> = (0..search.rows.len()).collect();
         if search.scope == Scope::Actions && search.query.trim().is_empty() {
             let groups = code_core::actions::CommandGroup::nested();
-            order.sort_by_cached_key(|i| search.rows.get(*i).map(|row| (row.disabled.is_some(), row.action().and_then(|id| groups.iter().position(|g| *g == id.group())))));
+            // A host's own commands first, by their groups.
+            order.sort_by_cached_key(|i| search.rows.get(*i).map(|row| {
+                let own = row.action().and_then(|id| groups.iter().position(|g| *g == id.group()));
+                (row.disabled.is_some(), own, own.is_none().then(|| row.detail.clone()))
+            }));
         }
         order
     }

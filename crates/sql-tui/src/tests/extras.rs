@@ -135,24 +135,19 @@ fn rows_insert_duplicate_and_preview_by_keys_and_the_pages_turn() {
 }
 
 #[test]
-fn the_diagram_lists_tables_with_keys_and_references_and_a_double_click_opens_one() {
+fn a_table_opened_from_the_diagram_has_its_tab_whose_x_closes_it() {
     let dir = folder(Some(SHOP));
     let mut app = App::new(config(dir.path()));
     tables(&mut app);
     app.sql.run(Command::SchemaDiagram, &mut app.editor).unwrap();
-    settle_until(&mut app, |app| matches!(app.sql.dialog(), Some(Dialog::Diagram(_))));
-    let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Schema of Numbers · 2 tables · 1 references") && shows(&rows, " ▣ c") && shows(&rows, "⚷ id") && shows(&rows, "→ c_id"), "{rows:#?}");
-    assert!(shows(&rows, " → c.id"), "the reference names its column: {rows:#?}");
-    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    settle_until(&mut app, |app| app.sql.diagram().is_some());
     // A click selects a table, a second opens it.
-    let (x, y) = find(&mut app, " ▣ o");
-    click(&mut app, x + 2, y);
-    assert!(matches!(app.sql.dialog(), Some(Dialog::Diagram(d)) if d.selected == 1));
-    click(&mut app, x + 2, y);
+    let (x, y) = find(&mut app, "▾ o");
+    click(&mut app, x + 3, y);
+    assert_eq!(app.sql.diagram().and_then(|d| d.selected), Some(1));
+    click(&mut app, x + 3, y);
     settle_until(&mut app, |app| app.sql.results(app.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.state == State::Done) && !app.sql.busy());
-    assert_eq!(app.sql.dialog(), None);
-    assert!(app.editor.session().state().active().unwrap().source().ends_with(".tables/o.sql"));
+    assert!(app.sql.diagram().is_none() && app.editor.session().state().active().unwrap().source().ends_with(".tables/o.sql"));
     // The result's tab is titled by its table, and its × closes it.
     let rows = screen(&mut app, 100, 30);
     assert!(shows(&rows, " ✓ o ◇ × "), "{rows:#?}");

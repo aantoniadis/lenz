@@ -87,17 +87,17 @@ impl App {
         fill(buf, area, base);
         if area.width < 4 || area.height == 0 { self.page = page; return; }
         let session = self.editor.session();
-        let Some(b) = self.sql.board(session) else { self.page = page; return };
+        let Some((_, b)) = self.sql.page(session) else { self.page = page; return };
         let said = b.problem.is_some() || b.asks.is_some();
         let head = if area.height >= 8 || said && area.height >= 3 { 2 } else { 1 };
         let body = Rect { y: area.y + head, height: area.height - head, ..area };
         page.body = body;
         self.sql.set_page(View { lines: body.height, narrow: area.width < WIDE, gap: 1 }, session);
         let session = self.editor.session();
-        let Some(b) = self.sql.board(session) else { self.page = page; return };
+        let Some((_, b)) = self.sql.page(session) else { self.page = page; return };
         let mut at = Vec::new();
         draw_head(buf, Rect { height: head, ..area }, b, p, &mut at);
-        let live = self.sql.area() == Area::Results && self.sql.dialog().is_none() && !self.editor.0.modal();
+        let live = self.sql.area() == Area::Results && self.sql.board(session).is_some() && self.sql.dialog().is_none() && !self.editor.0.modal();
         if b.cells.is_empty() {
             let lines = Board::EMPTY.iter().flat_map(|t| wrap(t, usize::from(body.width.saturating_sub(4)))).collect::<Vec<_>>();
             for (n, line) in lines.iter().enumerate().take(usize::from(body.height)) { put(buf, Rect { x: body.x + 2, width: body.width - 2, ..row(body, n as u16) }, line, if n == 0 { base } else { style(p.dim, p.bg) }); }
@@ -153,7 +153,7 @@ impl App {
     /// The page's keys: moving, one chart over the page, its picks and its layout; Lenz Code's own for files, tabs and the
     /// window.
     pub(crate) fn page_key(&mut self, key: KeyEvent) {
-        let Some(b) = self.sql.board(self.editor.session()) else { return };
+        let Some(b) = self.sql.page(self.editor.session()).map(|p| p.1) else { return };
         let (ctrl, shift, alt) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::SHIFT), key.modifiers.contains(KeyModifiers::ALT));
         let page = usize::from(self.page.body.height.max(1));
         let to = match key.code {
@@ -188,7 +188,7 @@ impl App {
         if matches!(d, Dash::Full | Dash::Rows) { self.page.first = Corner::default(); }
         self.command(Command::Dash(d));
         // The place pointed at stays in view.
-        if moved && let Some(b) = self.sql.board(self.editor.session()) && b.full == Some(false) && let Some((tile, spot)) = b.at
+        if moved && let Some(b) = self.sql.page(self.editor.session()).map(|p| p.1) && b.full == Some(false) && let Some((tile, spot)) = b.at
             && let Some(plot) = b.plot(tile) && let Some(shown) = self.page.tiles.first().and_then(|t| chart::shown(t.plot)) {
             self.page.first = self.page.first.follow(plot, shown, spot);
         }
@@ -198,7 +198,7 @@ impl App {
     fn page_under(&self, x: u16, y: u16) -> Option<(usize, Option<Spot>)> {
         let t = self.page.tiles.iter().find(|t| t.at.contains((x, y).into()))?;
         let (lx, ly) = t.local(x, y)?;
-        let plot = self.sql.board(self.editor.session())?.plot(t.tile);
+        let plot = self.sql.page(self.editor.session()).map(|p| p.1)?.plot(t.tile);
         Some((t.tile, plot.and_then(|plot| chart::hovered(plot, t.plot, lx, ly))))
     }
 
@@ -206,12 +206,12 @@ impl App {
     fn page_part(&self, x: u16, y: u16) -> Option<Marked> {
         let t = self.page.tiles.iter().find(|t| t.at.contains((x, y).into()))?;
         let (lx, ly) = t.local(x, y)?;
-        chart::part(self.sql.board(self.editor.session())?.plot(t.tile)?, t.plot, lx, ly).map(|(table, part)| table.mark_of(part))
+        chart::part(self.sql.page(self.editor.session()).map(|p| p.1)?.plot(t.tile)?, t.plot, lx, ly).map(|(table, part)| table.mark_of(part))
     }
 
     /// The pointer over the page; whether it was the page's.
     pub(crate) fn page_mouse(&mut self, mouse: MouseEvent) -> bool {
-        let Some(b) = self.sql.board(self.editor.session()).filter(|_| !self.page.at.is_empty()) else { return false };
+        let Some(b) = self.sql.page(self.editor.session()).map(|p| p.1).filter(|_| !self.page.at.is_empty()) else { return false };
         let (x, y) = (mouse.column, mouse.row);
         let inside = self.page.at.contains((x, y).into());
         let extend = mouse.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL);
@@ -254,6 +254,7 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                self.sql.focus_page(&mut self.editor);
                 if let Some((_, command)) = self.controls_at.iter().find(|(r, _)| r.contains((x, y).into())) {
                     let command = match command.clone() { Command::Dash(Dash::PickSeries { tile, series, .. }) => Command::Dash(Dash::PickSeries { tile, series, add: extend }), c => c };
                     self.command(command);
@@ -263,7 +264,7 @@ impl App {
                 if editing && full.is_none() {
                     // An edge of a chart: its right one is one column past it, its lower one the line under it.
                     let edge = self.page.tiles.iter().find_map(|t| {
-                        let bottom = t.top + i32::from(self.sql.board(self.editor.session())?.slots.iter().find(|s| s.tile == t.tile)?.height);
+                        let bottom = t.top + i32::from(self.sql.page(self.editor.session()).map(|p| p.1)?.slots.iter().find(|s| s.tile == t.tile)?.height);
                         if x == t.at.right() && y >= t.at.y && y < t.at.bottom() { Some(Drag::Size { tile: t.tile, tall: false }) }
                         else if i32::from(y) == bottom && x >= t.at.x && x < t.at.right() { Some(Drag::Size { tile: t.tile, tall: true }) } else { None }
                     });
@@ -294,7 +295,7 @@ impl App {
 
     /// The last first row of the list over the page.
     fn page_last(&self) -> usize {
-        self.sql.board(self.editor.session()).and_then(|b| b.cells.get(b.selected)).map_or(0, |c| c.listed.len().saturating_sub(usize::from(self.page.body.height.saturating_sub(1))))
+        self.sql.page(self.editor.session()).map(|p| p.1).and_then(|b| b.cells.get(b.selected)).map_or(0, |c| c.listed.len().saturating_sub(usize::from(self.page.body.height.saturating_sub(1))))
     }
 
     fn page_drag(&mut self, drag: Drag, x: u16, y: u16) {
@@ -304,7 +305,7 @@ impl App {
                 if let Some(at) = at.filter(|at| *at != to) { self.page.drag = Some(Drag::Pick { tile, from, to: at, add }); }
             }
             Drag::Move { tile, .. } => {
-                let Some(b) = self.sql.board(self.editor.session()) else { return };
+                let Some(b) = self.sql.page(self.editor.session()).map(|p| p.1) else { return };
                 let on = self.page.tiles.iter().find(|t| t.at.contains((x, y).into()));
                 let place = on.map(|t| (t.tile, f32::from(x - t.at.x) / f32::from(t.at.width.max(1)), f32::from(y - t.at.y) / f32::from(t.at.height.max(1))));
                 // Between charts nothing is meant; under them all, a row of its own.
@@ -313,7 +314,7 @@ impl App {
                 self.page.drag = Some(Drag::Move { tile, change, on: place.map(|p| p.0) });
             }
             Drag::Size { tile, tall } => {
-                let Some(b) = self.sql.board(self.editor.session()) else { return };
+                let Some(b) = self.sql.page(self.editor.session()).map(|p| p.1) else { return };
                 let (Some(t), Some(of)) = (self.page.tiles.iter().find(|t| t.tile == tile), b.sheet.tiles.get(tile)) else { return };
                 let (width, height) = if tall { (of.width, (i32::from(y) - t.top - 1).max(1) as u16) } else {
                     let column = f32::from(self.page.at.width.saturating_sub(2) + GUTTER) / f32::from(dash::file::COLUMNS);

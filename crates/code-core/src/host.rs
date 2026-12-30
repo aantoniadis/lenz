@@ -51,6 +51,24 @@ pub enum AgentWord {
     Gone(Agent),
 }
 
+/// A command of the host's in Search Everywhere. The one chosen there is the host's to run
+/// ([`crate::session::State::host_action`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostAction {
+    pub label: &'static str,
+    pub group: &'static str,
+    pub shortcut: Option<&'static str>,
+    /// Why it cannot run now.
+    pub disabled: Option<&'static str>,
+}
+
+/// What the host adds to Search Everywhere: its commands, and files of its own outside the open folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostSearch {
+    pub actions: Vec<HostAction>,
+    pub files: Vec<std::path::PathBuf>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Host {
     /// Command groups hidden from both menus and refused from keys.

@@ -118,7 +118,7 @@ impl Dash {
             Dash::AddText => "Add or Change Text…",
             Dash::Refresh => "Refresh Dashboard",
             Dash::Allow => "Read This Dashboard",
-            Dash::Text => "Show / Hide Dashboard Text",
+            Dash::Text => "Show / Hide Dashboard Code",
             Dash::Every => "Refresh Every…",
             Dash::Values => "Dashboard Parameters…",
             Dash::EditLayout => "Edit Layout",
@@ -153,6 +153,9 @@ impl Dash {
         }
     }
 
+    /// Whether it only looks around in the page, which the pointer does in the pane not in front too.
+    fn looks(&self) -> bool { matches!(self, Dash::Point(_) | Dash::Scroll(_) | Dash::Top(_)) }
+
     /// A word for its control on a chart's own line, where its full name stands under the pointer.
     pub fn word(&self) -> &'static str {
         match self {
@@ -172,6 +175,7 @@ impl Dash {
             Dash::TileColors => "Colors",
             Dash::Remove => "Remove",
             Dash::Refresh => "Refresh",
+            Dash::Text => "Code",
             Dash::Allow => "Read",
             other => other.label(),
         }
@@ -238,8 +242,9 @@ pub(crate) struct Desk {
     readings: Vec<read::Reading>,
     seats: Vec<read::Seat>,
     alarm: bool,
-    /// The one in front at the last sync.
+    /// The one whose page showed at the last sync, and the pane in front then.
     front: Option<PathBuf>,
+    pane: u8,
     /// A change for a dashboard that is being opened.
     add: Option<(PathBuf, Change)>,
     /// What the open list offers: a name, what it is of, its file.
@@ -256,12 +261,39 @@ impl Sql {
 
     fn board_mut(&mut self, editor: &Session) -> Option<&mut Board> { self.dash.open.get_mut(&active_file(editor)?) }
 
-    /// Whether the page covers its file's text.
-    pub fn page_covers(&self, editor: &Session) -> bool { self.board(editor).is_some_and(|b| !b.text_shown) }
+    fn page_mut(&mut self, editor: &Session) -> Option<&mut Board> {
+        let pane = self.page(editor)?.0;
+        self.dash.open.get_mut(editor.state().shown(pane)?.source())
+    }
+
+    /// The dashboard whose page shows, and its pane: the one in front, else the other pane's of a split view.
+    pub fn page<'a>(&'a self, editor: &Session) -> Option<(u8, &'a Board)> {
+        let (state, front) = (editor.state(), editor.state().focused_pane());
+        let of = |pane: u8| state.shown(pane).filter(|t| t.is_file()).and_then(|t| self.dash.open.get(t.source()));
+        match (of(front), of(1 - front)) {
+            // The file in both panes: its page stays where it is.
+            (Some(b), Some(other)) if std::ptr::eq(b, other) => Some((b.pane, b)),
+            (Some(b), _) => Some((front, b)),
+            (None, other) => other.filter(|b| !b.text_shown).map(|b| (1 - front, b)),
+        }
+    }
+
+    /// The pane whose text a page covers.
+    pub fn page_covers(&self, editor: &Session) -> Option<u8> { self.page(editor).filter(|(_, b)| !b.text_shown).map(|p| p.0) }
+
+    /// Whether a page covers the text of the pane in front, which then has no use for keys.
+    pub fn page_in_front(&self, editor: &Session) -> bool { self.page_covers(editor) == Some(editor.state().focused_pane()) }
+
+    /// A press on the page: its pane is the one in front from then on.
+    pub fn focus_page(&mut self, editor: &mut dyn Editor) {
+        let Some(pane) = self.page_covers(editor.session()).filter(|p| *p != editor.session().state().focused_pane()) else { return };
+        editor.dispatch(Code::FocusPane(pane));
+        self.sync(editor);
+    }
 
     /// The room the adapter has for the page; it says so before it draws.
     pub fn set_page(&mut self, view: View, editor: &Session) {
-        let Some(b) = self.board_mut(editor).filter(|b| b.view != view) else { return };
+        let Some(b) = self.page_mut(editor).filter(|b| b.view != view) else { return };
         let again = (b.view.narrow, b.view.gap) != (view.narrow, view.gap);
         b.view = view;
         b.place();
@@ -275,12 +307,21 @@ impl Sql {
         let session = editor.session();
         let state = session.state();
         let gone: Vec<PathBuf> = self.dash.open.keys().filter(|p| !state.tabs().iter().any(|t| t.is_file() && t.source() == p.as_path())).cloned().collect();
-        let front = active_file(session).filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")));
         for path in gone { self.dash_forget(&path); }
+        // The pane in front changed to one no page covers: the keys go to its text.
+        let pane = state.focused_pane();
+        let turned = std::mem::replace(&mut self.dash.pane, pane) != pane;
+        if turned && self.area == Area::Results && self.page_covers(session).is_some_and(|p| p != pane) { self.area = Area::Editor; }
+        // The one in front, else the other pane's of a split view, whose page shows too.
+        let toml = |pane: u8| state.shown(pane).filter(|t| t.is_file() && t.source().extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")));
+        let shown = toml(pane).or_else(|| toml(1 - pane).filter(|t| self.dash.open.get(t.source()).is_none_or(|b| !b.text_shown)));
+        let front = shown.map(|t| t.source().to_path_buf());
+        let active = active_file(session) == front;
+        let beside = state.shown(1 - pane).is_some_and(|t| Some(t.source()) == front.as_deref()) && active;
         let came = self.dash.front != front;
         self.dash.front.clone_from(&front);
         let Some(path) = front else { return };
-        let Some(view) = state.active().and_then(|t| state.view(t.id())) else { return };
+        let Some(view) = shown.and_then(|t| state.view(t.id())) else { return };
         let snapshot = view.snapshot();
         let changed = self.dash.open.get(&path).is_none_or(|b| b.key != snapshot.key());
         if changed || came {
@@ -288,7 +329,7 @@ impl Sql {
             let Some(text) = text else {
                 // Text that stopped being one while it is written keeps its page.
                 match self.dash.open.get_mut(&path) {
-                    Some(b) if b.text_shown => { b.key = snapshot.key(); b.problem = Some(format!("The file has no [{}] any more", file::HEAD)); }
+                    Some(b) if b.text_shown || beside => { b.key = snapshot.key(); b.problem = Some(format!("The file has no [{}] any more", file::HEAD)); }
                     Some(_) => self.dash_forget(&path),
                     None => {}
                 }
@@ -298,16 +339,18 @@ impl Sql {
             board.key = snapshot.key();
             self.dash_take(path.parent().unwrap_or(Path::new("")), text.to_string().into(), &mut board);
             self.dash.open.insert(path.clone(), board);
-            if new && !editor.modal() { self.area = Area::Results; }
+            if new && active && !editor.modal() { self.area = Area::Results; }
             self.dash_want(&path, false);
         }
-        if let Some((_, change)) = self.dash.add.take_if(|(p, _)| *p == path) {
+        if let Some((_, change)) = self.dash.add.take_if(|(p, _)| active && *p == path) {
             self.dash_change(&[change], editor);
             if let Some(b) = self.dash.open.get_mut(&path) { b.selected = usize::MAX; }
             return self.dash_sync(editor);
         }
         let now = (self.config.clock)();
+        let place = self.page(editor.session()).map(|p| p.0);
         let Some(b) = self.dash.open.get_mut(&path) else { return };
+        if let Some(place) = place { b.pane = place; }
         if b.selected == usize::MAX { b.selected = b.cells.len().saturating_sub(1); b.reveal(); }
         // Read again by itself, only while it is in front, and never twice at once.
         let every = b.sheet.refresh.map(|n| Duration::from_secs(u64::from(n) * 60));
@@ -319,7 +362,7 @@ impl Sql {
         let due = b.due;
         if again { self.dash_want(&path, true); }
         self.dash_alarm(due, now);
-        if self.area == Area::Editor && self.page_covers(editor.session()) && !editor.modal() && !editor.session().state().terminal().focused() { self.area = Area::Results; }
+        if self.area == Area::Editor && self.page_in_front(editor.session()) && !editor.modal() && !editor.session().state().terminal().focused() { self.area = Area::Results; }
         if self.connections_changed_for_dash() { self.dash_pump(); }
     }
 
@@ -370,7 +413,7 @@ impl Sql {
             Dash::AddTo => return self.dash_chart(editor).map(|_| ()).ok_or("Select a saved chart first: Save Chart… keeps one"),
             _ => {}
         }
-        let b = self.board(editor).ok_or(NONE)?;
+        let b = if d.looks() { self.page(editor).map(|p| p.1) } else { self.board(editor) }.ok_or(NONE)?;
         let some = if b.cells.is_empty() { Err(EMPTY) } else { Ok(()) };
         let cell = b.cells.get(b.selected);
         let layout = || {
@@ -452,7 +495,8 @@ impl Sql {
             }
             _ => {}
         }
-        let Some(path) = active_file(editor.session()) else { return };
+        let pane = self.page(editor.session()).filter(|_| d.looks()).map(|p| p.0);
+        let Some(path) = pane.map_or_else(|| active_file(editor.session()), |pane| Some(editor.session().state().shown(pane)?.source().to_path_buf())) else { return };
         let Some(b) = self.dash.open.get_mut(&path) else { return };
         let i = b.selected;
         let mut changes = Vec::new();

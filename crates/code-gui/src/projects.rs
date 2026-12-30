@@ -103,7 +103,7 @@ impl ProjectsWindow {
     /// The window's own close button: every project closes, each asking about its unsaved work.
     pub(crate) fn window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.views.iter().all(|v| v.read(cx).session.closed()) { return true; }
-        if self.views.iter().all(|v| v.read(cx).modal.is_none()) { close::request_window(window.window_handle(), cx); }
+        close::request_window(window.window_handle(), cx);
         false
     }
 

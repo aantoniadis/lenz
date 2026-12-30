@@ -76,6 +76,8 @@ pub struct Board {
     pub slots: Vec<Slot>,
     /// The file's text shows above the page.
     pub text_shown: bool,
+    /// The pane it stands in: it stays there while the other pane of a split shows the file's text.
+    pub(crate) pane: u8,
     pub editing: bool,
     /// The chart that has the keys.
     pub selected: usize,
@@ -112,7 +114,7 @@ impl Board {
     pub(crate) fn connection(&self) -> Option<&str> { self.cells.get(self.selected).into_iter().chain(&self.cells).find_map(|c| c.source.as_ref()).map(|s| s.connection.as_str()) }
 
     pub(crate) fn new(key: SnapshotKey) -> Self {
-        Self { key, text: String::new(), sheet: Sheet::default(), problem: None, cells: Vec::new(), slots: Vec::new(), text_shown: false, editing: false, selected: 0, full: None, picks: Vec::new(), at: None, days: None,
+        Self { key, text: String::new(), sheet: Sheet::default(), problem: None, cells: Vec::new(), slots: Vec::new(), text_shown: false, pane: 0, editing: false, selected: 0, full: None, picks: Vec::new(), at: None, days: None,
             scroll: 0, top: 0, view: View { lines: 0, narrow: false, gap: 1 }, sizing: None, allowed: HashSet::new(), asks: None, due: None, tints: HashMap::new(), wanted: Vec::new() }
     }
 
@@ -364,8 +366,8 @@ impl Board {
         match (self.full.is_some(), self.editing) {
             (true, _) => &[Dash::TileColors, Dash::Rows, Dash::Query, Dash::Back],
             (_, true) => &[Dash::AddText, Dash::AddChart, Dash::EditLayout],
-            _ if self.cells.is_empty() => &[Dash::AddText, Dash::AddChart],
-            _ => &[Dash::Refresh, Dash::EditLayout],
+            _ if self.cells.is_empty() => &[Dash::Text, Dash::AddText, Dash::AddChart],
+            _ => &[Dash::Text, Dash::Refresh, Dash::EditLayout],
         }
     }
 
@@ -378,7 +380,7 @@ impl Board {
 
     /// The word on `d`'s control as the dashboard is now.
     pub fn word(&self, d: &Dash) -> &'static str {
-        match d { Dash::EditLayout if self.editing => "Done", Dash::Rows if self.full == Some(true) => "Chart", other => other.word() }
+        match d { Dash::EditLayout if self.editing => "Done", Dash::Text if self.text_shown => "Hide Code", Dash::Rows if self.full == Some(true) => "Chart", other => other.word() }
     }
 
     /// The keys the page has now, for the status line.
@@ -387,7 +389,7 @@ impl Board {
             (Some(true), _) => &[("↑↓", "rows"), ("r", "chart"), ("o", "query"), ("Esc", "dashboard")],
             (Some(false), _) => &[("←→", "places"), ("Space", "filter"), ("r", "rows"), ("o", "query"), ("Esc", "dashboard")],
             (_, true) => &[("Shift+arrows", "move"), ("+ -", "width"), ("> <", "height"), ("b", "place"), ("s", "show as"), ("Del", "remove"), ("e", "done")],
-            _ if self.cells.is_empty() => &[("t", "text")],
+            _ if self.cells.is_empty() => &[("t", "code")],
             _ if self.picks.is_empty() => &[("arrows", "charts"), ("Enter", "whole page"), ("r", "rows"), ("o", "query"), ("F5", "refresh"), ("e", "edit layout"), ("t", "text")],
             _ => &[("arrows", "charts"), ("Enter", "whole page"), ("r", "rows"), ("o", "query"), ("F5", "refresh"), ("e", "edit layout"), ("x", "all rows")],
         }

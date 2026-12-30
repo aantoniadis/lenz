@@ -226,8 +226,10 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   is there. The Database panel lists the files under **Charts**; **Move Chart to Trash** is in a row's menu (Linux). A chart's
   line in an open file is rewritten when its chart changes, as one edit; a line Lenz cannot read stays, and the line over the
   results says what in it is wrong.
+- Search Everywhere (Shift twice) lists the F7 menu's commands and the dashboards beside Lenz Code's own, and opens from the
+  results, a dashboard and the Database panel too. In the terminal Shift twice needs one that reports modifier keys.
 - Dashboards: see the [guide](sql.md#dashboards) for what they do. On the page the arrow keys select a chart, Enter opens it
-  over the page, where the arrows move the pointer and Space filters by the place pointed at; `r` rows, `o` query, `t` text,
+  over the page, where the arrows move the pointer and Space filters by the place pointed at; `r` rows, `o` query, `t` code,
   `p` parameters, `c` colors, `x` clears the filters, F5 reads again, `e` Edit Layout, Escape goes back. In Edit Layout
   Shift+arrows move, `+` `-` `>` `<` size, `b` places it beside, below or on a new row, `s` shows it as chart, table or
   figures, `c` gives it its own colors and Delete removes it; dragging does the same in both. The terminal draws the page in
@@ -297,11 +299,22 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   referenced table, with a WHERE on its key; Lenz Code's Back returns to the earlier file. **Generate SQL** writes a
   table's SELECT, INSERT, UPDATE (by its key), DELETE or DDL, its values as `:column` parameters, at the caret of the
   active console when it runs on that connection, else onto the clipboard.
-- **Schema Diagram** (F7) reads the target connection's tables (those its panel shows, up to 60) and draws each with
-  its columns, a key's marked (⚷ in the terminal) and a reference's with an arrow: the GUI as boxes in a grid
-  on a canvas with a line per foreign key to the column it references, run between the boxes, the selected table's lit, the wheel
-  scrolling (Shift sideways); the terminal as the tables one under another, each reference followed by what it
-  references. The arrows select a table, Enter (or a double click; a single click selects) opens it as a table view.
+- **Schema Diagram** (F7; again closes it) reads the target connection's tables (those its panel shows, up to 300)
+  and shows them in place of the window's body until it closes. The core places the tables by their foreign keys and
+  holds the selection, the marked relation, the find and which tables show their columns (none at first in a schema
+  of more than 24), and keeps them for the next time; its commands (**Find Table in Diagram…**, **Next Related
+  Table**, **Go to Related Table**, **Open Selected Table**, **Show / Hide Table's Columns**, **Show / Hide All
+  Tables' Columns**, **Arrange Tables**, **Close Schema Diagram**) lead the command menu while it is in front, and
+  other commands say to close it first. The GUI draws a canvas: a table right of those it references, a line from each
+  reference's column to its key, the most referenced tables in colours of the theme, the table under the pointer or
+  selected lit with its relations; the wheel scrolls and with Ctrl zooms at the pointer, a drag moves a table or the
+  canvas, `+` `-` `0` `1` zoom, and under the size its text reads at a table is a block with its name. The terminal
+  draws a list: a row per table (▸ columns hidden, ▾ shown; ⚷ a key's, → a reference's), the selected table's
+  relations under it (→ what it references, ← what references it). In both, Tab and Shift+Tab mark a relation and `g`
+  goes to its other end, Space shows or hides the selected table's columns and `c` every table's, `/` or Ctrl+F finds
+  tables by name (Enter keeps what was found, Esc lets it go), Enter or a double click opens the table as a table
+  view, and Esc closes. The GUI's arrows go to the table at that side; the terminal's Up and Down go through the list,
+  Left hides the selected table's columns and Right shows them, and a click on a relation goes to its other end.
 - **Sessions…** (F7, PostgreSQL) lists the server's client sessions: user, database, state and what it waits on,
   seconds in the query and the query, this session marked and refused. Enter cancels the selected session's query
   (`pg_cancel_backend`); Delete, with the filter empty, asks, then ends it (`pg_terminate_backend`); the list reads
@@ -389,8 +402,10 @@ roll it back without asking;
 a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. DuckDB's Object
 Details and editing queries (`duckdb_columns()`, `duckdb_constraints()` and friends) have not been run here,
 for want of the `duckdb` CLI; SSH tunnels have been checked only against a failing `ssh`, not a live bastion. The results pane
-uses Lenz Code's theme. About shows text without the logo. The terminal's schema diagram lists the tables with their
-references named rather than drawn as lines, and both stop at 60 tables; Sessions is PostgreSQL's only.
+uses Lenz Code's theme. About shows text without the logo. The terminal's schema diagram is a list: it has no canvas,
+so nothing in it zooms, scrolls sideways or moves a table, a reference is named rather than drawn as a line, and
+**Arrange Tables** changes only what the GUI draws. Both stop at 300 tables, each read on its own; reading that many
+from a PostgreSQL server has not been timed here. Sessions is PostgreSQL's only.
 
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the

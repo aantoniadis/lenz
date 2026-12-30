@@ -46,16 +46,17 @@ impl SqlWindow {
         ui::button(&self.ui, &self.chrome(palette), palette, self.k(1.0), "app-menu", Some(glyphs::MENU), "".into(), Look::default())
             .tooltip(tip_view("Menu  F10".into(), palette))
             .on_click(cx.listener(|this, _, window, cx| {
-                if this.sql.dialog().is_some() { return; }
+                if this.sql.dialog().is_some() || this.sql.diagram().is_some() { return; }
                 this.editor.read(cx).focus_handle().focus(window, cx);
                 this.editor.update(cx, |v, cx| v.host_menu(cx));
                 cx.notify();
             }))
     }
 
-    /// Runs one of Lenz Code's commands with the keys in its view, unless a dialog of Lenz SQL's is open.
+    /// Runs one of Lenz Code's commands with the keys in its view, unless a dialog of Lenz SQL's is open or its
+    /// schema diagram covers that view, but for Search Everywhere, which the diagram gives way to.
     pub(crate) fn code(&mut self, command: CommandId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sql.dialog().is_some() { return; }
+        if self.sql.dialog().is_some() || self.sql.diagram().is_some() && command != CommandId::SearchEverywhere { return; }
         self.editor.read(cx).focus_handle().focus(window, cx);
         self.editor.update(cx, |v, cx| v.run(command, window, cx));
         cx.notify();
@@ -98,7 +99,7 @@ impl SqlWindow {
             self.tool("command-field", glyphs::SEARCH, "", Command::ShowCommands, Look::default(), palette, cx).into_any_element()
         };
         let right = div().flex().when(wide, |d| d.flex_1()).justify_end().items_center().gap(px(2.0 * k))
-            .when(place.is_some() && wide, |d| d.child(self.tool("Diagram", glyphs::GRAPH, if roomy { "Diagram" } else { "" }, Command::SchemaDiagram, Look::default(), palette, cx)));
+            .when(place.is_some() && wide, |d| d.child(self.tool("Diagram", glyphs::GRAPH, if roomy { "Diagram" } else { "" }, Command::SchemaDiagram, Look { on: self.sql.diagram().is_some(), ..Look::default() }, palette, cx)));
         div().h(px(self.top_h())).flex_none().flex().items_center().gap(px(10.0 * k)).px(px(8.0 * k)).overflow_hidden()
             .bg(color(chrome.bar)).border_b_1().border_color(color(chrome.line)).text_color(color(chrome.ink.normal))
             .child(left).child(field).child(right)
@@ -136,7 +137,7 @@ impl SqlWindow {
         let (chrome, k) = (self.chrome(palette), self.k(1.0));
         let (message, position, room) = self.editor.read(cx).host_status();
         // The caret's place in a text that a page covers says nothing.
-        let position = if self.sql.page_covers(self.session(cx)) { String::new() } else { position };
+        let position = if self.sql.page_in_front(self.session(cx)) { String::new() } else { position };
         let running = self.sql.running_status();
         let item = |id: &'static str, text: String, command: CommandId, cx: &mut Context<Self>| div().id(id).debug_selector(move || id.into()).px(px(7.0 * k)).h_full().flex().items_center()
             .min_w(px(0.0)).overflow_hidden().whitespace_nowrap().cursor_pointer().hover(|d| d.text_color(color(chrome.ink.strong))).child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(text))
