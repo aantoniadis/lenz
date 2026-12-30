@@ -534,7 +534,8 @@ fn a_canvas_lands_while_the_user_types_in_the_editor() {
     draw(&mut a, 140, 40);
     assert!(a.layout.canvases.is_empty() && !a.result_keys(), "the file stays in front");
     assert_eq!(text(&a), format!("ah{CART}"), "every letter is the editor's");
-    key(&mut a, KeyCode::Char('z'), KeyModifiers::CONTROL);
+    // Letters typed more than half a second apart, as on a busy computer, are two steps to undo.
+    for _ in 0..2 { key(&mut a, KeyCode::Char('z'), KeyModifiers::CONTROL); }
     settle(&mut a, |a| a.session.state().tabs().iter().all(|t| !a.session.state().tab_dirty(t.id())));
 
     // Asked for, it comes to the front with the keys; its way back leads to the stop it names.

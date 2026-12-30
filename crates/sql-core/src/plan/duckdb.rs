@@ -14,8 +14,8 @@ pub fn steps(answer: &str) -> Option<Steps> {
     let document: Value = serde_json::from_str(answer).ok()?;
     let mut top = match document.get("operator") { Some(o) => o.get(0)?, None => document.get(0)? };
     // What carries out the EXPLAIN itself.
-    while matches!(text(top, "name"), "RESULT_COLLECTOR" | "EXPLAIN_ANALYZE" | "EXPLAIN") { top = top.get("children")?.get(0)?; }
-    top.get("name")?;
+    while matches!(operator(top), "RESULT_COLLECTOR" | "EXPLAIN_ANALYZE" | "EXPLAIN") { top = top.get("children")?.get(0)?; }
+    if operator(top).is_empty() { return None; }
     let mut r = Reader { steps: Vec::new(), evidence: Vec::new(), ctes: BTreeMap::new(), cut: false };
     r.names(top);
     r.node(top, None, false);
@@ -26,6 +26,14 @@ pub fn steps(answer: &str) -> Option<Steps> {
 struct Reader { steps: Vec<Step>, evidence: Vec<Evidence>, ctes: BTreeMap<String, String>, cut: bool }
 
 fn text<'a>(n: &'a Value, key: &str) -> &'a str { n.get(key).and_then(Value::as_str).unwrap_or_default().trim() }
+/// What a step is. DuckDB 2.0.0 gives a measured step no name but a type, one for every kind of scan; 2.0.1 gives both.
+fn operator(n: &Value) -> &str {
+    match (text(n, "name"), text(n, "type")) {
+        ("", "TABLE_SCAN") => said(n, "Function").first().copied().unwrap_or("SEQ_SCAN"),
+        ("", of) => of,
+        (name, _) => name,
+    }
+}
 fn number(n: &Value, key: &str) -> Option<f64> { n.get(key).and_then(Value::as_f64) }
 fn children(n: &Value) -> &[Value] { n.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() }
 /// What a step says under `key`: one text or a list of them.
@@ -44,13 +52,13 @@ fn internal(cte: &str) -> bool { cte.starts_with("__") }
 
 impl Reader {
     fn names(&mut self, n: &Value) {
-        if text(n, "name").ends_with("CTE") && let (Some(at), Some(name)) = (said(n, "Table Index").first(), said(n, "CTE Name").first()) { self.ctes.insert((*at).to_owned(), (*name).to_owned()); }
+        if operator(n).ends_with("CTE") && let (Some(at), Some(name)) = (said(n, "Table Index").first(), said(n, "CTE Name").first()) { self.ctes.insert((*at).to_owned(), (*name).to_owned()); }
         for c in children(n) { self.names(c); }
     }
 
     fn node(&mut self, n: &Value, parent: Option<usize>, body: bool) {
         if self.steps.len() >= STEPS { self.cut = true; return; }
-        let name = text(n, "name").to_owned();
+        let name = operator(n).to_owned();
         let kind = match name.as_str() {
             "PROJECTION" | "FILTER" | "CTE" | "UNION" | "RECURSIVE_CTE" | "EMPTY_RESULT" | "DUMMY_SCAN" | "COLUMN_DATA_SCAN" | "DELIM_SCAN" => StepKind::Other,
             "CTE_SCAN" | "REC_CTE_SCAN" | "RECURSIVE_CTE_SCAN" => StepKind::Read,

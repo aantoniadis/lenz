@@ -2478,6 +2478,7 @@ fn semantic_draft_targets_keep_peek_and_activation_consistent_in_both_adapters(c
     visual.simulate_keystrokes("enter"); key(&mut tui, KeyCode::Enter, KeyModifiers::NONE);
     wait(&mut visual, &mut tui, &mut terminal, &|state| state.current_source().is_some_and(|source| source.source() == b));
     visual.simulate_keystrokes("ctrl-home"); key(&mut tui, KeyCode::Home, KeyModifiers::CONTROL); paste(&mut visual, &mut tui, prefix);
+    wait(&mut visual, &mut tui, &mut terminal, &State::current_source_synced_for_test);
     visual.simulate_keystrokes("ctrl-\\ ctrl-1 ctrl-p m a i n . r s");
     for (code, modifiers) in [(KeyCode::Char('\\'), KeyModifiers::CONTROL), (KeyCode::Char('1'), KeyModifiers::CONTROL), (KeyCode::Char('p'), KeyModifiers::CONTROL)] { key(&mut tui, code, modifiers); }
     tui.handle(Event::Paste("main.rs".into()));
@@ -2496,6 +2497,7 @@ fn semantic_draft_targets_keep_peek_and_activation_consistent_in_both_adapters(c
     let (x, y) = gui.read_with(&visual, |view, _| view.text_point_of(0)).unwrap(); visual.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), gpui::Modifiers::default());
     let area = tui.layout.panes[1].text; tui.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: area.x, row: area.y, modifiers: KeyModifiers::NONE }));
     visual.simulate_keystrokes("left"); key(&mut tui, KeyCode::Left, KeyModifiers::NONE); paste(&mut visual, &mut tui, later);
+    wait(&mut visual, &mut tui, &mut terminal, &State::current_source_synced_for_test);
     assert_eq!(snapshot(tui.session.state()).text.as_deref(), Some(format!("{later}{prefix}{b_text}").as_str()));
     assert_eq!(snapshot(tui.session.state()), gui.read_with(&visual, |view, _| snapshot(view.session().state())));
     assert!(tui.session.state().results().unwrap().is_stale(0));

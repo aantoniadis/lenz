@@ -3693,6 +3693,12 @@ impl State {
     pub fn current_source(&self) -> Option<&Arc<crate::text::TextSnapshot>> {
         Some(self.view(self.active?)?.snapshot)
     }
+    /// The language server's text of the active document is the one shown. A target in a draft it does not have yet is refused.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn current_source_synced_for_test(&self) -> bool {
+        self.current_source().is_some_and(|source| self.semantics.desired().get(source.source()).is_some_and(|doc| doc.version() == source.key().version))
+    }
     pub fn loading(&self) -> Option<&Path> {
         self.loading.as_deref()
     }

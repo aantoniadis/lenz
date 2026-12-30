@@ -60,6 +60,25 @@ fn judge(all: &[(Recorded, Plan)]) -> (Vec<String>, usize, usize) {
     (wrong, marked, own)
 }
 
+/// DuckDB 2.0.0 gives a measured step a `type` and no `name`; what is recorded has names, as 2.0.1 writes them.
+#[test]
+fn a_plan_whose_steps_have_no_name_reads_the_same() {
+    fn unnamed(n: &mut serde_json::Value) {
+        let step = n.as_object_mut().unwrap();
+        let name = step.remove("name").unwrap();
+        step.insert("type".into(), if name == "SEQ_SCAN" { "TABLE_SCAN".into() } else { name });
+        for c in step.get_mut("children").and_then(|c| c.as_array_mut()).into_iter().flatten() { unnamed(c); }
+    }
+    let mut all: Vec<serde_json::Value> = serde_json::from_str(PLANS).unwrap();
+    all.retain(|r| r["db"] == "duckdb" && r["plan"]["operator"].is_array());
+    assert!(all.len() > 20);
+    let named = written(&recorded(&serde_json::to_string(&all).unwrap()));
+    for r in &mut all { unnamed(&mut r["plan"]["operator"][0]); }
+    assert_eq!(written(&recorded(&serde_json::to_string(&all).unwrap())), named);
+    let range = r#"{"operator":[{"type":"TABLE_SCAN","extra_info":{"Function":"RANGE"},"children":[]}]}"#;
+    assert_eq!(read(Kind::Duckdb, "select * from range(3)", range, true, None, &[]).unwrap().steps[0].name, "RANGE");
+}
+
 const PLANS: &str = include_str!("../golden/plans.json");
 /// SQLite's, of the same statements and of some made up, whose places alone are known.
 const LITE: &str = include_str!("../golden/lite.json");
