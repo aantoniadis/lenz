@@ -360,7 +360,7 @@ impl std::fmt::Debug for Group {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.name) }
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &super::rust::GROUP, &super::cpp::GROUP, &super::blood::GROUP, &super::rattle::GROUP, &super::shell::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &super::rust::GROUP, &super::cpp::GROUP, &super::blood::GROUP, &super::rattle::GROUP, &super::shell::GROUP, &super::dbt::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {

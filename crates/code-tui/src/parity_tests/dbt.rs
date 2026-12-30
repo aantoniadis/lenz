@@ -116,3 +116,104 @@ fn dbt_names_link_document_and_complete_alike_in_both_adapters(cx: &mut TestAppC
         assert_eq!(std::fs::read_to_string(&orders).unwrap(), text, "nothing was saved");
     }
 }
+
+/// A click on a model's run control asks first, with the target in every row; then the run, the rows beside the model and
+/// the lineage are the same in both.
+#[cfg(unix)]
+#[gpui::test]
+fn dbt_runs_shows_rows_and_lineage_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let make = |side: &str| {
+        let root = dir.path().join(side).join("shop");
+        for (path, text) in [
+            ("dbt_project.yml", "name: shop\nprofile: shop\n"), ("profiles.yml", "shop: {target: dev, outputs: {dev: {type: duckdb}, prod: {type: redshift}}}\n"),
+            ("models/orders.sql", "select id from {{ ref('stg_orders') }}\n"), ("models/stg_orders.sql", "select 1 as id\n"), ("models/totals.sql", "select * from {{ ref('orders') }}\n"),
+            (".venv/pyvenv.cfg", "version = 3.12.1\n"), (".venv/bin/python", "#!/bin/sh\n"),
+            (".venv/bin/dbt", "#!/bin/sh\necho \"$*\" >> \"$PWD/told\"\n[ \"$1\" = show ] && echo '{\"node\": \"orders\", \"show\": [{\"id\": 7, \"name\": null}]}'\nexit 0\n"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            if text.starts_with("#!") { std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        }
+        (config(&dir.path().join(side).join("private")), root)
+    };
+    let ((gc, groot), (tc, troot)) = (make("gui"), make("tui"));
+    let mut session = Session::new(gc);
+    session.dispatch(Command::OpenRoot(groot.clone()));
+    let gui = cx.new(|cx| ReaderView::new(session, Some(groot.join("models/orders.sql")), cx));
+    let window = code_gui::testing::window(cx, &gui);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(700.0)));
+    let focus = gui.read_with(&visual, |v, _| v.focus_handle());
+    visual.update(|w, cx| focus.focus(w, cx));
+    let mut tui = App::new(tc, Some(troot.clone()));
+    tui.dispatch(Command::OpenRetained(troot.join("models/orders.sql")));
+    tui.focus = crate::app::Focus::Text;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+    let settle = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, done: &dyn Fn(&Session) -> bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            gui.update(visual, |v, cx| v.poll(cx));
+            while let Ok(completion) = tui.session.completions().try_recv() { tui.apply(completion); }
+            visual.update(|w, cx| { let _ = w.draw(cx); });
+            terminal.draw(|f| tui.draw(f)).unwrap();
+            if gui.read_with(visual, |v, _| done(v.session())) && done(&tui.session) { break; }
+            assert!(Instant::now() < until, "GUI {:?}; TUI {:?}", gui.read_with(visual, |v, _| v.session().state().notices()), tui.session.state().notices());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let key = |visual: &mut VisualTestContext, tui: &mut App, name: &str, code| { visual.simulate_keystrokes(name); tui.handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE))); };
+    // The folders that hold what Lenz makes differ; the rest of each line is the same.
+    let told = |root: &Path| -> Vec<String> {
+        std::fs::read_to_string(root.join("told")).unwrap_or_default().lines().map(|l| l.split(' ').filter(|w| !w.starts_with('/')).collect::<Vec<_>>().join(" ")).collect()
+    };
+    let marks = |s: &Session| s.state().active().map(|t| s.state().test_controls(t.id(), 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect::<Vec<_>>()).unwrap_or_default();
+    settle(&mut visual, &mut tui, &mut terminal, &|s| marks(s) == [(0, '▶')] && !s.state().hidden(CommandId::DbtActions));
+
+    // The run control opens the choices, which name the target; Enter runs the first.
+    let (x, y) = gui.read_with(&visual, |v, _| v.run_control_point(0, 0)).unwrap();
+    visual.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), gpui::Modifiers::default());
+    let (column, row) = (tui.layout.panes[0].run_x.unwrap(), tui.layout.panes[0].runs[0].0);
+    tui.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE }));
+    tui.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE }));
+    let rows = |s: &Session| s.state().navigation().map(|n| n.rows.iter().map(|r| (r.label.clone(), r.detail.clone(), r.disabled)).collect::<Vec<_>>()).unwrap_or_default();
+    settle(&mut visual, &mut tui, &mut terminal, &|s| !rows(s).is_empty());
+    let offered = rows(&tui.session);
+    assert_eq!(gui.read_with(&visual, |v, _| rows(v.session())), offered);
+    assert_eq!((offered[0].0.as_str(), offered[0].1.as_str()), ("Build orders", "dev (duckdb) · dbt build --select orders --target dev"));
+    let drawn = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect::<String>();
+    assert!(drawn(&terminal).contains("Build orders and what uses it") && drawn(&terminal).contains("dev (duckdb)"), "{}", drawn(&terminal));
+    assert!(told(&groot).is_empty() && told(&troot).is_empty(), "a click alone runs nothing");
+    key(&mut visual, &mut tui, "enter", KeyCode::Enter);
+    let ran = |root: &Path, n: usize| told(root).len() == n;
+    settle(&mut visual, &mut tui, &mut terminal, &|s| ran(&groot, 1) && ran(&troot, 1) && !s.state().test_results().running());
+    assert_eq!(told(&groot), told(&troot));
+    assert!(told(&troot)[0].starts_with("build ") && told(&troot)[0].contains("--select orders") && told(&troot)[0].contains("--target dev"), "{:?}", told(&troot));
+
+    // The rows open beside the model, as a table, from each one's menu of commands.
+    let run = |visual: &mut VisualTestContext, tui: &mut App, id: CommandId| { visual.update(|w, cx| gui.update(cx, |v, cx| v.run(id, w, cx))); tui.run(id); };
+    run(&mut visual, &mut tui, CommandId::DbtRows);
+    let table = |s: &Session| s.state().shown(1).is_some_and(|t| t.title() == "orders (dev).csv" && s.state().csv(t.id()).is_some());
+    settle(&mut visual, &mut tui, &mut terminal, &table);
+    settle(&mut visual, &mut tui, &mut terminal, &|s| s.state().shown(1).is_some_and(|t| s.state().view(t.id()).is_some()));
+    assert!(drawn(&terminal).contains("NULL") && drawn(&terminal).contains("name"), "{}", drawn(&terminal));
+    assert_eq!((gui.read_with(&visual, |v, _| v.session().state().focused_pane()), tui.session.state().focused_pane()), (0, 0));
+
+    // What it needs, and what uses it.
+    let calls = |s: &Session| { let r = s.state().results(); r.map(|r| (0..r.hits().len()).filter_map(|i| r.call(i)).map(|c| (c.depth, c.name, c.label)).collect::<Vec<_>>()).unwrap_or_default() };
+    for (id, other) in [(CommandId::DbtUpstream, "stg_orders"), (CommandId::DbtDownstream, "totals")] {
+        run(&mut visual, &mut tui, id);
+        let wanted = vec![(0, "orders".to_owned(), "model"), (1, other.to_owned(), "model")];
+        settle(&mut visual, &mut tui, &mut terminal, &|s| calls(s) == wanted);
+        assert!(drawn(&terminal).contains(other), "{}", drawn(&terminal));
+    }
+    // Nothing of it breaks a small window.
+    run(&mut visual, &mut tui, CommandId::DbtActions);
+    for (w, h, cols, rows) in [(280., 180., 35, 8), (70., 55., 8, 3)] {
+        visual.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+        visual.update(|window, cx| { let _ = window.draw(cx); });
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap().draw(|f| tui.draw(f)).unwrap();
+    }
+}

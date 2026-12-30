@@ -3393,6 +3393,8 @@ impl App {
                 Some(Direction::Callers) => CommandId::CallHierarchyCallers,
                 Some(Direction::Supertypes) => CommandId::TypeHierarchySupertypes,
                 Some(Direction::Subtypes) => CommandId::TypeHierarchySubtypes,
+                Some(Direction::Upstream) => CommandId::DbtUpstream,
+                Some(Direction::Downstream) => CommandId::DbtDownstream,
                 Some(Direction::Callees) | None => CommandId::CallHierarchyCallees,
             },
             _ => return None,
@@ -4234,8 +4236,9 @@ impl App {
                 {
                     let pane = pane.pane;
                     self.dispatch(Command::FocusPane(pane));
-                    self.dispatch(Command::RunTests(code_core::session::RunScope::Line(line)));
                     self.focus = Focus::Text;
+                    if self.session.dbt_choose_at(line) { return self.open_navigation(Scope::Dbt); }
+                    self.dispatch(Command::RunTests(code_core::session::RunScope::Line(line)));
                     return;
                 }
                 // A click on a hierarchy marker: ↑ goes to the super, ↓ to the subtypes or overrides (checked against the

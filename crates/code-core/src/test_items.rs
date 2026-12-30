@@ -4,7 +4,7 @@
 
 use crate::run_config::{GROUPS, Kind, ruby::MINITEST};
 use crate::test_run::Selector;
-use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle, Want, detect, parse_with};
+use lenz_content::highlight::{Language, TestItem, TestItems, TestKind, TestStyle, Want, detect, parse_with};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -53,6 +53,7 @@ pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Sel
 /// The tests of the file at `path` as it is on disk; `None` where its language has none, or it cannot be read.
 pub(crate) fn read(path: &Path) -> Option<TabTests> {
     let text = crate::run_config::blood::text(path);
+    if matches!(detect(path, ""), Some(Language::Sql | Language::Yaml)) { return crate::dbt::items::of_file(path, None, || text).filter(|t| !t.items.is_empty()).map(|t| TabTests::new(Arc::new(t), 1)); }
     let found = parse_with(detect(path, "")?, text.into(), Want { tests: true, ..Want::default() }, || true)?.tests?;
     (!found.items.is_empty()).then(|| TabTests::new(Arc::new(found), 1))
 }

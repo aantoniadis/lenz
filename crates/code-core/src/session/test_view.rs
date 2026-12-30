@@ -608,6 +608,8 @@ impl Session {
     fn run_selected_test(&mut self) -> Effect {
         let Some(key) = self.state.selected_test().map(|r| r.key.clone()) else { return Effect::default() };
         let entry = self.state.test_entry(&key).cloned();
+        let picked: Vec<_> = match &entry { Some(e) => vec![(key.file.clone(), e.clone())], None if key.name.is_some() => Vec::new(), None => self.state.test_results.entries(&key.file).iter().map(|e| (key.file.clone(), e.clone())).collect() };
+        if let Some(effect) = self.dbt_rerun(&picked, false) { return effect; }
         let groups = match (&key.name, entry) {
             (None, _) => match self.ran_with(&key.file) {
                 Some(kind) => vec![test_runs::TestGroup::of(crate::test_run::Target::whole(key.file, kind), None)],

@@ -118,6 +118,7 @@ setup, its TypeScript plugins. Restricted mode keeps these off:
 - the project's own programs: typescript-go's `node_modules/.bin/tsc`, the interpreter of a Python environment that
   the project's `pyrightconfig.json` or `[tool.pyright]` names (or a relative `python.pythonPath`), ruff and black in
   that environment or in the project's `.venv`/`venv`;
+- **dbt**, which runs the project's macros and, on its warehouse, its models;
 - the ERB and Haml formatters: **erb_lint** (a `bin/erb_lint` binstub, `bundle exec erb_lint` or the one on `PATH`, since
   it loads the project's configuration and custom linters) and **haml-lint** (in the project's bundle, with its RuboCop
   configuration).

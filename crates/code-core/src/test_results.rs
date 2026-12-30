@@ -408,6 +408,11 @@ impl TestResults {
         self.files.get(file).is_some_and(|r| r.stale)
     }
 
+    /// What the last run left out.
+    pub(crate) fn left_out(&self) -> impl Iterator<Item = (&Path, &Entry)> {
+        self.files.iter().flat_map(|(file, r)| r.entries.iter().filter(|e| e.run == self.last && e.outcome == Outcome::Skipped).map(|e| (file.as_path(), e)))
+    }
+
     /// The last run's failures, in the order they were reported.
     pub fn failures(&self) -> impl Iterator<Item = (&Path, &Entry)> {
         self.failures.iter().filter_map(|(file, name, line)| {
@@ -560,6 +565,14 @@ mod tests {
         r.finish(2);
         assert_eq!(marks(&r, file, &t), [(0, '✓'), (1, '✓'), (4, '✓')]);
         assert_eq!(r.failures().count(), 0);
+        // What a run left out is of that run alone.
+        r.start(3, vec![(file.into(), None)]);
+        r.record(file.into(), entry("Post saves", 2, Outcome::Skipped, 3));
+        r.finish(3);
+        assert_eq!(r.left_out().map(|(_, e)| e.name.as_str()).collect::<Vec<_>>(), ["Post saves"]);
+        r.start(4, vec![(file.into(), Some("Post loads".into()))]);
+        r.finish(4);
+        assert_eq!(r.left_out().count(), 0);
     }
 
     #[test]

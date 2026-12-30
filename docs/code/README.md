@@ -68,8 +68,9 @@ explains how to launch it as `lenz [file-or-folder]`.
 - **Declare an SQL dialect** per project or file in the **SQL** menu: PostgreSQL, DuckDB and SQLite are distinct, an
   unset dialect stays visibly unset (Lenz never assumes PostgreSQL), and the status bar shows which one applies.
   Choosing one writes only Lenz Code settings, never a document or a database connection.
-- **Work on a [dbt project](#dbt-projects)**, v1 or v2: Jinja highlighted in the SQL, and definitions, usages, documentation
-  and completion of models, sources and macros, read from the project's files without running dbt.
+- **Work on a [dbt project](#dbt-projects)**, v1 or v2: Jinja highlighted in the SQL, definitions, usages, documentation and
+  completion of models, sources and macros, and lineage, read from the project's files; and with your own dbt
+  [run and test models](#running-dbt), see their rows and compiled SQL, and what a change does to that SQL.
 - **Reconcile an external change**: when a file changes on disk while you have unsaved text, the status bar says so
   at once and Save opens **Resolve External Change…** (also in the File menu) instead of overwriting it. It reads
   the file and shows the version on
@@ -390,8 +391,8 @@ and Rails assistance) and are not affected.
 ### dbt projects
 
 A file is dbt's when a folder above it, inside the opened one, holds `dbt_project.yml`. Lenz reads the project's own files,
-so it works the same for dbt v1 and v2, needs neither dbt, Python nor a warehouse, and starts no process. In the project's SQL,
-in both apps:
+so what is listed first works the same for dbt v1 and v2, needs neither dbt, Python nor a warehouse, and starts no process. In
+the project's SQL, in both apps:
 
 - **Highlighting.** Jinja (`{{ … }}`, `{% … %}`, `{# … #}`) is painted as code inside the SQL, and the SQL around it stays
   highlighted. This holds for any SQL file with Jinja in it, in a dbt project or not.
@@ -402,6 +403,8 @@ in both apps:
 - **Quick Documentation** (Ctrl+Q, in the terminal F10 and its name, or the pointer resting on the name): the description and
   columns its YAML gives, or a macro's arguments.
 - **Completion** of models, sources, tables and macros. The quote in `ref('` or `source('` opens it.
+- **Lineage.** **dbt: What It Needs** and **dbt: What Uses It** (under Go To in the context menu, and in Find Action) show a tree
+  whose levels open one by one. The macros that a model calls count as part of it.
 
 In the project's YAML the same works on `ref(…)` and `source(…)`; everything else there is the YAML language server's.
 Unsaved changes in open files count.
@@ -410,7 +413,36 @@ SQL with Jinja in it is not SQL until dbt has compiled it. So no SQL problems ar
 refuses it with the reason, and Format on Save saves it as typed. With a [SQL dialect](#sql-dialect) chosen, completion of the
 query's own names reads around the tags.
 
-Not covered yet: running dbt, compiled SQL and row previews, lineage, column names of a model, dbt's built-in macros
+#### Running dbt
+
+The run control beside a model, seed, snapshot, singular test, or a name or test in the project's YAML opens **dbt Actions…**
+(also Ctrl+Shift+F10, the context menu and Find Action). Every choice that runs says first **on which target**, with its kind of warehouse, and the
+command: `dev (redshift) · dbt build --select orders --target dev`. Nothing runs until one is chosen. They are:
+
+- **Build** it, with what uses it (`orders+`) or what it needs (`+orders`), or from scratch (`--full-refresh`); **Run** it
+  without its tests; **Test** it. Results show in the [Run window](testing.md#dbt) and beside the names.
+- **Show Rows**: the first 500 rows as a table in the other pane, through `dbt show`. Of a model with unsaved changes it shows
+  the rows of what is typed, and with some SQL selected the rows of that alone. Of a test it shows the rows that fail it.
+- **Show Compiled SQL** in the other pane.
+- **Compare Compiled SQL**: Lenz Diff with the SQL that dbt makes of the model now and of the last commit. For local changes or
+  the whole branch it compares every model whose own SQL changed, also through a macro. It shows what a change of a macro
+  really does, which the diff of the macro does not. Only the SQL is compared, not the rows.
+- **Build local changes** or **branch changes, and what uses them**: what git says changed, without a manifest of an earlier
+  run. A changed macro counts for each model that calls it, also through other macros. For a change in YAML only what it is
+  about is built. A change of `dbt_project.yml` is pointed out, as only a full build shows all that it does.
+- **Build the whole project**, or type any selection: `tag:nightly`, `test stg_orders+`.
+- **Use target …**: the next runs from these choices are on that target, until Lenz closes.
+
+dbt is the one in the project's Python environment, else on the `PATH`. Its connection is that of your `profiles.yml`, found as
+dbt finds it; Lenz reads only the targets' names and kinds from it. dbt runs only in a [folder you trust](providers.md#project-tools-and-folder-trust),
+and a run is refused while a file of the project is unsaved. Rows, compiled SQL and comparisons run
+behind the editor, one at a time, and write nothing into the project: **dbt: Stop**, or closing Lenz, interrupts dbt, which
+cancels its query. Rows are kept in a file that only you can read, in a private folder that goes when Lenz closes. Compiling may ask the warehouse too, where a macro runs a query.
+
+Checked with dbt 1.12 on DuckDB and Postgres and dbt 2.0 on DuckDB, on Linux. Redshift, other warehouses and native macOS are
+unverified. dbt 2 has no Postgres adapter yet.
+
+Not covered yet: column names of a model, lineage of columns, dbt's built-in macros
 (`dbt.date_trunc`) and `adapter.dispatch`, the text of `doc(…)` blocks, and `ref` in Python models. A project is read up to 20,000
 files of 2 MiB each; a message says when that left something out.
 

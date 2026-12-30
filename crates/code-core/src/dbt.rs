@@ -11,6 +11,11 @@ use lenz_content::{jinja::{self, Kind, Token, TokenKind}, yaml::{self, Node as Y
 
 use crate::cache::Stamp;
 
+pub(crate) mod command;
+pub(crate) mod graph;
+pub(crate) mod items;
+pub(crate) mod profile;
+
 pub(crate) const PROJECT_FILE: &str = "dbt_project.yml";
 /// Files read in one project with its packages; past them the rest is left out, and answers say so.
 const MAX_FILES: usize = 20_000;
@@ -257,7 +262,18 @@ struct Declared { name: String, arguments: String, place: Place, snapshot: bool 
 
 /// What one file says, kept while its stamp is the same.
 #[derive(Debug, Default)]
-struct Facts { declared: Vec<Declared>, mentions: Vec<(Mention, Place)>, properties: Vec<Property> }
+struct Facts {
+    declared: Vec<Declared>,
+    mentions: Vec<(Mention, Place)>,
+    properties: Vec<Property>,
+    /// What YAML gives tests, and they, by the names dbt gives them ([`items`]), each with its line.
+    tested: Vec<(String, u32)>,
+    exposures: Vec<Exposure>,
+}
+
+/// A dashboard or program outside dbt that YAML says reads some models.
+#[derive(Clone, Debug)]
+struct Exposure { name: String, place: Place, needs: Vec<Mention> }
 
 fn facts(path: &Path, text: &str) -> Facts {
     let starts = lenz_content::lines::line_starts(text);
@@ -271,7 +287,14 @@ fn facts(path: &Path, text: &str) -> Facts {
     let mut out = Facts::default();
     if yaml_file(path) {
         out.mentions = yaml_calls(text).into_iter().flat_map(|r| mentions_in(text, r)).filter(|m| !matches!(m.mention, Mention::Macro { .. })).map(|m| (m.mention, place(&m.name))).collect();
-        out.properties = properties(&yaml::read(text), &place);
+        let doc = yaml::read(text);
+        out.properties = properties(&doc, &place);
+        out.exposures = doc.get("exposures").map_or(&[][..], Yaml::items).iter().filter_map(|e| {
+            let name = e.get("name")?.scalar()?;
+            let needs = e.get("depends_on").map_or(&[][..], Yaml::items).iter().filter_map(Yaml::scalar).flat_map(|s| mentions_in(text, s.range.clone())).map(|m| m.mention).collect();
+            Some(Exposure { name: name.text.clone(), place: place(&name.range), needs })
+        }).collect();
+        out.tested = items::in_yaml(text).into_iter().map(|t| (t.name, t.first_line)).collect();
         return out;
     }
     for tag in jinja::tags(text).into_iter().filter(|t| t.kind != Kind::Comment) {
@@ -297,7 +320,7 @@ fn facts(path: &Path, text: &str) -> Facts {
     out
 }
 
-fn yaml_file(path: &Path) -> bool { path.extension().is_some_and(|e| e == "yml" || e == "yaml") }
+pub(crate) fn yaml_file(path: &Path) -> bool { path.extension().is_some_and(|e| e == "yml" || e == "yaml") }
 
 fn properties(doc: &Yaml, place: &dyn Fn(&Range<usize>) -> Place) -> Vec<Property> {
     let text = |n: &Yaml, key: &str| n.get(key).and_then(Yaml::text).map(str::to_owned).filter(|t| !t.trim().is_empty());
@@ -329,11 +352,33 @@ fn properties(doc: &Yaml, place: &dyn Fn(&Range<usize>) -> Place) -> Vec<Propert
 pub(crate) struct Cache { root: PathBuf, files: HashMap<PathBuf, (Stamp, Arc<Facts>)> }
 
 /// Where a package keeps its files.
-struct Package { name: String, root: PathBuf, models: Vec<PathBuf>, seeds: Vec<PathBuf>, snapshots: Vec<PathBuf>, macros: Vec<PathBuf>, others: Vec<PathBuf>, installed: PathBuf }
+pub(crate) struct Package { pub name: String, pub root: PathBuf, models: Vec<PathBuf>, seeds: Vec<PathBuf>, snapshots: Vec<PathBuf>, macros: Vec<PathBuf>, tests: Vec<PathBuf>, analyses: Vec<PathBuf>, pub installed: PathBuf, /** Where dbt writes, when the project says. */ target: Option<String> }
+
+/// Where a dbt started in the project `root` with `args` and the variables that `var` gives writes what it compiles.
+pub(crate) fn target_folder(root: &Path, args: &[String], var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    let option = args.iter().enumerate().find_map(|(i, a)| if a == "--target-path" { args.get(i + 1).cloned() } else { a.strip_prefix("--target-path=").map(str::to_owned) });
+    let said = option.or_else(|| ["DBT_ENGINE_TARGET_PATH", "DBT_TARGET_PATH"].iter().find_map(|v| var(v)).filter(|t| !t.is_empty()));
+    root.join(said.or_else(|| Package::read(root, root)?.target).unwrap_or_else(|| "target".into()))
+}
+
+/// What a package keeps in one of its folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part { Models, Seeds, Snapshots, Macros, Tests, Analyses }
 
 impl Package {
+    /// The package of the nearest folder above `path` that is one.
+    pub fn above(path: &Path) -> Option<Package> {
+        path.ancestors().skip(1).find(|d| d.join(PROJECT_FILE).is_file()).and_then(|d| Package::read(d, d))
+    }
+
+    /// What `path` is there, by the folder it is in.
+    pub fn part(&self, path: &Path) -> Option<Part> {
+        [(&self.models, Part::Models), (&self.seeds, Part::Seeds), (&self.snapshots, Part::Snapshots), (&self.macros, Part::Macros), (&self.tests, Part::Tests), (&self.analyses, Part::Analyses)].into_iter()
+            .flat_map(|(dirs, part)| dirs.iter().map(move |d| (d, part))).filter(|(d, _)| path.starts_with(d)).max_by_key(|(d, _)| d.components().count()).map(|(_, part)| part)
+    }
+
     /// The package at `root`; its folders must be inside `within`.
-    fn read(root: &Path, within: &Path) -> Option<Package> {
+    pub fn read(root: &Path, within: &Path) -> Option<Package> {
         let path = root.join(PROJECT_FILE);
         if std::fs::metadata(&path).ok().filter(|m| m.is_file())?.len() > MAX_FILE_BYTES { return None; }
         let doc = yaml::read(&std::fs::read_to_string(path).ok()?);
@@ -353,7 +398,8 @@ impl Package {
             name: doc.get("name").and_then(Yaml::text).unwrap_or_default().to_owned(),
             models: folders("model-paths", "models"), seeds: folders("seed-paths", "seeds"), snapshots: folders("snapshot-paths", "snapshots"),
             macros: folders("macro-paths", "macros"),
-            others: [folders("test-paths", "tests"), folders("analysis-paths", "analyses")].concat(),
+            tests: folders("test-paths", "tests"), analyses: folders("analysis-paths", "analyses"),
+            target: doc.get("target-path").and_then(Yaml::text).filter(|t| !t.contains("{{")).map(str::to_owned),
             installed: doc.get("packages-install-path").and_then(Yaml::text).and_then(inside).unwrap_or_else(|| root.join("dbt_packages")),
             root: root.to_owned(),
         })
@@ -388,7 +434,7 @@ impl Project {
         let mut seen = HashSet::new();
         for package in 0..out.packages.len() {
             let Some(p) = out.packages.get(package) else { break };
-            let folders: Vec<(PathBuf, Option<What>, bool)> = [(&p.models, Some(What::Model), false), (&p.seeds, Some(What::Seed), false), (&p.snapshots, Some(What::Snapshot), false), (&p.macros, None, true), (&p.others, None, true)]
+            let folders: Vec<(PathBuf, Option<What>, bool)> = [(&p.models, Some(What::Model), false), (&p.seeds, Some(What::Seed), false), (&p.snapshots, Some(What::Snapshot), false), (&p.macros, None, true), (&p.tests, None, true), (&p.analyses, None, true)]
                 .into_iter().flat_map(|(dirs, what, macros)| dirs.iter().map(move |d| (d.clone(), what, macros))).collect();
             for (dir, what, macros) in folders {
                 let mut found = Vec::new();

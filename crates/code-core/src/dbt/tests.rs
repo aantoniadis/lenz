@@ -171,3 +171,39 @@ fn a_name_over_lines_and_empty_files_have_places() {
         }
     }
 }
+
+#[test]
+fn a_change_touches_what_it_gives_other_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let put = |file: &str, text: &str| { let p = root.join(file); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap(); };
+    let yaml = "models:\n  - name: a\n    columns:\n      - name: id\n        tests: [unique]\n  - name: b\n    description: B\n";
+    put("dbt_project.yml", "name: shop\n");
+    put("models/a.sql", "select {{ outer('x') }} from {{ source('raw', 'orders') }}\n");
+    put("models/b.sql", "select * from {{ ref('a') }}\n");
+    put("models/c.sql", "select * from {{ ref('b') }} join {{ ref('a') }} using (id)\n");
+    put("models/schema.yml", yaml);
+    put("macros/m.sql", "{% macro outer(x) %}{{ inner(x) }}{% endmacro %}\n{% macro inner(x) %}{{ x }}{% endmacro %}\n{% macro unused() %}{% endmacro %}\n");
+    let project = read_with(root, &HashMap::new(), &mut Cache::default());
+    let graph = graph::Graph::new(&project);
+    let names = |ids: Vec<graph::Id>| -> Vec<String> { ids.iter().map(|id| graph.link(id).name).collect() };
+    let id = |name: &str| graph.id(&reference(name), root).unwrap();
+    assert_eq!((names(graph.needs(&id("c"))), names(graph.used_by(&id("a"), &|| true).unwrap())), (vec!["b".to_owned(), "a".into()], vec!["b".to_owned(), "c".into()]));
+    let source = graph::Id::Source { source: "raw".into(), table: "orders".into() };
+    assert_eq!((graph.needs(&id("a")), names(graph.used_by(&source, &|| true).unwrap())), (vec![source.clone()], vec!["a".to_owned()]));
+    for id in [id("b"), source] { assert_eq!(graph.find(&graph.key(&id)), Some(id)); }
+
+    let touched = |file: &str, old: Option<&str>| {
+        let t = graph.touched(&[root.join(file)], &|_| old.map(str::to_owned), &|| true).unwrap();
+        (t.changed.into_iter().collect::<Vec<_>>().join(" "), t.said.into_iter().collect::<Vec<_>>().join(" "), t.project)
+    };
+    let is = |changed: &str, said: &str, project: bool| (changed.to_owned(), said.to_owned(), project);
+    assert_eq!(touched("models/b.sql", None), is("b", "", false));
+    assert_eq!(touched("dbt_project.yml", None), is("", "", true));
+    assert_eq!(touched("README.md", None), is("", "", false));
+    let macros = std::fs::read_to_string(root.join("macros/m.sql")).unwrap();
+    assert_eq!(touched("macros/m.sql", Some(&macros.replace("{{ x }}", "{{ x }}1"))), is("a", "", false), "through the macro that calls it");
+    assert_eq!(touched("macros/m.sql", Some(&macros.replace("unused() %}", "unused() %}1"))), is("", "", false));
+    assert_eq!(touched("models/schema.yml", Some(&yaml.replace("description: B", "description: C"))), is("", "b", false), "only what is said of b");
+    assert!(graph.touched(&[root.join("models/b.sql")], &|_| None, &|| false).is_none());
+}

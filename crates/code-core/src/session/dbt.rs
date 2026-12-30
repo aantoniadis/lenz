@@ -5,6 +5,9 @@ use super::*;
 use crate::dbt::{self, Cache, Mention, Syntax, Wanted};
 use std::collections::HashMap;
 
+#[path = "dbt/run.rs"]
+pub(super) mod run;
+
 /// Text read around the caret: a name's whole tag is inside it, but for a tag of thousands of characters.
 const WINDOW: usize = 4096;
 const PROVIDER: &str = "the dbt project's files";
@@ -20,6 +23,8 @@ pub enum Reply {
     Nothing(String),
     Documentation(Option<String>),
     Names(Names),
+    /// What dbt was asked for behind the editor is there.
+    Done(Box<Result<(run::Order, run::Done), String>>),
 }
 
 /// A completion waiting for its names.
@@ -30,6 +35,7 @@ pub(super) struct Work {
     cache: Arc<std::sync::Mutex<Cache>>,
     seq: Arc<AtomicU64>,
     waiting: Option<Wait>,
+    pub(super) runs: run::Runs,
 }
 
 /// The file in one tab, as dbt work reads it.
@@ -112,10 +118,18 @@ impl State {
 }
 
 impl Session {
-    fn dbt_reading(&self, file: &File) -> Reading {
+    fn dbt_reading(&self, file: &File) -> Reading { self.dbt_reading_of(&file.root, &file.within) }
+
+    fn dbt_reading_of(&self, root: &Path, within: &Path) -> Reading {
         let drafts = self.state.sources.buffers.iter().filter(|(id, e)| !self.state.saved_buffer(**id) && e.pinned()).filter_map(|(_, e)| e.snapshot.clone())
-            .filter(|s| s.source().starts_with(&file.root)).collect();
-        Reading { root: file.root.clone(), within: file.within.clone(), drafts, cache: self.dbt.cache.clone() }
+            .filter(|s| s.source().starts_with(root)).collect();
+        Reading { root: root.to_owned(), within: within.to_owned(), drafts, cache: self.dbt.cache.clone() }
+    }
+
+    /// The files below `root` that a tab holds, which count as it holds them.
+    fn dbt_shown(&self, root: &Path) -> Vec<Arc<crate::text::TextSnapshot>> {
+        self.state.sources.buffers.values().filter_map(|e| e.snapshot.as_ref())
+            .filter(|s| s.source().starts_with(root) && Self::target_source(&self.state, s.source()).is_some_and(|t| Arc::ptr_eq(t, s))).cloned().collect()
     }
 
     /// `ask` about `offset` in a dbt file; `None`: not one, or a question its language server answers.
@@ -136,8 +150,7 @@ impl Session {
             project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None, local: true });
         let reading = self.dbt_reading(&file);
         // A target open in a tab is read as the tab holds it, else from disk.
-        let shown: Vec<Arc<crate::text::TextSnapshot>> = self.state.sources.buffers.values().filter_map(|e| e.snapshot.as_ref())
-            .filter(|s| s.source().starts_with(&file.root) && Self::target_source(&self.state, s.source()).is_some_and(|t| Arc::ptr_eq(t, s))).cloned().collect();
+        let shown = self.dbt_shown(&file.root);
         let versions = self.versions.clone();
         let fence = crate::analysis::ResultFence { slot: crate::analysis::ResultSlot::Index, project, request, stage: crate::analysis::ResultStage::Targets, result_set: None, node: None, source: None };
         let source = file.snapshot.source().to_owned();
@@ -233,6 +246,7 @@ impl Session {
     pub(super) fn dbt_reply(&mut self, request: u64, reply: Reply) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
         match reply {
+            Reply::Done(done) => self.dbt_done(request, *done),
             Reply::Nothing(why) => {
                 let Some(asking) = self.state.asking.as_ref().filter(|a| a.request == request) else { return Effect::default() };
                 self.state.messages.push(format!("{}: {why}", asking.ask.label()));

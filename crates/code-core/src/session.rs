@@ -111,6 +111,8 @@ mod markdown_work;
 mod haml_work;
 #[path = "session/dbt.rs"]
 mod dbt_work;
+pub use dbt_work::run::DbtCommand;
+pub(crate) use dbt_work::run::{Act as DbtAct, Order as DbtOrder, named as dbt_named};
 #[path = "session/sql.rs"]
 mod sql_work;
 #[path = "session/csv.rs"]
@@ -369,6 +371,8 @@ pub enum Command {
     PrepareLayout { pane: u8, tab: TabId, work: crate::layout::Work },
     CancelProjection { pane: u8, request: u64 },
     SearchEverywhere { scope: crate::navigation::Scope, query: String },
+    /// Something of dbt: a chosen row of dbt Actions…, or a command about the caret's place.
+    Dbt(DbtCommand),
     CloseSearchEverywhere,
     ActivateNavigation { revision: u64, index: usize },
     /// Forget one recent-file result only if its displayed identity is still current.
@@ -1279,6 +1283,15 @@ pub enum CommandId {
     ToggleBreakpointEnabled,
     RunToCursor,
     AttachToDebugger,
+    /// dbt's choices for what is at the caret, each with the target it runs on.
+    DbtActions,
+    DbtRows,
+    DbtCompiled,
+    DbtCompare,
+    DbtCompareBranch,
+    DbtUpstream,
+    DbtDownstream,
+    DbtStop,
     RemoveWatch,
     CopyDebugValue,
     CopyDebugName,
@@ -1447,7 +1460,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 388] = [
+    pub const ALL: [CommandId; 396] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1612,6 +1625,14 @@ impl CommandId {
         Self::ToggleBreakpointEnabled,
         Self::RunToCursor,
         Self::AttachToDebugger,
+        Self::DbtActions,
+        Self::DbtRows,
+        Self::DbtCompiled,
+        Self::DbtCompare,
+        Self::DbtCompareBranch,
+        Self::DbtUpstream,
+        Self::DbtDownstream,
+        Self::DbtStop,
         Self::RemoveWatch,
         Self::CopyDebugValue,
         Self::CopyDebugName,
@@ -2163,6 +2184,14 @@ impl CommandId {
             Self::ToggleBreakpointEnabled => "Enable / Disable Breakpoint",
             Self::RunToCursor => "Run to Cursor",
             Self::AttachToDebugger => "Attach to Debugger…",
+            Self::DbtActions => "dbt Actions…",
+            Self::DbtRows => "dbt: Show Rows",
+            Self::DbtCompiled => "dbt: Show Compiled SQL",
+            Self::DbtCompare => "dbt: Compare Compiled SQL with Last Commit",
+            Self::DbtCompareBranch => "dbt: Compare Compiled SQL of Branch Changes",
+            Self::DbtUpstream => "dbt: What It Needs",
+            Self::DbtDownstream => "dbt: What Uses It",
+            Self::DbtStop => "dbt: Stop",
             Self::RemoveWatch => "Remove Watch",
             Self::CopyDebugValue => "Copy Value",
             Self::CopyDebugName => "Copy Name",
@@ -3462,6 +3491,7 @@ impl State {
             || self.host.as_ref().is_some_and(|h| h.has_agents()) && self.no_terminal_for(id)
             || (id == CommandId::LanguageTools && self.plain()) || (id == CommandId::InstallMissing && self.tool_offer().is_none())
             || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
+            || id.is_dbt() && !self.has_dbt()
     }
     /// Whether a host with agents hides a terminal command: it has their panel and no shells of the user's. An agent that
     /// still runs when AI Features go off moves to the Terminal panel, whose commands then show until it is closed.
@@ -5151,7 +5181,7 @@ impl Session {
             },
             // Each arrives with its own change.
             // The shown hierarchy turns around from its own root.
-            CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| !h.direction.is_type()) => None,
+            CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| !h.direction.is_type() && !h.direction.is_dbt()) => None,
             CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| h.direction.is_type()) => None,
             CommandId::DocumentationOnHover | CommandId::FileIcons | CommandId::AutoCompletion => None,
             CommandId::Animations => (!self.state.animates).then_some("The terminal has no animations"),
@@ -5204,6 +5234,7 @@ impl Session {
             CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RunTestsInDirectory | CommandId::RunExplorerTests | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
+            CommandId::DbtActions | CommandId::DbtRows | CommandId::DbtCompiled | CommandId::DbtCompare | CommandId::DbtCompareBranch | CommandId::DbtUpstream | CommandId::DbtDownstream | CommandId::DbtStop => self.dbt_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
             CommandId::RunSelectedTest | CommandId::DebugSelectedTest | CommandId::GoToSelectedTest | CommandId::GoToSelectedFailure | CommandId::CopyTestFailure | CommandId::ShowFailedTestsOnly => self.test_view_disabled(id),
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
@@ -5834,6 +5865,7 @@ impl Session {
             run.extend(self.run_file_entries());
             entries.splice(0..0, run);
         }
+        if text && tab.is_some_and(|t| self.state.dbt_runs(t)) { entries.splice(0..0, [C(CommandId::DbtActions), C(CommandId::DbtRows), C(CommandId::DbtCompiled), Separator]); }
         if text {
             match tab.is_some_and(|t| t.annotating()) {
                 true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations), Separator]),
@@ -5869,6 +5901,7 @@ impl Session {
                 C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison), C(CommandId::ResolveExternalChange)],
             Submenu::Split => vec![C(CommandId::SplitRight), C(CommandId::SplitDown)],
         };
+        if menu == Submenu::GoTo && self.state.has_dbt() { entries.extend([Separator, C(CommandId::DbtUpstream), C(CommandId::DbtDownstream)]); }
         if menu == Submenu::Split && self.state.settings.split.is_some() { entries.push(C(CommandId::Unsplit)); }
         self.shown_entries(entries)
     }
@@ -6306,7 +6339,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Host(_) | crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
+                crate::navigation::Target::Host(_) | crate::navigation::Target::Dbt(_) | crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -6657,7 +6690,9 @@ impl Session {
                 Effect::default()
             }
             Command::ActivateNavigation { revision, index } => self.activate_navigation(revision, index),
+            Command::Dbt(command) => self.dbt_command(command),
             Command::SearchEverywhere {scope, query} => {
+                if scope == crate::navigation::Scope::Dbt && self.state.navigation.as_ref().is_none_or(|n| n.scope != scope) { self.dbt_menu_opens(); }
                 if scope == crate::navigation::Scope::Recent && self.state.navigation.as_ref().is_none_or(|n| n.scope != scope) {
                     self.command(Command::CheckPlaces);
                 }
@@ -10434,12 +10469,13 @@ impl Session {
     /// Unfold call-hierarchy node `node`, asking for its level the first time (or again after a failure); fold it
     /// when it is unfolded. One level loads at a time: one still loading is given up (unfolding it asks again).
     fn unfold_call(&mut self, node: usize) -> Effect {
-        let item_current = self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).and_then(|h| h.nodes.get(node))
-            .is_some_and(|n| Self::hierarchy_item_current(&self.state, &n.call));
+        let item_current = self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).and_then(|h| Some((h, h.nodes.get(node)?)))
+            // A lineage is read from the files as they are when it is asked for.
+            .is_some_and(|(h, n)| h.source == hierarchy::Source::Project || Self::hierarchy_item_current(&self.state, &n.call));
         let Some(r) = self.state.results.as_mut() else { return Effect::default() };
         let Some(h) = r.hierarchy.as_mut() else { return Effect::default() };
         let Some(n) = h.nodes.get_mut(node).filter(|n| !n.recursive) else { return Effect::default() };
-        let gone = !self.state.semantics.can_ask(h.session);
+        let gone = h.source != hierarchy::Source::Project && !self.state.semantics.can_ask(h.session);
         match n.state {
             hierarchy::Children::Loading(_) if !gone => return Effect::default(),
             hierarchy::Children::Loaded { .. } => {
@@ -10471,18 +10507,27 @@ impl Session {
             r.rebuild_hierarchy();
             return self.subtypes_from_index(node, request);
         }
+        if h.source == hierarchy::Source::Project {
+            let (item, direction) = (h.nodes[node].call.item.clone(), h.direction);
+            h.nodes[node].state = hierarchy::Children::Loading(request);
+            r.rebuild_hierarchy();
+            self.dbt_level(item, direction, request);
+            return Effect { repaint: true, copy: None, ..Effect::default() };
+        }
         let question = match (h.direction, h.source) {
             (Direction::Callers, _) => semantics::Question::IncomingCalls,
             (Direction::Callees, _) => semantics::Question::OutgoingCalls,
             (_, hierarchy::Source::Syntax) => semantics::Question::TypeUsages,
             (Direction::Supertypes, hierarchy::Source::Server) => semantics::Question::Supertypes,
             (Direction::Subtypes, hierarchy::Source::Server) => semantics::Question::Subtypes,
+            // Read from files, above.
+            (Direction::Upstream | Direction::Downstream, _) | (_, hierarchy::Source::Project) => return Effect::default(),
         };
         let item = h.nodes[node].call.item.clone();
         let asked = match h.source {
             // A syntax node is asked about where its name is: a file the server need not have open.
             hierarchy::Source::Syntax => self.state.semantics.ask_at(h.session, item["uri"].as_str().unwrap_or_default(), item["selectionRange"]["start"].clone(), request, question),
-            hierarchy::Source::Server => self.state.semantics.ask_item(h.session, item, request, question),
+            hierarchy::Source::Server | hierarchy::Source::Project => self.state.semantics.ask_item(h.session, item, request, question),
         };
         h.nodes[node].state = match asked {
             Ok(()) => hierarchy::Children::Loading(request),
@@ -10657,7 +10702,9 @@ impl Session {
     /// Show the hierarchy the other way from its root; without one of that kind (calls or types), ask at the caret.
     fn hierarchy_direction(&mut self, direction: Direction) -> Effect {
         let ask = if direction.is_type() { Ask::TypeHierarchy(direction) } else { Ask::CallHierarchy(direction) };
-        let Some(h) = self.state.results.as_mut().and_then(|r| r.hierarchy.as_mut()).filter(|h| h.direction.is_type() == direction.is_type()) else { return self.ask(ask) };
+        let Some(h) = self.state.results.as_mut().and_then(|r| r.hierarchy.as_mut()).filter(|h| h.direction == direction || h.direction.other() == direction) else {
+            return if direction.is_dbt() { self.dbt_command(DbtCommand::Here(DbtAct::Lineage(direction))) } else { self.ask(ask) };
+        };
         let root = &h.nodes[0];
         *h = Hierarchy::new(root.call.clone(), root.site.clone(), direction, h.session, h.source);
         if let Some(r) = self.state.results.as_mut() {
@@ -11430,6 +11477,8 @@ impl Session {
         self.archive_browser = Default::default();
         self.state.archive_tree = Default::default();
         self.state.tree_reveal = None;
+        // What dbt does there is of no use in another folder.
+        self.dbt.runs = Default::default();
         let root = normalized(&root);
         self.pending_goto = None;
         let generation = self.root_generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -11523,6 +11572,7 @@ impl Session {
             Target::Host(i) => row.disabled.is_none().then_some(Chosen::Command(Command::ChooseHostAction(*i))),
             Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
             Target::Select {name} => Some(Chosen::Command(Command::SelectRunConfiguration(name.clone()))),
+            Target::Dbt(order) => row.disabled.is_none().then(|| Chosen::Command(Command::Dbt(DbtCommand::Do(order.clone())))),
             Target::Thread {id} => Some(Chosen::Command(Command::Debug(DebugCommand::SelectThread(*id)))),
             Target::Session {id} => Some(Chosen::Command(Command::Debug(DebugCommand::ShowSession(*id)))),
             Target::Attach {socket} => Some(Chosen::Command(Command::Attach {socket: socket.clone()})),
@@ -11572,6 +11622,7 @@ impl Session {
             S::Debug => parts.push("Enter debugs".into()),
             S::Evaluate => parts.push(format!("Type an expression · Enter evaluates in the selected frame{}", self.state.debug().map_or("", |d| d.with.hint))),
             S::Watch => parts.push("Type an expression · Enter watches it".into()),
+            S::Dbt => parts.push("Type what to select, as after dbt build --select · Enter runs it".into()),
             S::Attach if n.rows.is_empty() && n.query.is_empty() => parts.push("No Ruby program waits for a debugger: start it with rdbg --open (or RUBY_DEBUG_OPEN=true)".into()),
             S::Attach => parts.push("Enter attaches".into()),
             S::Threads => parts.push("Enter shows the thread's frames; steps then act on it".into()),
@@ -11615,6 +11666,7 @@ impl Session {
                 .chain(configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) }))
                 .chain(unusable.clone().map(|(name, _)| navigation::RunRow { icon: None, disabled: cannot_run, running: self.running(&name) })).collect(),
             sessions: if scope == navigation::Scope::Sessions { self.state.debug_sessions() } else { Vec::new() },
+            dbt: if scope == navigation::Scope::Dbt { self.dbt_rows(&query) } else { Vec::new() },
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
             files: if matches!(scope, navigation::Scope::All | navigation::Scope::Files) { self.state.project.as_ref().map_or_else(Vec::new, Project::entries) } else { Vec::new() },
             symbols: if !query.is_empty() && matches!(scope, navigation::Scope::All | navigation::Scope::Symbols) { self.state.index.snapshot() } else { Vec::new() },
@@ -13379,6 +13431,8 @@ impl Session {
         let input = crate::analysis::Input::new(snapshot, loaded, self.project_generation.load(Ordering::Relaxed), true);
             let declarations = self.state.wants_declarations() && highlight::has_declarations(lang);
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
+            // A dbt project's folder is looked for up to the opened one.
+            let dbt = matches!(lang, Language::Sql | Language::Yaml).then(|| self.state.project.as_ref().map(|p| p.root().to_owned())).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
                 // Only test files pay for the walk; ordinary sources get no run controls.
@@ -13388,6 +13442,7 @@ impl Session {
                     let problems = s.errors.filter(|_| diagnostics_work::syntax_supported(&doc, shell_setting.as_deref())).map(|errors| Arc::new(diagnostics_work::syntax_diagnostics(&doc, errors)));
                     (Some(s.parsed), s.folds, s.declarations, s.tests, problems)
                 });
+                let tests = tests.or_else(|| crate::dbt::items::of_file(doc.source(), Some(dbt.as_deref()?), || doc.text().to_string()));
                 lease.send(Completion::Highlighted { version, parsed, folds, declarations, tests, problems });
             });
         }
@@ -13432,6 +13487,7 @@ impl Drop for Session {
         self.cancel_explorer_copy();
         self.file_clipboard.cancel();
         self.installs.stop();
+        self.dbt.runs.close();
         if !self.interrupted { self.save_at_exit(); }
         // Before the job pool joins its workers: a worker blocked sending into a full channel returns, and running
         // scans and rankings stop.
@@ -13902,7 +13958,7 @@ fn syntax_level_while(usages: Vec<semantics::Target>, direction: Direction, enco
                 let (on, other, decl) = match direction {
                     Direction::Subtypes => (&r.sup, &r.sub, r.sub_kind),
                     Direction::Supertypes => (&r.sub, &r.sup, r.sup_kind),
-                    Direction::Callers | Direction::Callees => continue,
+                    Direction::Callers | Direction::Callees | Direction::Upstream | Direction::Downstream => continue,
                 };
                 if !on.contains(&at) {
                     continue;

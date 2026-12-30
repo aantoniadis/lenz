@@ -325,7 +325,8 @@ Formatting** (F10 or Find Action) writes it as it is. Lenz formats through the l
 the project configures is used when that server runs it.
 
 In a dbt project, `ref`, `source` and macro names in SQL and YAML have definitions, usages, documentation and completion as in
-the window; see [dbt projects](README.md#dbt-projects). Quick Documentation is in F10, as Ctrl+Q closes the view.
+the window; see [dbt projects](README.md#dbt-projects). Quick Documentation is in F10, as Ctrl+Q closes the view. dbt runs from
+the same choices: a click on a run control, or F10 and **dbt Actions…**; so do rows, compiled SQL, comparisons and lineage.
 
 **SQL Dialect** (F10 → SQL, in both adapters) declares which SQL dialect an `.sql` file is written for.
 **Project SQL Dialect: PostgreSQL / DuckDB / SQLite / Not Set** is the project default; **SQL Dialect for This

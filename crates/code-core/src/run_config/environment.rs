@@ -673,7 +673,9 @@ pub(crate) mod tests {
         for kind in crate::run_config::frameworks() {
             let env = |settings: &Settings| crate::run_config::env(kind, &Default::default(), settings, &root, &root, &[]);
             assert_eq!(env(&chosen), env(&plain), "{}", kind.id);
-            let before = super::super::frameworks::group_of(kind).unwrap().env(&plain, &root, &root);
+            // dbt is a Python program.
+            let group = if crate::run_config::dbt::is(kind) { &crate::run_config::python::GROUP } else { super::super::frameworks::group_of(kind).unwrap() };
+            let before = group.env(&plain, &root, &root);
             assert_eq!(env(&plain), Ok(before), "{}", kind.id);
         }
     }

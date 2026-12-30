@@ -230,8 +230,13 @@ impl TestRuns {
         Some(run.label())
     }
 
+    /// The Run Configuration that ran last, when that was one.
+    pub(super) fn last_configuration(&self) -> Option<&Configuration> {
+        match &self.last { Some(Last::Configuration(c)) => Some(c), _ => None }
+    }
+
     /// The private folder, made when first needed.
-    fn private_dir(&mut self) -> std::io::Result<PathBuf> {
+    pub(super) fn private_dir(&mut self) -> std::io::Result<PathBuf> {
         if let Some(dir) = &self.dir { return Ok(dir.0.clone()); }
         Ok(self.dir.insert(PrivateDir::new()?).0.clone())
     }
@@ -364,6 +369,7 @@ impl Session {
     /// The menu of a run mark, for the test at the caret, which the click put on the mark's line. None for a host app's marks.
     pub fn test_mark_menu(&self) -> Vec<MenuEntry> {
         let marked = self.state.active().is_some_and(|t| self.state.host_runs(t.id).is_none() && self.state.language_tests(t.id).is_some());
+        if self.state.active().is_some_and(|t| self.state.dbt_runs(t)) { return vec![MenuEntry::Command(CommandId::DbtActions)]; }
         if marked { [CommandId::RunTestAtCaret, CommandId::DebugTestAtCaret].map(MenuEntry::Command).to_vec() } else { Vec::new() }
     }
 
@@ -427,6 +433,8 @@ impl Session {
     pub(super) fn test_disabled(&self, id: CommandId) -> Option<&'static str> {
         let has_tests = || self.state.active().and_then(Tab::runnable_tests).is_some();
         match id {
+            // Its choices, which each say why they cannot run.
+            CommandId::RunTestAtCaret | CommandId::RunTestsInFile if self.state.active().is_some_and(|t| self.state.dbt_runs(t)) => self.dbt_disabled(CommandId::DbtActions),
             CommandId::RunTestAtCaret => self.test_file_disabled().or_else(|| {
                 let tab = self.state.active()?;
                 let Some(tests) = tab.runnable_tests() else { return Some(if runs_tests(&tab.source) { "No tests in this file" } else { NO_RUNNER }) };
@@ -645,6 +653,7 @@ impl Session {
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.run_refused("Open a project folder first") };
         let marks = self.covered(&c, &root);
         let folder = c.folder(&root);
+        if run_config::dbt::is(c.kind) && let Err(why) = self.dbt_unsaved(&folder).and_then(|()| self.dbt_ready(&folder)) { return self.run_refused(&why) }
         let of = chosen_for(marks.iter().map(|(file, _)| &**file), &folder);
         let env = run_config::env_for(c.kind, &self.state.found, self.state.semantics.settings(), &root, (&folder, &of), &c.env);
         let plan = match env.and_then(|env| run_config::plan(&c, &root, &env, &self.index_cache_dir)) {
@@ -770,7 +779,11 @@ impl Session {
         if !failed {
             return self.test_runs.last.clone().map_or_else(Effect::default, |last| self.run_again(last));
         }
-        let failures = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.clone())).collect();
+        let failures: Vec<_> = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.clone())).collect();
+        // What dbt skipped, it skipped because of a failure.
+        let skipped = self.state.test_results.left_out().map(|(f, e)| (f.to_path_buf(), e.clone()));
+        let unfinished: Vec<_> = failures.iter().cloned().chain(skipped).collect();
+        if let Some(effect) = self.dbt_rerun(&unfinished, true) { return effect; }
         self.start_test_groups(self.groups_for(failures))
     }
 
@@ -912,10 +925,11 @@ impl Session {
         // One outside the folder the run is in is named by the way there.
         let file = self.reported(&cwd, &example.file);
         self.state.test_results.end(&file, &example.name);
+        let again = example.again;
         let entry = self.entry_of(id, &file, &cwd, example);
         let Some(entry) = (if stopped { interrupted(entry) } else { Some(entry) }) else { return };
         if let Some(run) = self.test_runs.run.as_mut() {
-            if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
+            if entry.extent != Extent::Outer && !again { run.counted.add(entry.outcome) }
             if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_test_difference {
                 run.auto_opened = true;
                 self.test_runs.difference = Some((file.clone(), entry.name.clone(), entry.line));
@@ -1023,12 +1037,13 @@ impl Session {
 
     /// A run asked for Lenz Diff to open by itself: the adapter calls [`Session::take_test_difference`].
     pub fn test_difference_pending(&self) -> bool {
-        self.test_runs.difference.is_some()
+        self.test_runs.difference.is_some() || self.dbt_comparison_pending()
     }
 
-    /// The Lenz Diff a run asked to open by itself (Open Lenz Diff on Test Value Mismatch), once.
+    /// The Lenz Diff that is to open by itself, once: a run's (Open Lenz Diff on Test Value Mismatch), or dbt's two
+    /// versions of its SQL.
     pub fn take_test_difference(&mut self, exe: &Path, terminal: bool) -> Option<Result<lenz_content::open::Launch, String>> {
-        let (file, name, line) = self.test_runs.difference.take()?;
+        let Some((file, name, line)) = self.test_runs.difference.take() else { return self.take_dbt_comparison(exe, terminal) };
         let entry = self.state.test_results.entries(&file).iter().find(|e| e.name == name && e.line == line && e.difference.is_some())?.clone();
         Some(self.difference_launch_for(&entry, exe, terminal))
     }
@@ -1199,7 +1214,7 @@ fn files_first(path: &str) -> impl Iterator<Item = (bool, &str)> {
 
 /// Files changed in the worktree at `root` (against HEAD, untracked included), and with `branch` also what the branch
 /// changed since it split from its base; relative to `root`. Git lists them NUL-separated, so no name is quoted.
-fn changed_files(root: &Path, branch: bool, bases: &lenz_content::branch_bases::BranchBases) -> Result<(Vec<String>, Option<String>), String> {
+pub(super) fn changed_files(root: &Path, branch: bool, bases: &lenz_content::branch_bases::BranchBases) -> Result<(Vec<String>, Option<String>), String> {
     let mut files = std::collections::BTreeSet::new();
     let mut add = |args: &[&str]| -> Result<(), String> {
         let out = lenz_content::git::run(root, args)?;
@@ -1210,15 +1225,20 @@ fn changed_files(root: &Path, branch: bool, bases: &lenz_content::branch_bases::
     add(&["ls-files", "-z", "--others", "--exclude-standard"])?;
     let mut gone = None;
     if branch {
-        // the base Show Branch Changes counts from: chosen in Lenz Diff, else main or master
-        let current = lenz_content::branches::git_dir(root).ok().and_then(|gd| lenz_content::branches::head(root, &gd))
-            .and_then(|h| h.branch).map_or_else(|| "HEAD".into(), |b| format!("refs/heads/{b}"));
-        let (base, was) = lenz_content::branch_bases::branch_base(root, &current, None, bases);
+        let (fork, was) = fork(root, bases)?;
         gone = was;
-        let fork = lenz_content::branches::merge_base(root, &base?.name, "HEAD")?;
         add(&["diff", "-z", "--name-only", "--relative", &fork, "HEAD"])?;
     }
     Ok((files.into_iter().collect(), gone))
+}
+
+/// Where the branch at `root` left its base, and the base chosen for it that no longer exists.
+pub(super) fn fork(root: &Path, bases: &lenz_content::branch_bases::BranchBases) -> Result<(String, Option<String>), String> {
+    // the base Show Branch Changes counts from: chosen in Lenz Diff, else main or master
+    let current = lenz_content::branches::git_dir(root).ok().and_then(|gd| lenz_content::branches::head(root, &gd))
+        .and_then(|h| h.branch).map_or_else(|| "HEAD".into(), |b| format!("refs/heads/{b}"));
+    let (base, gone) = lenz_content::branch_bases::branch_base(root, &current, None, bases);
+    Ok((lenz_content::branches::merge_base(root, &base?.name, "HEAD")?, gone))
 }
 
 fn with_newline(text: &str) -> String {

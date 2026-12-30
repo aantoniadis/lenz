@@ -31,18 +31,18 @@ fn ready(d: &Path, file: &str) -> Session {
     s
 }
 
-fn show(s: &mut Session, file: &str) {
+pub(super) fn show(s: &mut Session, file: &str) {
     let path = s.state().project().unwrap().root().join(file);
     s.dispatch(Command::OpenRetained(path.clone()));
     settle(s, |s| s.state().current_source().is_some_and(|d| d.source() == path));
 }
 fn text(s: &Session) -> String { source_text(s.state().current_source().unwrap()) }
-fn caret(s: &mut Session, at: usize) { s.dispatch(Command::Select(Selection { anchor: at, head: at })); }
+pub(super) fn caret(s: &mut Session, at: usize) { s.dispatch(Command::Select(Selection { anchor: at, head: at })); }
 /// The caret inside the first `name`.
-fn on(s: &mut Session, name: &str) { let at = text(s).find(name).unwrap() + 1; caret(s, at); }
+pub(super) fn on(s: &mut Session, name: &str) { let at = text(s).find(name).unwrap() + 1; caret(s, at); }
 fn typed(s: &mut Session, typed: &str) { for c in typed.chars() { s.dispatch(Command::InsertText { text: c.to_string(), kind: EditKind::Typing }); } }
 fn labels(s: &Session) -> Vec<String> { s.state().completion().map(|c| c.rows().map(|r| r.label.clone()).collect()).unwrap_or_default() }
-fn here(s: &Session) -> (String, usize) {
+pub(super) fn here(s: &Session) -> (String, usize) {
     let doc = s.state().current_source().unwrap();
     let file = doc.source().strip_prefix(s.state().project().unwrap().root()).unwrap().to_string_lossy().replace('\\', "/");
     (file, doc.line_of(s.state().selection().map_or(0, |s| s.head)))
@@ -59,7 +59,7 @@ fn definition(s: &mut Session, name: &str) -> (String, usize) {
     });
     here(s)
 }
-fn said(s: &Session, what: &str) -> bool { s.state().notices().iter().any(|n| n.contains(what)) }
+pub(super) fn said(s: &Session, what: &str) -> bool { s.state().notices().iter().any(|n| n.contains(what)) }
 
 #[test]
 fn names_lead_to_their_files_without_dbt_or_a_language_server() {

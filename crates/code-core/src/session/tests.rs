@@ -51,6 +51,8 @@ mod json;
 mod projects;
 mod yaml_erb;
 mod dbt;
+#[cfg(unix)]
+mod dbt_runs;
 mod line_clipboard;
 mod vim;
 mod vim_perf;
@@ -10780,6 +10782,7 @@ fn task_submenus_preserve_commands_and_have_one_level_of_parents() {
                 continue;
             }
             if id == CommandId::InstallMissing { assert!(row.is_none(), "nothing is missing"); continue; }
+            if id.is_dbt() { assert!(row.is_none(), "there is no dbt project"); continue; }
             assert_eq!(row.expect("every catalog command remains reachable").disabled, s.disabled(id));
         }
     }

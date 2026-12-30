@@ -606,6 +606,8 @@ impl Results {
                         Direction::Callees => "Callees",
                         Direction::Supertypes => "Supertypes",
                         Direction::Subtypes => "Subtypes",
+                        Direction::Upstream => return format!("What {} needs ({provider})", h.nodes[0].call.name),
+                        Direction::Downstream => return format!("What uses {} ({provider})", h.nodes[0].call.name),
                     };
                     format!("{what} of {} ({provider})", h.nodes[0].call.name)
                 }

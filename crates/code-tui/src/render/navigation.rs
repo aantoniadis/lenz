@@ -138,7 +138,7 @@ impl App {
         let from = row.right().saturating_sub(said.width() as u16);
         text(buf, from, row.y, row.right(), &said, dim);
         let run = match search.scope {
-            Scope::Actions | Scope::Run => "runs",
+            Scope::Actions | Scope::Run | Scope::Dbt => "runs",
             Scope::Debug => "debugs",
             Scope::Evaluate => "evaluates",
             Scope::Watch => "watches",
