@@ -166,6 +166,7 @@ impl App {
         let session = self.editor.session();
         let shown = self.sql.results(session).and_then(|r| r.shown());
         if self.sql.dialog().is_some() { return Vec::new(); }
+        if let Some(d) = self.sql.diagram() { return if d.finding { crate::diagram::FIND_KEYS } else { crate::diagram::KEYS }.to_vec(); }
         if self.sql.typing(session).is_some() { return vec![("Tab", "next column"), ("Enter", "keeps"), ("Esc", "drops")]; }
         if self.sql.filtering(session).is_some() { return vec![("Enter", "back to the rows")]; }
         if let (Area::Results, Some(b)) = (self.sql.area(), self.sql.board(session)) { return b.keys().to_vec(); }

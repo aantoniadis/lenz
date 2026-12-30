@@ -3772,3 +3772,29 @@ the notes). Run with `plan_bench` in `sql-gui` and `sql-tui`.
 - **Memory after launch:** the window's own is the same (38.8–38.9 MiB) and the terminal's grew by about 0.05 MiB, to 4.3 MiB. RSS reads
   about 1 MiB higher in both, in pages of the executable: `lenz-sql` grew by 2.0 MB to 125.5 MB, `lenz-sql-tui` by 2.2 MB to 95.5 MB.
 - **Not measured:** a graphics card, startup with fresh caches, plans on a slow server, Redshift, native macOS.
+
+## Lenz SQL schema diagram — 2026-12-30
+
+The diagram placed by foreign keys, with zoom, dragging and a find, in place of boxes in a grid. Release build, window 1440 × 900,
+without a graphics card, SQLite; medians of 41 frames in one round. Run with `diagram_bench` in `sql-gui` and `layout_bench` in `sql-core`.
+
+| | 60 tables, 85 references | 300 tables, 378 references |
+| --- | ---: | ---: |
+| Schema Diagram to the first drawn frame | 11 ms | 24 ms |
+| Pointer moving, all in view | 1.2 ms | 1.6 ms |
+| Pointer moving, at 100% | 0.7 ms | 0.9 ms |
+| Wheel scrolling, at 100% | 0.2 ms | 0.4 ms |
+| Pointer moving, every column shown, all in view | 0.8 ms | 1.9 ms |
+| Arrange Tables | 0.8 ms | 1.9 ms |
+| Show / Hide All Tables' Columns | 0.9 ms | 2.2 ms |
+
+- **Placing the tables** takes 0.3 ms for 300, 1.2 ms for 1,000 and 3.4–4.0 ms for 3,000, so it stays on the frame. The diagram reads
+  300 at most, since each table is described on its own.
+- **Only what the canvas shows is painted**, and links of one colour and width are one path.
+- **Startup is unchanged** against 0.0.38 (its published programs; the change built here with the same profile; a connected SQLite
+  console, warm caches, private Xvfb and a 120 × 36 PTY, launched in turn after 3 warm-ups). One round of 20 pairs for the window: text
+  shown at 180.6 ms before and 173.6 ms after, standard deviation 17 ms. One of 40 for the terminal: 5.3 and 5.5 ms, deviation 0.3 ms.
+- **Memory after launch** is 0.7 MiB higher in the window (private, 164.8 to 165.6 MiB) and 0.5 MiB in the terminal (39.7 to 40.3 MiB),
+  the executable's own pages counted. The programs grew by 1.3 MB and 1.0 MB.
+- **Not measured:** the old diagram's frames, memory while a large diagram is open, reading many tables from a server, PostgreSQL,
+  Redshift, DuckDB, a graphics card, native macOS and Windows.

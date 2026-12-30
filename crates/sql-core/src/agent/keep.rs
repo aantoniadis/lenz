@@ -207,7 +207,7 @@ impl Sql {
         // What waits to be seen is what it is.
         let waits = self.desk.answers.kept.pages.iter().find(|p| p.path == path);
         let now = waits.map(|p| p.text.clone()).or_else(|| opened(&path, editor)).or_else(|| std::fs::read_to_string(&path).ok());
-        let old = now.as_deref().map(|t| file::parse(t).map_err(|why| format!("The dashboard “{title}” cannot be read: {why}. Ask the user to correct it with Show Text."))).transpose()?;
+        let old = now.as_deref().map(|t| file::parse(t).map_err(|why| format!("The dashboard “{title}” cannot be read: {why}. Ask the user to correct it with Show Dashboard Code."))).transpose()?;
         let Some(charts) = given.get("charts").filter(|c| !c.is_null()) else {
             let (Some(text), Some(sheet)) = (now, old) else {
                 let all: Vec<String> = self.dashboards().iter().map(|p| format!("“{}”", dash::stem(p))).collect();

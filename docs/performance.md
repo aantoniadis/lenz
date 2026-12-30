@@ -311,6 +311,9 @@ are compared in **219–276 ms**, beside the frame. See the [pivot](optimization
 **Query plans.** A plan of 2,000 steps opens in about **120 ms** in both apps and adds about 1 ms to a frame of the window. See the
 [measurements](optimization-notebook.md#lenz-sql-query-plans--2026-12-29).
 
+**Schema diagram.** 300 tables open in about **24 ms** from SQLite and follow the pointer in **0.9–1.9 ms** a frame in the window. See the
+[measurements](optimization-notebook.md#lenz-sql-schema-diagram--2026-12-30).
+
 ### Lenz Code
 
 A bounded SQL completion check (512 tables × 16 columns, Linux release, ten alternating pairs)

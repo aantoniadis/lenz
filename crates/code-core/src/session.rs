@@ -317,6 +317,10 @@ pub enum Command {
     SetHostMark { path: PathBuf, range: Option<std::ops::Range<usize>> },
     /// The host's status item (its connection's state), shown where Lenz Code's SQL item goes.
     SetHostStatus(String),
+    /// What the host adds to Search Everywhere; given again each time it opens.
+    SetHostSearch(crate::host::HostSearch),
+    /// The host's action at this place of what it gave was chosen.
+    ChooseHostAction(usize),
     /// The run controls the host puts in the gutter of the file at `path`, in place of test controls; empty: none.
     SetHostRuns { path: PathBuf, runs: Vec<crate::host::HostRun> },
     /// What the host says at the ends of the lines of the file at `path`, at most one for a line; empty: nothing.
@@ -2701,6 +2705,8 @@ pub struct State {
     /// By line.
     host_notes: std::collections::HashMap<PathBuf, Vec<crate::host::HostNote>>,
     host_run_click: Option<(u64, PathBuf, usize)>,
+    host_search: crate::host::HostSearch,
+    host_action: Option<(u64, usize)>,
     host_place: Option<PathBuf>,
     /// The start screen's keyboard selection (see [`State::start_selected`]).
     start_selected: usize,
@@ -3478,6 +3484,9 @@ impl State {
     pub fn host_run_click(&self) -> Option<(u64, &Path, usize)> {
         self.host_run_click.as_ref().map(|(n, path, line)| (*n, path.as_path(), *line))
     }
+    /// The host's action last chosen in Search Everywhere: how many were chosen so far (a host acts on each count once),
+    /// and its place in what the host gave.
+    pub fn host_action(&self) -> Option<(u64, usize)> { self.host_action }
     /// What the host says at the ends of `tab`'s lines, by line.
     pub fn host_notes(&self, tab: &Tab) -> &[crate::host::HostNote] {
         if self.host_notes.is_empty() { return &[]; }
@@ -4567,6 +4576,8 @@ impl Session {
                 host_runs: Default::default(),
                 host_notes: Default::default(),
                 host_run_click: None,
+                host_search: Default::default(),
+                host_action: None,
                 host_place: None,
                 start_selected: 0,
                 recent_branches: Default::default(),
@@ -6277,7 +6288,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
+                crate::navigation::Target::Host(_) | crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -6528,7 +6539,7 @@ impl Session {
                 if host.is_none() {
                     // Lenz Code's own again: nothing the host supplied stays.
                     let s = &mut self.state;
-                    (s.host_sql, s.host_runs, s.host_mark, s.host_warn, s.host_run_click) = Default::default();
+                    (s.host_sql, s.host_runs, s.host_mark, s.host_warn, s.host_run_click, s.host_search, s.host_action) = Default::default();
                     s.host_notes.clear();
                     s.host_status.clear();
                     s.host_place = None;
@@ -6544,6 +6555,16 @@ impl Session {
                 let changed = self.state.host_status != status;
                 self.state.host_status = status;
                 Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostSearch(search) => {
+                if self.state.host_search == search { return Effect::default(); }
+                self.state.host_search = search;
+                if self.state.navigation.as_ref().is_some_and(|n| !n.scope.standalone()) { self.rank_navigation(); }
+                Effect { repaint: true, ..Effect::default() }
+            }
+            Command::ChooseHostAction(i) => {
+                self.state.host_action = Some((self.state.host_action.map_or(0, |c| c.0) + 1, i));
+                Effect { repaint: true, ..Effect::default() }
             }
             Command::SetHostPlace(folder) => {
                 self.state.host_place = folder;
@@ -11477,6 +11498,7 @@ impl Session {
                 None => Command::GoToPlace(Place::File(path.clone())),
             })),
             Target::Action(id) => self.disabled(*id).is_none().then_some(Chosen::Action(*id)),
+            Target::Host(i) => row.disabled.is_none().then_some(Chosen::Command(Command::ChooseHostAction(*i))),
             Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
             Target::Select {name} => Some(Chosen::Command(Command::SelectRunConfiguration(name.clone()))),
             Target::Thread {id} => Some(Chosen::Command(Command::Debug(DebugCommand::SelectThread(*id)))),
@@ -11576,6 +11598,7 @@ impl Session {
             symbols: if !query.is_empty() && matches!(scope, navigation::Scope::All | navigation::Scope::Symbols) { self.state.index.snapshot() } else { Vec::new() },
             recent,
             actions: if matches!(scope, navigation::Scope::All | navigation::Scope::Actions) { self.actions() } else { Vec::new() },
+            host: self.state.host_search.clone(),
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
             choices: tests.map(|t| (t.name.clone(), if chosen(&t.name) { "selected · last test run".into() } else { "last test run".into() })).into_iter().chain(match scope {

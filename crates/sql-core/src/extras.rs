@@ -6,7 +6,7 @@ use std::sync::Arc;
 use code_core::session::Session;
 
 use crate::{
-    Diagram, DiagramTable, Dialog, Pick, PickKind, PickRow, Prompt, PromptKind, Ready, Sql,
+    Dialog, Pick, PickKind, PickRow, Prompt, PromptKind, Ready, Sql,
     meta::{TableInfo, TableRef},
     work::{DIAGRAM_TABLES, DataCompare, Diagramming, Reading, Then},
 };
@@ -159,12 +159,13 @@ impl Sql {
         let serial = link.serial;
         let names: Vec<String> = link.catalog.as_ref().map(|cat| cat.relations.iter().filter(|r| !r.view)
             .filter(|r| crate::panel::split_schema(&r.name).filter(|_| !c.kind.file()).is_none_or(|(s, _)| !self.panel.is_hidden(&c.id, s)))
-            .map(|r| r.name.clone()).take(DIAGRAM_TABLES).collect()).unwrap_or_default();
-        let tables: Vec<TableRef> = names.iter().filter_map(|n| TableRef::of_catalog(c.kind, n)).collect();
+            .map(|r| r.name.clone()).collect()).unwrap_or_default();
+        let tables: Vec<TableRef> = names.iter().take(DIAGRAM_TABLES).filter_map(|n| TableRef::of_catalog(c.kind, n)).collect();
         if tables.is_empty() { self.notice = Some("The schema has no tables".into()); return; }
-        self.diagramming = Some(Diagramming { link: serial, waiting: tables.len(), tables: Vec::new(), title: format!("Schema of {}", c.name) });
-        self.notice = Some(format!("Reading {} tables…", tables.len()));
+        let note = if names.len() > DIAGRAM_TABLES { format!("The first {DIAGRAM_TABLES} of {} tables", names.len()) } else { String::new() };
+        self.diagramming = Some(Diagramming { link: serial, waiting: tables.len(), tables: Vec::new(), title: format!("Schema of {}", c.name), connection: c.id.clone(), kind: c.kind, total: tables.len(), note });
         for table in tables { self.describe(serial, table, Then::Diagram); }
+        if let Some(d) = &self.diagramming { self.notice = Some(format!("Reading {} tables…", d.total)); }
     }
 
     /// A table of the diagram described (or not); with every one, the diagram opens.
@@ -172,10 +173,12 @@ impl Sql {
         let Some(d) = self.diagramming.as_mut().filter(|d| d.link == link) else { return };
         d.waiting = d.waiting.saturating_sub(1);
         if let Some(info) = info { d.tables.push(info); }
-        if d.waiting > 0 { return; }
+        if d.waiting > 0 { return self.notice = Some(format!("Reading tables… {} of {}", d.total - d.waiting, d.total)); }
         let Some(d) = self.diagramming.take() else { return };
-        self.dialog = Some(Dialog::Diagram(diagram(d.title, &d.tables)));
-        self.notice = None;
+        let new = crate::diagram::Diagram::new(d.title, &d.connection, d.kind, &d.tables, d.note);
+        // In place of the count of tables read so far.
+        self.notice = Some(format!("{}: {}", new.title, new.counts()));
+        self.show_diagram(new);
     }
 
     pub(crate) fn pick_extra(&self, kind: PickKind) -> Option<(String, Vec<PickRow>)> {
@@ -188,27 +191,4 @@ impl Sql {
             _ => None,
         }
     }
-}
-
-/// The diagram of `tables`: their columns with keys and references, and a link per foreign key whose table is there.
-pub(crate) fn diagram(title: String, tables: &[Arc<TableInfo>]) -> Diagram {
-    let mut tables: Vec<&Arc<TableInfo>> = tables.iter().collect();
-    tables.sort_by_key(|t| t.table.as_ref().map(|t| t.sql.clone()));
-    let name = |t: &TableInfo| t.table.as_ref().map_or(String::new(), |t| t.sql.clone());
-    let short = |sql: &str| sql.rsplit('.').next().unwrap_or(sql).trim_matches('"').to_ascii_lowercase();
-    let out_tables: Vec<DiagramTable> = tables.iter().map(|t| DiagramTable {
-        name: t.table.as_ref().map_or(String::new(), |t| t.parts.join(".")),
-        table: t.table.clone(),
-        view: t.view,
-        columns: t.columns.iter().map(|c| (c.name.clone(), c.data_type.clone(), t.primary_key.contains(&c.name),
-            t.foreign_keys.iter().any(|f| f.columns.contains(&c.name)))).collect(),
-    }).collect();
-    let mut links = Vec::new();
-    for (i, t) in tables.iter().enumerate() {
-        for fk in &t.foreign_keys {
-            let Some(j) = tables.iter().position(|o| short(&name(o)) == short(&fk.table)) else { continue };
-            links.push(((i, fk.columns.first().cloned().unwrap_or_default()), (j, fk.references.first().cloned().unwrap_or_default())));
-        }
-    }
-    Diagram { title, tables: out_tables, links, selected: 0 }
 }

@@ -258,3 +258,73 @@ fn dashboard_bench() {
         }
     }
 }
+
+fn shift_twice(app: &mut App) {
+    for kind in [KeyEventKind::Press, KeyEventKind::Release, KeyEventKind::Press, KeyEventKind::Release] {
+        app.handle(Event::Key(KeyEvent::new_with_kind(KeyCode::Modifier(crossterm::event::ModifierKeyCode::LeftShift), KeyModifiers::SHIFT, kind)));
+    }
+}
+
+#[test]
+fn shift_twice_on_a_dashboard_finds_dashboards_and_runs_lenz_sqls_commands() {
+    let (_dir, mut app, page) = opened();
+    screen(&mut app, 120, 40);
+    let found = |app: &App, label: &str| app.editor.session().state().navigation().is_some_and(|n| !n.pending && n.rows.first().is_some_and(|r| r.label == label));
+    // A key between two taps makes them single ones.
+    let tap = |app: &mut App| for kind in [KeyEventKind::Press, KeyEventKind::Release] { app.handle(Event::Key(KeyEvent::new_with_kind(KeyCode::Modifier(crossterm::event::ModifierKeyCode::LeftShift), KeyModifiers::SHIFT, kind))); };
+    tap(&mut app);
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    tap(&mut app);
+    assert!(app.editor.session().state().navigation().is_none());
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    shift_twice(&mut app);
+    assert!(app.editor.session().state().navigation().is_some(), "it opens over the page");
+    for c in "shop sales".chars() { press(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+    settle_until(&mut app, |app| found(app, "Shop sales.toml"));
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    settle_until(&mut app, read);
+    assert_eq!(app.editor.session().state().active().map(|t| t.source().to_path_buf()), Some(page));
+    shift_twice(&mut app);
+    for c in "add connection".chars() { press(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+    settle_until(&mut app, |app| found(app, Command::AddConnection.label()));
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.sql.dialog().is_some() && app.editor.session().state().navigation().is_none());
+}
+
+#[test]
+fn a_dashboard_beside_its_own_code_stays_where_it_is() {
+    let (_dir, mut app, _) = opened();
+    app.editor.0.dispatch(Code::Split(code_core::session::Split::Columns));
+    settle_until(&mut app, read);
+    screen(&mut app, 160, 40);
+    let place = |app: &App| (app.sql.page_covers(app.editor.session()), app.page.at);
+    let (covers, area) = place(&app);
+    let covers = covers.expect("the page shows");
+    assert!(area.width < 100, "it has one pane: {area:?}");
+    for pane in [1 - covers, covers, 1 - covers] {
+        app.editor.0.dispatch(Code::FocusPane(pane));
+        settle_until(&mut app, |_| true);
+        let rows = screen(&mut app, 160, 40);
+        assert_eq!(place(&app), (Some(covers), area), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("[lenz-dashboard]")), "its code shows beside it: {rows:#?}");
+    }
+    // The code takes typing; a click on the page brings the page to the front.
+    assert_eq!(app.sql.area(), Area::Editor);
+    press(&mut app, KeyCode::Char('#'), KeyModifiers::NONE);
+    assert!(text(&app).contains('#'));
+    click(&mut app, (area.x + area.width / 2, area.y + area.height / 2));
+    assert_eq!((app.editor.session().state().focused_pane(), app.sql.area()), (covers, Area::Results));
+}
+
+#[test]
+fn a_dashboards_heading_shows_and_hides_its_code() {
+    let (_dir, mut app, _) = opened();
+    let rows = screen(&mut app, 140, 40);
+    let spot = at(&rows, "Code");
+    click(&mut app, spot);
+    let rows = screen(&mut app, 140, 40);
+    assert!(board(&app).text_shown && rows.iter().any(|r| r.contains("[lenz-dashboard]")), "{rows:#?}");
+    let spot = at(&rows, "Hide Code");
+    click(&mut app, spot);
+    assert!(!board(&app).text_shown);
+}

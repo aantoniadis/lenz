@@ -33,6 +33,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod bars;
 mod chart;
 mod dash;
+mod diagram;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "gui-test"))]
@@ -249,6 +250,8 @@ pub struct App {
     marking: bool,
     /// The dashboard's page.
     page: dash::Page,
+    /// The schema diagram's list: its scroll, and where its rows were drawn.
+    diagram: diagram::View,
     /// The panel's filter field, where the last draw put it.
     panel_field_at: Rect,
     /// The text field taking the keys at the last draw, where the last clicks in it were and how many, and the
@@ -307,6 +310,7 @@ impl App {
             hover: None,
             marking: false,
             page: dash::Page::default(),
+            diagram: diagram::View::default(),
             field_at: Rect::default(),
             panel_field_at: Rect::default(),
             field_clicks: None,
@@ -335,12 +339,14 @@ impl App {
             Event::Paste(text) if self.sql.dialog().is_none() && self.editor.0.modal() => { self.editor.0.handle(Event::Paste(text)); }
             // A paste goes in at the caret of the text field taking the keys, on one line.
             Event::Paste(text) if self.sql.text_field(self.editor.session()).is_some() => self.command(Command::Edit(FieldEdit::Insert(text))),
-            Event::Paste(text) if self.sql.dialog().is_none() && self.sql.area() == Area::Editor => { self.editor.0.handle(Event::Paste(text)); }
+            Event::Paste(text) if self.sql.dialog().is_none() && self.sql.diagram().is_none() && self.sql.area() == Area::Editor => { self.editor.0.handle(Event::Paste(text)); }
             Event::Paste(_) => {}
             Event::Mouse(mouse) => self.mouse(mouse),
             event => { self.editor.0.handle(event); }
         }
         self.sql.sync(&mut self.editor);
+        // Lenz SQL's own command, chosen in Lenz Code's Search Everywhere.
+        if let Some(command) = self.sql.take_chosen(self.editor.session()) { self.command(command); self.sql.sync(&mut self.editor); }
         if self.editor.0.take_quit() { self.editor.0.begin_quit(); }
         self.editor.0.closing() == Some(true)
     }
@@ -360,6 +366,11 @@ impl App {
             return self.dialog_key(&dialog, key);
         }
         if self.editor.0.modal() { self.editor.0.handle(Event::Key(key)); return; }
+        // Shift tapped twice opens Search Everywhere wherever the keys are.
+        if matches!(key.code, KeyCode::Modifier(_) | KeyCode::CapsLock) { self.editor.0.handle(Event::Key(key)); return; }
+        if self.sql.area() != Area::Editor || self.sql.diagram().is_some() { self.editor.0.key_elsewhere(key); }
+        // The schema diagram covers what the other keys are for, and holds them too.
+        if self.sql.diagram().is_some() { return self.diagram_key(key); }
         if self.sql.filtering(self.editor.session()).is_some() {
             match key.code {
                 KeyCode::Esc | KeyCode::Enter => self.command(Command::EndFilter),
@@ -647,6 +658,7 @@ impl App {
             return;
         }
         if self.field_mouse(mouse) || self.form_mouse(mouse) || self.bars_mouse(mouse) { return; }
+        if self.sql.dialog().is_none() && self.sql.diagram().is_some() { return self.diagram_mouse(mouse); }
         // A dialog's × closes it.
         let close = self.close_at;
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.sql.dialog().is_some() && mouse.row == close.y && (close.x..close.right()).contains(&mouse.column) {
@@ -655,12 +667,10 @@ impl App {
         }
         // A click on a list's row, a form's row or button, or a page's tab.
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && matches!(self.sql.dialog(), Some(Dialog::Pick(_) | Dialog::Prompt(_) | Dialog::Commands { .. } | Dialog::Pages { .. } | Dialog::Diagram(_)))
+            && matches!(self.sql.dialog(), Some(Dialog::Pick(_) | Dialog::Prompt(_) | Dialog::Commands { .. } | Dialog::Pages { .. }))
             && let Some((_, command)) = self.dialog_at.iter().find(|(r, _)| mouse.row == r.y && (r.x..r.right()).contains(&mouse.column)) {
-            let mut command = command.clone();
+            let command = command.clone();
             if matches!(command, Command::ShowPage(_)) { self.dialog_top = 0; }
-            // A table of the diagram: a click selects it, a second opens it.
-            if let Command::MenuSelect(i) = command && count_click(&mut self.field_clicks, mouse.row) == 2 { command = Command::MenuPick(i); }
             return self.command(command);
         }
         // The wheel scrolls a dialog of text.
@@ -894,12 +904,7 @@ impl App {
                 code if list(code).is_some() => list(code),
                 _ => lenz_terminal_ui::command(key).map(Command::Edit),
             },
-            // The arrows move between tables, Enter opens the selected one as a table view.
-            Dialog::Diagram(_) => match key.code {
-                KeyCode::Left => Some(Command::MenuMove(Move::Up)),
-                KeyCode::Right => Some(Command::MenuMove(Move::Down)),
-                code => list(code),
-            },
+
             // Tab and the arrows turn the pages, the digits pick one; the text scrolls as a value's does.
             Dialog::Pages { pages, page, .. } => {
                 let n = pages.len().max(1);
@@ -1059,7 +1064,10 @@ impl App {
             _ => { self.tx_at = (Rect::default(), Vec::new()); area }
         };
         // A dashboard is a page in place of its file's text, or in the pane's place under it.
-        let (dashed, covers) = (self.sql.board(self.editor.session()).is_some(), self.sql.page_covers(self.editor.session()));
+        // One in the other pane of a split view stands there beside the file in front and its results.
+        let (dashed, over) = (self.sql.board(self.editor.session()).is_some(), self.sql.page_covers(self.editor.session()));
+        let covers = dashed && over.is_some();
+        let front = self.editor.session().state().focused_pane();
         let shown = !covers && (dashed || self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty()));
         let empty = self.sql.connections().is_empty() && !self.starting();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
@@ -1077,19 +1085,19 @@ impl App {
         self.tabs_at.clear();
         self.controls_at.clear();
         self.bar_edge = Rect::default();
-        let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
+        let focused = self.sql.dialog().is_none() && self.sql.diagram().is_none() && self.sql.area() == Area::Editor;
         self.page.at = Rect::default();
         let under = Rect { y: code.y + code.height.min(1), height: code.height.saturating_sub(1), ..code };
-        let mut files = Some(self.editor.0.files()).filter(|f| !f.is_empty() && f.intersection(code) == *f).unwrap_or(under);
+        let mut files = Some(self.editor.0.files(over.unwrap_or(front))).filter(|f| !f.is_empty() && f.intersection(code) == *f).unwrap_or(under);
         let (mut tools, mut commands) = (Vec::new(), Vec::new());
         // A page is as large as the view's files: drawn again when that is another size than the last time.
-        for again in [covers, false] {
+        for again in [over.is_some(), false] {
             let mut parts;
             (parts, commands) = self.parts(code, p);
             parts.under = view.bottom() - code.bottom();
-            if covers { parts.page = Some(self.page_over(files, view, p)); }
+            if over.is_some() { parts.page = Some(self.page_over(files, view, p)); }
             tools = self.editor.0.draw(frame, view, focused, parts);
-            let now = self.editor.0.files();
+            let now = self.editor.0.files(over.unwrap_or(front));
             if !again || now == files || now.is_empty() { break; }
             files = now;
         }
@@ -1115,6 +1123,7 @@ impl App {
             put(frame.buffer_mut(), row(pane, 1), &format!(" {}", self.sql.connections_hint()), style(p.dim, p.header_bg));
         }
         self.dim_around(frame.buffer_mut(), view, Rect { height: view.bottom() - code.bottom(), y: code.bottom(), ..code }, p);
+        self.draw_diagram(frame.buffer_mut(), full, p);
         self.draw_dialog(frame, screen, p);
         self.draw_field(frame, p);
     }
@@ -1687,44 +1696,6 @@ impl App {
                 let mut lines = vec![Line::from(tabs), rule("", width, p)];
                 lines.extend(body.into_iter().skip(self.dialog_top).take(room));
                 frame.render_widget(Paragraph::new(lines).style(base), inner);
-            }
-            Dialog::Diagram(d) => {
-                // Each table as a heading and its columns: ⚷ a key's, → a reference's with what it references; the
-                // selected table highlighted and kept in view.
-                let (dim, accent) = (base.fg(Color::from_u32(p.dim)), base.fg(Color::from_u32(p.accent)));
-                let mut lines: Vec<Line> = Vec::new();
-                let (mut chosen, mut heads) = (0..1, Vec::new());
-                for (i, t) in d.tables.iter().enumerate() {
-                    let start = lines.len();
-                    let head = format!(" {} {}{}", if t.view { "◇" } else { "▣" }, t.name, if t.view { " (view)" } else { "" });
-                    let st = if i == d.selected { selected.add_modifier(Modifier::BOLD) } else { accent.add_modifier(Modifier::BOLD) };
-                    lines.push(Line::styled(clip(&head, width).into_owned(), st));
-                    heads.push((start, i));
-                    let name_w = t.columns.iter().map(|c| c.0.width()).max().unwrap_or(0).min(24);
-                    for (name, ty, key, fk) in &t.columns {
-                        let target = d.links.iter().find(|((from, column), _)| *from == i && column == name)
-                            .and_then(|(_, (to, column))| d.tables.get(*to).map(|t| format!(" → {}.{column}", t.name)));
-                        let mark = if *key { "⚷" } else if *fk { "→" } else { " " };
-                        let text = format!("   {mark} {:name_w$}  {ty}", clip(name, name_w));
-                        let mut spans = vec![ratatui::text::Span::styled(clip(&text, width).into_owned(), if *key { base.add_modifier(Modifier::BOLD) } else { base })];
-                        if let Some(target) = target.filter(|t| text.width() + t.width() <= width) { spans.push(ratatui::text::Span::styled(target, dim)); }
-                        lines.push(Line::from(spans));
-                    }
-                    if i == d.selected { chosen = start..lines.len(); }
-                    lines.push(Line::raw(""));
-                }
-                let title = format!("{} · {} tables · {} references", d.title, d.tables.len(), d.links.len());
-                lines.pop();
-                let inner = dialog(frame, area, &title, lines.len(), &[("Enter", "opens the table"), ("↑↓", "choose"), ("Esc", "closes")], p, close);
-                let room = usize::from(inner.height);
-                let first = chosen.end.saturating_sub(room).min(chosen.start);
-                let shown: Vec<Line> = lines.into_iter().skip(first).take(room).collect();
-                frame.render_widget(Paragraph::new(shown).style(base), inner);
-                current(frame.buffer_mut(), inner, chosen.start - first..chosen.start - first + 1, p);
-                self.dialog_at = heads.into_iter().filter_map(|(line, i)| {
-                    let at = line.checked_sub(first).filter(|l| *l < room)?;
-                    Some((Rect { y: inner.y + at as u16, height: 1, ..inner }, Command::MenuSelect(i)))
-                }).collect();
             }
             Dialog::Connections { selected: at, to } => {
                 let rows = self.sql.connection_choices().into_iter().map(|(label, ready)| match ready {

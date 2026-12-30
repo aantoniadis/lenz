@@ -1166,7 +1166,7 @@ impl ReaderView {
         let view = view.downgrade();
         window.on_window_should_close(cx, move |window, cx| view.update(cx, |v, cx| {
             if v.session.closed() { return true; }
-            if v.modal.is_none() { close::request_window(window.window_handle(), cx); }
+            close::request_window(window.window_handle(), cx);
             false
         }).unwrap_or(true));
     }
@@ -1401,10 +1401,10 @@ impl ReaderView {
         if self.modal.is_none() { self.modal = Some(Modal::AppMenu { at: 0 }); cx.notify(); }
     }
 
-    /// Where a host's page goes that stands in place of a file's text: the focused pane under its tabs, in the window's
+    /// Where a host's page goes that stands in place of a file's text: `pane` under its tabs, in the window's
     /// coordinates, as this frame lays it out. Read it once this view is laid out.
-    pub fn host_page(&self) -> Bounds<Pixels> {
-        let Some(g) = self.panes.iter().find(|g| g.pane == self.session.state().focused_pane()).or(self.panes.first()) else { return Bounds::default() };
+    pub fn host_page(&self, pane: u8) -> Bounds<Pixels> {
+        let Some(g) = self.panes.iter().find(|g| g.pane == pane).or(self.panes.first()) else { return Bounds::default() };
         let (left, right, bar) = g.bar;
         let top = bar + tabs_h();
         let upper = g.pane == 0 && self.panes.len() == 2 && self.session.state().split() == Some(Split::Rows);
@@ -6470,6 +6470,13 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn commands_button_for_test(&self) -> Option<Bounds<Pixels>> { self.commands_button() }
+    /// The middle of button `i` of the question that is open, in the window's coordinates.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn details_button_for_test(&self, i: usize) -> Option<gpui::Point<Pixels>> {
+        let Some(Modal::StatusDetails { kind, .. }) = &self.modal else { return None };
+        self.modal_layout()?.details_buttons(self.pop_w(), &self.details_labels(*kind)).get(i).map(|b| self.global(*b).center())
+    }
 
     /// Characters that fit across `width` pixels of text.
     /// A popup's cell, and how many fit in `width`.
@@ -7656,7 +7663,7 @@ impl Render for ReaderView {
         }
         // Where a dragged tab would land, drawn as a mark in that pane's bar.
         let drop_x = self.tab_drop.filter(|_| matches!(self.drag, Some(Drag::Tab { moved: true, .. }))).map(|(pane, _, x)| (pane, x));
-        let cursor = self.pointer();
+        let (cursor, dragging) = (self.pointer(), self.drag.is_some());
         // Bring a newly highlighted tree row into view once; the wheel's scroll otherwise stands, within the rows.
         let (tree_len, tree_at) = (self.tree_len(), self.tree_at());
         let reveal = std::mem::take(&mut self.tree_reveal);
@@ -7921,6 +7928,7 @@ impl Render for ReaderView {
         let terminals = code_core::terminal::Panel::ALL.map(|panel| self.terminal_paint(panel));
         let test_paint = self.test_panel_paint();
         let terminal_drop = cx.weak_entity();
+        let above = (font.clone(), palette.clone(), bars_paint.ui.clone(), icon_font.clone(), logos.clone());
         let (beside, own_width, under) = (self.stripe - self.span().0, self.width, self.under);
         let stripe = self.stripe_paint();
         let text_input = {
@@ -7963,8 +7971,8 @@ impl Render for ReaderView {
             .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .child(
                 canvas(
-                    |_, _, _| {},
-                    move |full, _, window, cx| {
+                    |full, window, _| window.insert_hitbox(full, gpui::HitboxBehavior::Normal),
+                    move |full, over, window, cx| {
                         // The agents' panel at a side is drawn outside these, over the rest of the view.
                         let bounds = Bounds { origin: full.origin + gpui::point(px(beside), px(0.0)), size: gpui::size(px(own_width), full.size.height - px(under)) };
                         let terminal_drop = terminal_drop.clone();
@@ -7985,8 +7993,11 @@ impl Render for ReaderView {
                         let paint_started = std::time::Instant::now();
                         let m = metrics(&font);
                         let (x0, y0, w, h) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height));
-                        if let Some(cursor) = cursor {
-                            window.set_window_cursor_style(cursor);
+                        // Only over this view: a host's own panels keep theirs. A drag holds its shape everywhere.
+                        match cursor {
+                            Some(cursor) if dragging => window.set_window_cursor_style(cursor),
+                            Some(cursor) => window.set_cursor_style(cursor, &over),
+                            None => {}
                         }
                         let tabs = frames.iter().any(|f| !f.tabs.is_empty());
                         lenz_gpui::fill(window, x0 + sidebar_w, y0 + bars_paint.h, w - sidebar_w, tabs_h, if tabs { palette.header_bg } else { palette.bg });
@@ -8192,6 +8203,22 @@ impl Render for ReaderView {
                         if let Some(t) = &test_paint { t.paint(window, cx, m, &palette, x0, y0, &bars_paint); }
                         // The tool window stripe at the window's left edge.
                         if let Some(s) = &stripe { s.paint(window, cx, x0, y0); }
+                        #[cfg(feature = "perf-probe")]
+                        if paint_started.elapsed().as_millis() >= 30 {
+                            eprintln!("lenz-code: slow paint {:.1} ms", paint_started.elapsed().as_secs_f64() * 1000.0);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            // What stands over the view is drawn after the rest of the window: a host's page or pane never covers it.
+            .child(gpui::deferred(
+                canvas(
+                    |_, _, _| {},
+                    move |full, _, window, cx| {
+                        let (font, palette, ui, icon_font, logos) = above;
+                        let (ui, m) = (&ui, metrics(&font));
+                        let (x0, y0) = (f32::from(full.origin.x) + beside, f32::from(full.origin.y));
                         if let Some((tx, ty, tw, label)) = &run_tip {
                             lenz_gpui::popup::surface(window, x0 + tx, y0 + ty, *tw, tree_h() + 4.0, &palette);
                             ui.text(window, cx, x0 + tx + 8.0, y0 + ty, tree_h() + 4.0, label, ui_size(), false, palette.fg);
@@ -8455,14 +8482,13 @@ impl Render for ReaderView {
                                 }
                             });
                         }
-                        #[cfg(feature = "perf-probe")]
-                        if paint_started.elapsed().as_millis() >= 30 {
-                            eprintln!("lenz-code: slow paint {:.1} ms", paint_started.elapsed().as_secs_f64() * 1000.0);
-                        }
                     },
                 )
+                .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
-            )
+            ))
     }
 }
 

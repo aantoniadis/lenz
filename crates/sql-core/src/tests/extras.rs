@@ -1,5 +1,5 @@
 //! The command menu's filter and groups, the grid's menu, rows added and previewed before Apply, column filters and
-//! the selection's numbers, Close Result, Collapse All, the panel's key notes, the schema diagram and Compare Data,
+//! the selection's numbers, Close Result, Collapse All, the panel's key notes and Compare Data,
 //! through the command seam on real SQLite files.
 use super::*;
 use lenz_content::field_edit::Command as FieldEdit;
@@ -208,30 +208,6 @@ fn the_panel_notes_keys_and_references_and_collapses_to_its_connections() {
     f.run(Command::CollapseAll);
     assert_eq!(panel_rows(&f.sql).len(), 1, "{:?}", panel_rows(&f.sql));
     assert_eq!(f.sql.panel().selected(), Some(0));
-}
-
-#[test]
-fn the_schema_diagram_links_foreign_keys_and_opens_a_table() {
-    let mut f = fixture(&[("shop", SHOP)]);
-    assert_eq!(f.sql.ready(&Command::SchemaDiagram, &f.editor), Err("Select a connection in the Database panel first"));
-    f.run(Command::FocusPanel);
-    f.run(Command::PanelToggle(row_at(&f.sql, "shop")));
-    f.run(Command::PanelToggle(row_at(&f.sql, "Schema")));
-    f.settle(|s, _| s.panel().rows().iter().any(|r| r.label == "o"));
-    f.run(Command::SchemaDiagram);
-    f.settle(|s, _| matches!(s.dialog(), Some(Dialog::Diagram(_))));
-    let Some(Dialog::Diagram(d)) = f.sql.dialog().cloned() else { unreachable!() };
-    assert_eq!(d.title, "Schema of shop");
-    assert_eq!(d.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["c", "o"]);
-    assert_eq!(d.tables[1].columns[0], ("id".into(), "INTEGER".into(), true, false));
-    assert_eq!(d.tables[1].columns[1], ("c_id".into(), "INTEGER".into(), false, true));
-    assert_eq!(d.links, [((1, "c_id".into()), (0, "id".into()))]);
-    // The arrows move between tables; Enter opens the selected one as a table view.
-    f.run(Command::MenuMove(Move::Down));
-    f.run(Command::MenuRun);
-    f.settle(|s, e| s.results(e).and_then(Results::shown).is_some_and(|r| r.state == State::Done) && !s.busy());
-    assert_eq!(f.sql.dialog(), None);
-    assert!(active_file(&f.editor).unwrap().ends_with(".tables/o.sql"));
 }
 
 #[test]

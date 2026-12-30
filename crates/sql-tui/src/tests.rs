@@ -10,6 +10,7 @@ use crate::{App, Area};
 #[cfg(all(feature = "ai", unix))]
 mod agent;
 pub(crate) mod dash;
+mod diagram;
 mod diff;
 mod extras;
 mod fields;

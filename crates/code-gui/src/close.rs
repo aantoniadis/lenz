@@ -39,11 +39,16 @@ pub(super) fn install_native_commands(cx: &mut App) {
 
 /// Native close/quit may arrive while a transient picker owns input. Settle that
 /// picker in its adapter, then let the shared coordinator decide whether files can close.
-pub(super) fn request_native(id: Option<SessionId>, all: bool, cx: &mut App) {
+pub(super) fn request_native(id: Option<SessionId>, all: bool, cx: &mut App) { settle_and_request(move |entry| all || Some(entry.id) == id, cx); }
+
+/// The close button of a window: every session (project tab) in it closes, each asking about its unsaved work.
+pub(super) fn request_window(window: gpui::AnyWindowHandle, cx: &mut App) { settle_and_request(move |e| e.window.window_id() == window.window_id(), cx); }
+
+fn settle_and_request(matches: impl Fn(&Entry) -> bool + 'static, cx: &mut App) {
     if !cx.has_global::<ReaderClose>() { return; }
     cx.defer(move |cx| {
         let entries = cx.global::<ReaderClose>().entries.iter()
-            .filter(|entry| (all || Some(entry.id) == id) && entry.view.upgrade().is_some())
+            .filter(|entry| matches(entry) && entry.view.upgrade().is_some())
             .cloned().collect::<Vec<_>>();
         for entry in &entries {
             if !entry.view.update(cx, |view, cx| view.prepare_native_close(cx)).unwrap_or(true) {
@@ -51,7 +56,7 @@ pub(super) fn request_native(id: Option<SessionId>, all: bool, cx: &mut App) {
                 return;
             }
         }
-        if let Some(entry) = entries.first() { request(entry.id, all, cx); }
+        if !entries.is_empty() { request_matching(matches, cx); }
     });
 }
 
@@ -109,10 +114,6 @@ fn with_sessions<R>(
 }
 pub(super) fn request(id: SessionId, all: bool, cx: &mut App) {
     request_matching(move |e| all || e.id == id, cx);
-}
-/// Close every session (project tab) in `window`, each asking about its unsaved work.
-pub(super) fn request_window(window: gpui::AnyWindowHandle, cx: &mut App) {
-    request_matching(move |e| e.window.window_id() == window.window_id(), cx);
 }
 fn request_matching(matches: impl Fn(&Entry) -> bool + 'static, cx: &mut App) {
     if !cx.has_global::<ReaderClose>() {

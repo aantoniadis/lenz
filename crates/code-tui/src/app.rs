@@ -311,7 +311,7 @@ pub(crate) struct App {
     hover: Option<Hover>,
     /// The line whose breakpoint a click would add or remove, under the pointer (a faint one shows there).
     pub(crate) breakpoint_hover: Option<(u8, usize)>,
-    double_shift: DoubleShift,
+    pub(crate) double_shift: DoubleShift,
     pub(crate) preview_selection: Option<(TabId, PreviewSource, Selection)>,
     /// A dialog's or the activity log's Copy just copied: its button says "Copied" until the next key or click.
     pub(crate) copied: bool,

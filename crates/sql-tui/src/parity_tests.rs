@@ -832,10 +832,11 @@ fn adding_rows_previewing_filtering_and_the_diagram_end_alike_in_both_adapters(c
         tui.push((KeyCode::Enter, none));
         (format!("f7 {}enter", "down ".repeat(n)), tui)
     };
-    let (allow, commit, diagram) = (menu(sql_core::Command::AllowWrites), menu(sql_core::Command::Commit), menu(sql_core::Command::SchemaDiagram));
+    let (allow, commit, diagram, diagram_again) = (menu(sql_core::Command::AllowWrites), menu(sql_core::Command::Commit), menu(sql_core::Command::SchemaDiagram), menu(sql_core::Command::SchemaDiagram));
     let k = |code| (code, none);
     let shift = |c| (KeyCode::Char(c), KeyModifiers::SHIFT);
     let original: &[&str] = &["1:a", "2:b", "3:c"];
+    let after: &[&str] = &["1:a", "2:b", "3:c", "9:NULL", "10:c"];
     // (step, GUI keystrokes, terminal keys, the table's rows then)
     let steps: Vec<(&str, String, Keys, &[&str])> = vec![
         ("expanding the schema", "alt-1 right end right".into(), vec![(KeyCode::Char('1'), KeyModifiers::ALT), k(KeyCode::Right), k(KeyCode::End), k(KeyCode::Right)], original),
@@ -851,13 +852,23 @@ fn adding_rows_previewing_filtering_and_the_diagram_end_alike_in_both_adapters(c
         ("allowing writes", allow.0, allow.1, original),
         ("applying", "ctrl-s".into(), vec![(KeyCode::Char('s'), KeyModifiers::CONTROL)], original),
         ("committing", commit.0, commit.1, &["1:a", "2:b", "3:c", "9:NULL", "10:c"]),
-        ("the diagram", diagram.0, diagram.1, &["1:a", "2:b", "3:c", "9:NULL", "10:c"]),
-        ("its next table", "down".into(), vec![k(KeyCode::Down)], &["1:a", "2:b", "3:c", "9:NULL", "10:c"]),
+        ("the diagram", diagram.0, diagram.1, after),
+        ("its last table", "end".into(), vec![k(KeyCode::End)], after),
+        ("marking its relation", "tab".into(), vec![k(KeyCode::Tab)], after),
+        ("going to its other end", "g".into(), vec![k(KeyCode::Char('g'))], after),
+        ("hiding its columns", "space".into(), vec![k(KeyCode::Char(' '))], after),
+        ("hiding every table's", "c".into(), vec![k(KeyCode::Char('c'))], after),
+        ("finding a table", "/ o enter".into(), vec![k(KeyCode::Char('/')), k(KeyCode::Char('o')), k(KeyCode::Enter)], after),
+        ("opening it from the diagram", "enter".into(), vec![k(KeyCode::Enter)], after),
+        ("the diagram again", diagram_again.0, diagram_again.1, after),
+        ("closing it", "escape".into(), vec![k(KeyCode::Esc)], after),
     ];
+    // What the core holds of the diagram: the adapters differ only in how they show it.
+    let drawn = |sql: &Sql| sql.diagram().map(|d| (d.selected, d.relation, d.collapsed.clone(), d.find.clone(), d.finding, d.at.clone(), d.links.len()));
     for (step, keys, terminal, expected) in steps {
         gui.v.simulate_keystrokes(&keys);
         let ready = |sql: &Sql| !sql.busy() && (step != "expanding the schema" || sql.panel().rows().iter().any(|r| r.label == "c"))
-            && (step != "the diagram" || matches!(sql.dialog(), Some(Dialog::Diagram(_))));
+            && (!step.starts_with("the diagram") || sql.diagram().is_some());
         gui.until(move |w, _| ready(w.sql()));
         tui_keys(&mut tui, &terminal);
         settle_until(&mut tui, move |app| ready(&app.sql));
@@ -865,6 +876,8 @@ fn adding_rows_previewing_filtering_and_the_diagram_end_alike_in_both_adapters(c
         assert_eq!(gui.seen(), t, "after {step}");
         let g = gui.window.read_with(&gui.v, |w, cx| view(w.sql(), w.session(cx))).unwrap();
         assert_eq!(g, view(&tui.sql, tui.editor.session()), "the table view after {step}");
+        let d = drawn(&tui.sql);
+        assert_eq!(gui.window.read_with(&gui.v, |w, _| drawn(w.sql())).unwrap(), d, "the diagram after {step}");
         assert_eq!((rows(gui_dir.path()), rows(tui_dir.path())), (expected.iter().map(|r| (*r).to_owned()).collect(), expected.iter().map(|r| (*r).to_owned()).collect()), "after {step}");
         match step {
             "duplicating one" => assert_eq!(g.as_ref().map(|v| v.0.added.len()), Some(2), "{g:?}"),
@@ -873,7 +886,14 @@ fn adding_rows_previewing_filtering_and_the_diagram_end_alike_in_both_adapters(c
             "filtering a column by typing" => assert_eq!(g.as_ref().map(|v| v.1.columns.get(&1).cloned()), Some(Some("=b".to_owned()))),
             "the grid's menu" => assert!(matches!(t.5, Some(Dialog::GridMenu { .. }))),
             "clearing the filters from it" => assert!(g.as_ref().is_some_and(|v| v.1.columns.is_empty()), "{g:?}"),
-            "its next table" => assert!(matches!(&t.5, Some(Dialog::Diagram(d)) if d.selected == 1 && d.links.len() == 1), "{t:?}"),
+            "the diagram" => assert!(matches!(&d, Some((None, None, collapsed, _, false, at, 1)) if collapsed == &[false, false] && at[0].0 < at[1].0), "the referenced table stands left: {d:?}"),
+            "marking its relation" => assert!(matches!(&d, Some((Some(1), Some(0), ..))), "{d:?}"),
+            "going to its other end" => assert!(matches!(&d, Some((Some(0), None, ..))), "{d:?}"),
+            "hiding every table's" => assert!(matches!(&d, Some((_, _, collapsed, ..)) if collapsed == &[true, true]), "{d:?}"),
+            "finding a table" => assert!(matches!(&d, Some((Some(1), _, _, find, false, ..)) if find == "o"), "{d:?}"),
+            "opening it from the diagram" => assert!(d.is_none() && t.6.as_ref().is_some_and(|p| p.ends_with(".tables/o.sql")), "{t:?}"),
+            "the diagram again" => assert!(matches!(&d, Some((Some(1), _, collapsed, find, false, ..)) if collapsed == &[true, true] && find.is_empty()), "{d:?}"),
+            "closing it" => assert!(d.is_none(), "{d:?}"),
             _ => {}
         }
     }

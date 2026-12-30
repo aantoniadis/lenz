@@ -1,6 +1,6 @@
 //! Name navigation shared by both adapters. Ranking uses the existing inventory and declaration index;
 //! no file is loaded and no language server is started just to search.
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
 use lenz_content::goto::LineColumn;
 use crate::{index::Indexed, project::Entry, session::{Action, Command, CommandId}};
 
@@ -84,7 +84,7 @@ impl Row {
     pub fn action(&self) -> Option<CommandId> { match &self.target { Target::Action(id) => Some(*id), _ => None } }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Select {name: String}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, field: BreakpointField}, Attach {socket: PathBuf}, Thread {id: i64}, Session {id: u64} }
+pub(crate) enum Target { Host(usize), Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Select {name: String}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, field: BreakpointField}, Attach {socket: PathBuf}, Thread {id: i64}, Session {id: u64} }
 /// Which of a breakpoint's texts a chooser sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakpointField { Condition, Log, HitCount }
@@ -111,6 +111,7 @@ pub(crate) struct Snapshot {
     pub symbols: Vec<(Arc<str>, Arc<[Indexed]>)>,
     pub recent: Vec<PathBuf>,
     pub actions: Vec<Action>,
+    pub host: crate::host::HostSearch,
     /// Search Everywhere: Letters in File Names is on.
     pub name_letters: bool,
     /// Search Everywhere: Rank by Open and Recent Files is on.
@@ -193,6 +194,17 @@ pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, cur
             }
         }
     }
+    if matches!(scope, Scope::All | Scope::Files) {
+        for path in snapshot.host.files {
+            // Its folder says what it is: `dashboards/Sales.toml`.
+            let shown = path.parent().and_then(Path::file_name).map_or_else(PathBuf::new, PathBuf::from).join(path.file_name().unwrap_or_default());
+            let detail = shown.to_string_lossy().into_owned();
+            let Some(score) = file_score(&detail).filter(|_| loose_file(file_query, &detail)) else { continue };
+            if !seen.insert(path.clone()) { continue; }
+            matched += 1;
+            ranked.push((score, file_row(path, detail, at)));
+        }
+    }
     if matches!(scope, Scope::All | Scope::Symbols) && !query.is_empty() && let Some(root) = &snapshot.root {
         let (symbols, total) = crate::index::rank(&snapshot.symbols, query, &current)?;
         matched += symbol_total.unwrap_or(total);
@@ -205,9 +217,17 @@ pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, cur
         }
     }
     if matches!(scope, Scope::All | Scope::Actions) {
+        let named = |group: &str, label: &str| {
+            let whole = format!("{group} {label}");
+            lenz_content::fuzzy::score(query, label).or_else(|| lenz_content::fuzzy::score(query, &whole)).filter(|_| loose(query, label) || loose(query, &whole))
+        };
+        for (i, action) in snapshot.host.actions.into_iter().enumerate() {
+            let Some(score) = named(action.group, action.label) else { continue };
+            matched += 1;
+            ranked.push((score, Row {label: action.label.into(), detail: action.group.into(), kind: Kind::Action, disabled: action.disabled, on: None, shortcut: action.shortcut.map(str::to_owned), run: None, running: None, target: Target::Host(i)}));
+        }
         for action in snapshot.actions {
-            let score = lenz_content::fuzzy::score(query, action.label).or_else(|| lenz_content::fuzzy::score(query, &format!("{} {}", action.id.group().label(), action.label)));
-            let score = score.filter(|_| loose(query, action.label) || loose(query, &format!("{} {}", action.id.group().label(), action.label)));
+            let score = named(action.id.group().label(), action.label);
             let elsewhere = action.id.other_names().iter().filter(|name| loose(query, name)).filter_map(|name| lenz_content::fuzzy::score(query, name)).max();
             if let Some(score) = score.max(elsewhere) {
                 matched += 1;
@@ -362,7 +382,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
     fn snapshot() -> Snapshot {
-        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], name_letters: false, nearby: false, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()}
+        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], host: Default::default(), name_letters: false, nearby: false, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()}
     }
     #[test]
     fn filename_subsequence_disambiguates_paths_and_preserves_line_column() {
@@ -411,7 +431,7 @@ mod tests {
     }
     #[test]
     fn everywhere_finds_files_by_letters_in_order_in_their_name_when_that_is_on() {
-        let snap = |name_letters| Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()};
+        let snap = |name_letters| Snapshot {host: Default::default(), root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()};
         for query in ["i_summary", "invc_smry"] {
             assert!(rank(snap(false), Scope::All, query, || true).unwrap().0.is_empty(), "off by default: {query}");
             let (rows, _) = rank(snap(true), Scope::All, query, || true).unwrap();
@@ -424,7 +444,7 @@ mod tests {
     }
     #[test]
     fn with_rank_by_open_files_on_files_near_them_rank_first_and_an_exact_name_leads() {
-        let snap = |recent: &[&str], files: &[&str]| Snapshot {root: Some("/project".into()), files: vec![files.iter().map(|f| Entry::new(f)).collect::<Vec<_>>().into()],
+        let snap = |recent: &[&str], files: &[&str]| Snapshot {host: Default::default(), root: Some("/project".into()), files: vec![files.iter().map(|f| Entry::new(f)).collect::<Vec<_>>().into()],
             symbols: Vec::new(), recent: recent.iter().map(|r| PathBuf::from(format!("/project/{r}"))).collect(), actions: Vec::new(), name_letters: true, nearby: true, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()};
         let labels = |rows: Vec<Row>| rows.into_iter().map(|r| r.detail).collect::<Vec<_>>();
         let files = ["qa/specs/foo_bar.rb", "dev/app/fizz_bar_helper.rb", "docs/f_alpha.md"];
@@ -484,7 +504,7 @@ mod tests {
             let name = format!("ReaderSearchPanel{i}");
             Indexed::new(Declaration {kind:DeclKind::Function,name:name.into(),name_range:0..1,range:0..1,first_line:i,last_line:i,depth:0,parent:None,lineage:None},i,0)
         }).collect::<Vec<_>>().into();
-        let make = || Snapshot {root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false,choices:Vec::new(), runs: Vec::new(), sessions: Vec::new()};
+        let make = || Snapshot {host: Default::default(), root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false,choices:Vec::new(), runs: Vec::new(), sessions: Vec::new()};
         // With the most context ranking uses: ten recent files in different folders.
         let near = || Snapshot {nearby:true,recent:(0..10).map(|i| PathBuf::from(format!("/project/src/module{}/ReaderSearchPanel{}.rs", i * 997, i * 997))).collect(),..make()};
         let mut old = Vec::new(); let mut file = Vec::new(); let mut all = Vec::new(); let mut near_files = Vec::new();

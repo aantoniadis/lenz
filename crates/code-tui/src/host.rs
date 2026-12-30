@@ -87,14 +87,17 @@ impl Editor {
         self.app.layout.host_tools.iter().map(|r| Rect { x: r.x + area.x, y: r.y + area.y, ..*r }).collect()
     }
 
-    /// The focused pane's room under its tabs at the last draw, in the host's coordinates.
-    pub fn files(&self) -> Rect {
-        let r = self.app.layout.files;
+    /// Pane `pane`'s room under its tabs at the last draw, in the host's coordinates.
+    pub fn files(&self, pane: u8) -> Rect {
+        let r = self.app.layout.files.get(usize::from(pane)).copied().unwrap_or_default();
         Rect { x: r.x + self.area.x, y: r.y + self.area.y, ..r }
     }
 
     /// The command `key` runs in the view's keymap.
     pub fn command_for(&self, key: crossterm::event::KeyEvent) -> Option<CommandId> { self.app.session.keymap().command(&crate::app::key_press(key)?) }
+
+    /// The host took this key itself: it is no tap of Shift.
+    pub fn key_elsewhere(&mut self, key: crossterm::event::KeyEvent) { self.app.double_shift.key(key.modifiers.contains(crossterm::event::KeyModifiers::SHIFT)); }
 
     /// Runs one of the view's commands, as its key does.
     pub fn run(&mut self, id: CommandId) { self.app.run_command(id); }
