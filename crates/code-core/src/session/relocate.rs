@@ -155,7 +155,7 @@ impl Session {
     }
 
     /// Where the entry went, or why it did not.
-    fn relocate_one(&mut self, kind: Kind, from: &str, input: &str) -> Result<String, String> {
+    pub(super) fn relocate_one(&mut self, kind: Kind, from: &str, input: &str) -> Result<String, String> {
         let root = self.state.project.as_ref().map(|p| p.root().to_path_buf()).ok_or("No folder is open")?;
         let to = relocate::destination(kind, from, input)?;
         let (source, target) = (root.join(from), root.join(&to));

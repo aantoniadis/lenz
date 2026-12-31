@@ -393,7 +393,7 @@ impl Frame {
             lenz_gpui::fill(window, x, foot, w, FOOTER * k, bg);
             lenz_gpui::fill(window, x, foot, w, 1.0, line);
             let keys = match self.scope {
-                Scope::Actions | Scope::Run => "Enter to run    Esc to close",
+                Scope::Actions | Scope::Run | Scope::Dbt => "Enter to run    Esc to close",
                 Scope::Recent => "Enter to open    Delete to forget    Esc to close",
                 Scope::Debug => "Enter to debug    Esc to close",
                 Scope::Evaluate => "Enter to evaluate    Esc to close",

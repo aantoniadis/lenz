@@ -203,9 +203,13 @@ mod unit {
             (begin.program.unwrap().into_string().unwrap(), args, begin.without, begin.launch)
         };
         let of = |kind, key: &'static str, value: &str| Configuration::new("X", kind).with(key, Value::Text(value.into()));
-        let js = |launch: serde_json::Value| (on("node"), ["lenz-js-debug.cjs", "dapDebugServer.js", "/private"].map(str::to_owned).to_vec(), &["NODE_OPTIONS"][..], launch);
+        // Without its own, a program has the one that the tests run with, as it would from a shell.
+        let inherited = std::env::var(NODE_OPTIONS).ok();
+        let js = |mut launch: serde_json::Value| {
+            if let (None, Some(options)) = (launch.get("env"), &inherited) { launch["env"] = json!({NODE_OPTIONS: options}) }
+            (on("node"), ["lenz-js-debug.cjs", "dapDebugServer.js", "/private"].map(str::to_owned).to_vec(), &["NODE_OPTIONS"][..], launch)
+        };
         let bun = |launch: serde_json::Value| (on("bun"), ["--cwd=/private", "lenz-bun-debug.js", "/private"].map(str::to_owned).to_vec(), &["BUN_OPTIONS", "BUN_INSPECT"][..], launch);
-        assert!(std::env::var_os(NODE_OPTIONS).is_none(), "the tests run without it");
         assert_eq!(given(of(&NODE, "file", "main.js"), &[("NODE_OPTIONS", "--title=mine"), ("SECRET", "x")]), js(json!({"runtimeExecutable": on("node"), "runtimeArgs": ["main.js"], "cwd": root, "env": {"NODE_OPTIONS": "--title=mine"}})));
         assert_eq!(given(of(&SCRIPT, "script", "dev"), &[]), js(json!({"runtimeExecutable": on("npm"), "runtimeArgs": ["run", "dev"], "cwd": root})));
         assert_eq!(given(of(&SCRIPT, "script", "bunx"), &[]).1[0], "lenz-js-debug.cjs", "bunx runs a package's program with Node");

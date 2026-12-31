@@ -349,7 +349,7 @@ impl File<'_> {
             let apart: &[char] = match outer.item.style {
                 // `describe "#total"` has the sign in its title.
                 TestStyle::Spec => &[' '],
-                TestStyle::Script => &[' ', '›'],
+                TestStyle::Script | TestStyle::Dbt => &[' ', '›'],
                 _ => &[' ', ':', '/', '.', '#'],
             };
             Some(rest.trim_start_matches(apart)).filter(|rest| !rest.is_empty())

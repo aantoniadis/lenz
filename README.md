@@ -79,6 +79,7 @@ put its programs on your `PATH`, together.
 | Blood | `blood test` | LLDB (programs) | Blood's own |
 | Rattle | `rattle_test` | | |
 | Shell scripts | Bats | | bash-language-server |
+| dbt | Models and tests, v1 and v2 | | Lenz's own, and dbt 2's |
 
 HTML, CSS and YAML have language servers too, and many more languages have syntax colours. Lenz uses the tools you have
 installed, and [Language Tools](docs/code/providers.md#language-tools) installs most of the missing servers and debuggers for you. See

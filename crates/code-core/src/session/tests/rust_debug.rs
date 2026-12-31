@@ -54,6 +54,9 @@ pub(super) fn debug_project(root: &Path) -> Session {
     s
 }
 
+/// Whether a line of `env` is one of the variables that give Cargo its runner.
+fn names_a_runner(line: &str) -> bool { line.starts_with("CARGO_TARGET_") && line.split('=').next().is_some_and(|name| name.ends_with("_RUNNER")) }
+
 pub(super) fn built(root: &Path, code: &str) { std::fs::write(root.join("built"), code).unwrap() }
 
 /// Debugs `web` and waits until Cargo builds.
@@ -94,7 +97,7 @@ fn a_held_program_starts_under_its_debugger() {
     let program = root.join("tools/web").to_string_lossy().into_owned();
     assert_eq!(lines(&root.join("tab")), ["--comm-file", "/a b/it's", "--launch-target", &program, "a b", "it's", "$HOME", ""].map(str::to_owned));
     wait(&mut s, "its variables", |_| holds(&root, "tab-env", "TOKEN=secret"));
-    assert!(!lines(&root.join("tab-env")).iter().any(|l| l.contains("_RUNNER") || l.starts_with("TERM=xterm")));
+    assert!(!lines(&root.join("tab-env")).iter().any(|l| names_a_runner(l) || l.starts_with("TERM=xterm")));
     lldb.exits(3);
     wait(&mut s, "its end", over);
     assert_eq!(said(&s), "Debug web ended: Exited with status 101");
@@ -177,7 +180,7 @@ fn a_second_program_runs_on() {
     lldb.exits(0);
     wait(&mut s, "its end", over);
     assert_eq!(lines(&root.join("next")), ["a b", "it's", "$HOME", ""]);
-    let own: Vec<String> = lines(&root.join("next-env")).into_iter().filter(|l| l.contains("_RUNNER")).collect();
+    let own: Vec<String> = lines(&root.join("next-env")).into_iter().filter(|l| names_a_runner(l)).collect();
     assert!(own.is_empty(), "{own:?}");
     assert_eq!(lines(&root.join("adapters")).len(), 1);
     assert_eq!(said(&s), "Debug web ended: Exited with status 0");

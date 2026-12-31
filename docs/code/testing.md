@@ -2,7 +2,7 @@
 
 Lenz Code runs Ruby's RSpec and Minitest tests, [Go's](#go), [Python's](#python), [Java's](#java), [Kotlin's](#kotlin),
 [JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), [C++'s](#c-and-c), [Blood's](#blood),
-[Rattle's](#rattle), and shell scripts' with [Bats](#shell-scripts) from the editor, in both the desktop and the terminal
+[Rattle's](#rattle), [dbt's](#dbt), and shell scripts' with [Bats](#shell-scripts) from the editor, in both the desktop and the terminal
 editor. A run control sits in the gutter next to every test, the Run window [lists the tests](#test-results) with their results as
 they arrive, and when a test fails because two values differ, **Show Test Difference** opens them side by side in Lenz Diff.
 
@@ -139,7 +139,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun, `cargo test`, `blood test`, Rattle, C++ Tests or Bats is a test run too:
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun, `cargo test`, `blood test`, Rattle, C++ Tests, Bats or dbt is a test run too:
 started from the top bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and
 Show Test Difference. It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program
 repeat them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved
@@ -578,6 +578,20 @@ they stand in.
 - Tests have no debugger ([why](debugging.md#rattle)).
 
 Tested with [Rattle at commit `3237c14`](debugging.md#rattle).
+
+## dbt
+
+A model, seed, snapshot, singular test, and every name, generic test and unit test in the project's YAML has a run control. It
+opens [dbt Actions…](README.md#running-dbt), where each choice names its target, instead of running at once.
+
+- **Results** come one by one from dbt's own log of events, which Lenz asks for beside the text in the terminal tab. A model is
+  listed under its SQL file, a generic test under the model in the YAML file that has it.
+- **A failure** has dbt's message. Where the warehouse says which line is wrong, the result leads to that line of the model, or
+  of its compiled SQL when the model has no such line.
+- **Rerun Failed Tests** and **Run Selected Test** run those names again with the last run's command, target and options.
+- A warning passes and keeps its message. What dbt skips because something before it failed is marked as skipped, and Rerun
+  Failed Tests runs it too.
+- Debug is not offered: models run in the warehouse.
 
 ## Limits
 

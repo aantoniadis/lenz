@@ -109,6 +109,10 @@ mod transition_work;
 mod markdown_work;
 #[path = "session/haml.rs"]
 mod haml_work;
+#[path = "session/dbt.rs"]
+mod dbt_work;
+pub use dbt_work::run::DbtCommand;
+pub(crate) use dbt_work::run::{Act as DbtAct, Order as DbtOrder, named as dbt_named};
 #[path = "session/sql.rs"]
 mod sql_work;
 #[path = "session/csv.rs"]
@@ -367,6 +371,8 @@ pub enum Command {
     PrepareLayout { pane: u8, tab: TabId, work: crate::layout::Work },
     CancelProjection { pane: u8, request: u64 },
     SearchEverywhere { scope: crate::navigation::Scope, query: String },
+    /// Something of dbt: a chosen row of dbt Actions…, or a command about the caret's place.
+    Dbt(DbtCommand),
     CloseSearchEverywhere,
     ActivateNavigation { revision: u64, index: usize },
     /// Forget one recent-file result only if its displayed identity is still current.
@@ -1277,6 +1283,17 @@ pub enum CommandId {
     ToggleBreakpointEnabled,
     RunToCursor,
     AttachToDebugger,
+    /// dbt's choices for what is at the caret, each with the target it runs on.
+    DbtActions,
+    DbtRows,
+    DbtCompiled,
+    DbtCompare,
+    DbtCompareBranch,
+    DbtUpstream,
+    DbtDownstream,
+    DbtColumnUpstream,
+    DbtColumnDownstream,
+    DbtStop,
     RemoveWatch,
     CopyDebugValue,
     CopyDebugName,
@@ -1445,7 +1462,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 388] = [
+    pub const ALL: [CommandId; 398] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1610,6 +1627,16 @@ impl CommandId {
         Self::ToggleBreakpointEnabled,
         Self::RunToCursor,
         Self::AttachToDebugger,
+        Self::DbtActions,
+        Self::DbtRows,
+        Self::DbtCompiled,
+        Self::DbtCompare,
+        Self::DbtCompareBranch,
+        Self::DbtUpstream,
+        Self::DbtDownstream,
+        Self::DbtColumnUpstream,
+        Self::DbtColumnDownstream,
+        Self::DbtStop,
         Self::RemoveWatch,
         Self::CopyDebugValue,
         Self::CopyDebugName,
@@ -2161,6 +2188,16 @@ impl CommandId {
             Self::ToggleBreakpointEnabled => "Enable / Disable Breakpoint",
             Self::RunToCursor => "Run to Cursor",
             Self::AttachToDebugger => "Attach to Debugger…",
+            Self::DbtActions => "dbt Actions…",
+            Self::DbtRows => "dbt: Show Rows",
+            Self::DbtCompiled => "dbt: Show Compiled SQL",
+            Self::DbtCompare => "dbt: Compare Compiled SQL with Last Commit",
+            Self::DbtCompareBranch => "dbt: Compare Compiled SQL of Branch Changes",
+            Self::DbtUpstream => "dbt: What It Needs",
+            Self::DbtDownstream => "dbt: What Uses It",
+            Self::DbtColumnUpstream => "dbt: What This Column Is Made Of",
+            Self::DbtColumnDownstream => "dbt: What Is Made of This Column",
+            Self::DbtStop => "dbt: Stop",
             Self::RemoveWatch => "Remove Watch",
             Self::CopyDebugValue => "Copy Value",
             Self::CopyDebugName => "Copy Name",
@@ -2441,6 +2478,8 @@ pub enum Completion {
     /// The headings of a Markdown file, for link request `request` (why there are none: missing, too large, not
     /// Markdown).
     LinkHeadings { request: u64, headings: Result<Vec<crate::markdown_authoring::Heading>, String> },
+    /// What a dbt project's files answer to question `request` about a name.
+    Dbt { request: u64, reply: dbt_work::Reply },
     /// A batch of the root's files; `done` ends the walk.
     Scanned { generation: u64, batch: project::Batch },
     /// Finder results for query `seq`, ranked over `searched` files: the best hits and how many matched (`None`:
@@ -2593,6 +2632,7 @@ impl Input {
                 Completion::Rendered { .. } => "rendered",
                 Completion::PreviewImages { .. } => "preview images",
                 Completion::LinkHeadings { .. } => "link headings",
+                Completion::Dbt { .. } => "dbt names",
                 Completion::Scanned { .. } => "scanned",
                 Completion::LibraryRead { .. } => "library read",
                 Completion::Ranked { .. } => "ranked",
@@ -2814,6 +2854,8 @@ pub struct State {
     sql_view: sql_work::View,
     syntax_problems: std::collections::HashMap<crate::text::BufferId, Arc<crate::semantics::diagnostics::FileDiagnostics>>,
     merged_problems: std::sync::Mutex<diagnostics_work::MergedProblems>,
+    /// What the names in a dbt project's files get wrong ([`dbt_work`]).
+    dbt_problems: std::collections::HashMap<crate::text::BufferId, Arc<semantics::diagnostics::FileDiagnostics>>,
     syntax_locations: std::collections::HashMap<PathBuf, Vec<crate::semantics::diagnostics::PublishedDiagnostic>>,
     /// The snippet whose placeholders Tab visits, while it is still about the text it was inserted into.
     snippet: Option<LiveSnippet>,
@@ -2913,6 +2955,13 @@ struct Asking {
     retrieving: Option<semantics::VirtualTarget>,
     /// A call hierarchy's root, while its place is read.
     root: Option<Call>,
+    /// Answered by Lenz itself, from a dbt project's files.
+    local: bool,
+}
+
+impl Asking {
+    /// It waits on no language server.
+    fn indexed(&self) -> bool { self.local || self.ask.indexed() }
 }
 
 /// A Ruby definition's by-name search: declarations Ruby LSP's index misses (methods made by ActiveSupport's
@@ -3237,7 +3286,9 @@ impl<'a> View<'a> {
         use lenz_content::highlight::Capture as C;
         let quiet = self.highlights().and_then(|parsed| parsed.capture_at(line, word.start))
             .is_some_and(|capture| matches!(capture, C::Keyword | C::String | C::Escape | C::Comment | C::DocComment | C::Number | C::ConstantBuiltin));
-        (!quiet).then_some(word)
+        if !quiet { return Some(word); }
+        // A dbt model's `ref('orders')` names a file, although in a string.
+        dbt_work::linked(&text, at - from, self.snapshot.language()).map(|name| from + name.start - source.start..from + name.end - source.start)
     }
 }
 
@@ -3448,6 +3499,7 @@ impl State {
             || self.host.as_ref().is_some_and(|h| h.has_agents()) && self.no_terminal_for(id)
             || (id == CommandId::LanguageTools && self.plain()) || (id == CommandId::InstallMissing && self.tool_offer().is_none())
             || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
+            || id.is_dbt() && !self.has_dbt()
     }
     /// Whether a host with agents hides a terminal command: it has their panel and no shells of the user's. An agent that
     /// still runs when AI Features go off moves to the Terminal panel, whose commands then show until it is closed.
@@ -4399,6 +4451,7 @@ pub struct Session {
     /// The latest Markdown link work: headings for a link's fragment being suggested or followed.
     link_wait: Option<markdown_work::LinkWait>,
     link_seq: Arc<AtomicU64>,
+    dbt: dbt_work::Work,
     pending_signature: Option<signature::SignatureRequest>,
     /// What the server inserts after the character just typed (a closing tag), on its way.
     pending_auto_insert: Option<auto_insert::AutoInsertRequest>,
@@ -4644,6 +4697,7 @@ impl Session {
                 sql_view: Default::default(),
                 syntax_problems: Default::default(),
                 merged_problems: Default::default(),
+                dbt_problems: Default::default(),
                 syntax_locations: Default::default(),
                 snippet: None,
                 commit: None,
@@ -4766,6 +4820,7 @@ impl Session {
             pending_completion: None,
             link_wait: None,
             link_seq: Default::default(),
+            dbt: Default::default(),
             pending_signature: None,
             pending_auto_insert: None,
             auto_insert_due: None,
@@ -5135,7 +5190,7 @@ impl Session {
             },
             // Each arrives with its own change.
             // The shown hierarchy turns around from its own root.
-            CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| !h.direction.is_type()) => None,
+            CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| !h.direction.is_type() && !h.direction.is_dbt()) => None,
             CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| h.direction.is_type()) => None,
             CommandId::DocumentationOnHover | CommandId::FileIcons | CommandId::AutoCompletion => None,
             CommandId::Animations => (!self.state.animates).then_some("The terminal has no animations"),
@@ -5188,6 +5243,7 @@ impl Session {
             CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RunTestsInDirectory | CommandId::RunExplorerTests | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
+            CommandId::DbtActions | CommandId::DbtRows | CommandId::DbtCompiled | CommandId::DbtCompare | CommandId::DbtCompareBranch | CommandId::DbtUpstream | CommandId::DbtDownstream | CommandId::DbtColumnUpstream | CommandId::DbtColumnDownstream | CommandId::DbtStop => self.dbt_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
             CommandId::RunSelectedTest | CommandId::DebugSelectedTest | CommandId::GoToSelectedTest | CommandId::GoToSelectedFailure | CommandId::CopyTestFailure | CommandId::ShowFailedTestsOnly => self.test_view_disabled(id),
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
@@ -5331,6 +5387,7 @@ impl Session {
                 _ => None,
             },
             CommandId::Completion | CommandId::ParameterInfo | CommandId::QuickFix | CommandId::FormatDocument | CommandId::OrganizeImports if self.text_action_disabled(id).is_some() => self.text_action_disabled(id),
+            CommandId::Completion if self.state.dbt_completes() || self.state.dbt_sql() => None,
             CommandId::Completion | CommandId::ParameterInfo | CommandId::FormatDocument if current.as_ref().is_some_and(|d| d.language() == Some(Language::Sql)) => self.sql_action_disabled(id),
             CommandId::OrganizeImports if current.as_ref().is_some_and(|d| d.language() == Some(Language::Sql)) => Some("SQL files have no imports to organize"),
             CommandId::Completion if self.haml_markup_available() => None,
@@ -5373,6 +5430,7 @@ impl Session {
             CommandId::ShowProblems => (!open && self.state.project.is_none()).then_some("No file or project is open"),
             // While stopped, Quick Documentation on a variable shows its value, with or without a language server.
             CommandId::Documentation if self.state.active().zip(self.state.selection()).is_some_and(|(t, s)| self.state.debug_name_at(t.id, s.head).is_some()) => None,
+            CommandId::Definition | CommandId::PeekDefinition | CommandId::Usages | CommandId::Documentation if self.state.dbt_answers() => None,
             CommandId::Definition | CommandId::PeekDefinition | CommandId::TypeDefinition | CommandId::Implementation | CommandId::Documentation | CommandId::Completion | CommandId::ParameterInfo | CommandId::QuickFix | CommandId::FormatDocument | CommandId::OrganizeImports | CommandId::CallHierarchy | CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees | CommandId::TypeHierarchy | CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes | CommandId::Usages | CommandId::FileSymbols => match (current.as_ref(), self.state.provider()) {
                 (None, _) => Some("No file is open"),
                 _ if self.state.active().is_some_and(|t| t.retrieved.is_some()) => Some("Not available in source a language server returned"),
@@ -5816,6 +5874,7 @@ impl Session {
             run.extend(self.run_file_entries());
             entries.splice(0..0, run);
         }
+        if text && tab.is_some_and(|t| self.state.dbt_runs(t)) { entries.splice(0..0, [C(CommandId::DbtActions), C(CommandId::DbtRows), C(CommandId::DbtCompiled), Separator]); }
         if text {
             match tab.is_some_and(|t| t.annotating()) {
                 true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations), Separator]),
@@ -5851,6 +5910,7 @@ impl Session {
                 C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison), C(CommandId::ResolveExternalChange)],
             Submenu::Split => vec![C(CommandId::SplitRight), C(CommandId::SplitDown)],
         };
+        if menu == Submenu::GoTo && self.state.has_dbt() { entries.extend([Separator, C(CommandId::DbtUpstream), C(CommandId::DbtDownstream), C(CommandId::DbtColumnUpstream), C(CommandId::DbtColumnDownstream)]); }
         if menu == Submenu::Split && self.state.settings.split.is_some() { entries.push(C(CommandId::Unsplit)); }
         self.shown_entries(entries)
     }
@@ -6288,7 +6348,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Host(_) | crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
+                crate::navigation::Target::Host(_) | crate::navigation::Target::Dbt(_) | crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -6639,7 +6699,9 @@ impl Session {
                 Effect::default()
             }
             Command::ActivateNavigation { revision, index } => self.activate_navigation(revision, index),
+            Command::Dbt(command) => self.dbt_command(command),
             Command::SearchEverywhere {scope, query} => {
+                if scope == crate::navigation::Scope::Dbt && self.state.navigation.as_ref().is_none_or(|n| n.scope != scope) { self.dbt_menu_opens(); }
                 if scope == crate::navigation::Scope::Recent && self.state.navigation.as_ref().is_none_or(|n| n.scope != scope) {
                     self.command(Command::CheckPlaces);
                 }
@@ -7847,11 +7909,13 @@ impl Session {
                 let (Some(t), Some(at)) = (self.state.active(), self.state.selection()) else { return Effect::default() };
                 let id = t.id;
                 if let Some(effect) = self.debug_documentation(id, at.head, DocTrigger::Caret) { return effect }
+                if let Some(effect) = self.dbt_document(id, at.head, DocTrigger::Caret) { return effect }
                 let name = self.current_name_at(id, at.head, true).unwrap_or(at.head..at.head);
                 self.document(id, name, DocTrigger::Caret)
             }
             Command::DocumentationAt { tab, offset } => {
                 if let Some(effect) = self.debug_documentation(tab, offset, DocTrigger::Pointer) { return effect }
+                if let Some(effect) = self.dbt_document(tab, offset, DocTrigger::Pointer) { return effect }
                 match self.current_name_at(tab, offset, false) {
                     Some(name) => self.document(tab, name, DocTrigger::Pointer),
                     None => Effect::default(),
@@ -8286,6 +8350,7 @@ impl Session {
     /// Ask about `offset` of `doc` (a snapshot a tab holds).
     fn ask_at(&mut self, tab: TabId, offset: usize, ask: Ask) -> Effect {
         if self.state.tabs.iter().any(|t| t.id == tab && t.read_only_side().is_some()) { return Effect::default(); }
+        if let Some(effect) = self.dbt_ask(tab, offset, ask) { return effect; }
         // `this` names the class around it: land on that class's name, as IntelliJ does (JDT LS answers nothing).
         // Before any wait for the server: a busy one may not hold this text yet.
         // A newer ask supersedes a `this` parse still running.
@@ -8316,7 +8381,7 @@ impl Session {
         self.forget_semantic_messages();
         let project = self.state.project.as_ref().map_or(0, |p| p.generation());
         self.state.asking = Some(Asking { request, ask, at: Some((snapshot.source().to_owned(), offset, snapshot.key().version)), source: Some(SemanticSource::new(&snapshot)), project, remaining: 1,
-            since: self.state.semantics.now(), retrieving: None, root: None });
+            since: self.state.semantics.now(), retrieving: None, root: None, local: false });
         self.defer_semantic(tab, request, offset, ask.question(), Some(ask));
         Effect { repaint: true, copy: None, ..Effect::default() }
     }
@@ -8334,7 +8399,7 @@ impl Session {
         let source = self.state.sources.buffers.iter().filter(|(id, _)| !self.state.saved_buffer(**id)).filter_map(|(_, entry)| entry.snapshot.as_ref())
             .find(|snapshot| snapshot.key().version == doc.version() && Arc::ptr_eq(snapshot.source_meta(), doc.source_meta())).map(|snapshot| SemanticSource::new(snapshot));
         match self.state.semantics.ask(&doc, offset, request, ask.question()) {
-            Ok(()) => self.state.asking = Some(Asking { request, ask, at: Some((doc.source().to_owned(), offset, doc.version())), source, project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None }),
+            Ok(()) => self.state.asking = Some(Asking { request, ask, at: Some((doc.source().to_owned(), offset, doc.version())), source, project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None, local: false }),
             Err(why) => {
                 self.state.asking = None;
                 self.state.messages.push(format!("{}: {why}", ask.label()));
@@ -8557,7 +8622,7 @@ impl Session {
         let project = self.state.project.as_ref().map(|p| (p.generation(), p.root().to_owned()));
         match self.state.semantics.symbols(&query, request, project.as_ref().map(|(_, r)| r.as_path())) {
             Ok(asked) => {
-                self.state.asking = Some(Asking { request, ask: Ask::Symbols, at: None, source: None, project: project.as_ref().map_or(0, |(g, _)| *g), remaining: asked.len(), since: self.state.semantics.now(), retrieving: None, root: None });
+                self.state.asking = Some(Asking { request, ask: Ask::Symbols, at: None, source: None, project: project.as_ref().map_or(0, |(g, _)| *g), remaining: asked.len(), since: self.state.semantics.now(), retrieving: None, root: None, local: false });
                 self.search_seq += 1;
                 let id = self.search_seq;
                 self.search_latest.store(id, Ordering::Relaxed);
@@ -8591,6 +8656,7 @@ impl Session {
     fn sync_semantics(&mut self) {
         self.sync_documents();
         self.sync_sql();
+        self.sync_dbt();
         self.decorate_shown();
     }
 
@@ -8736,7 +8802,8 @@ impl Session {
             jobs.submit(Priority::Background, move || {
                 // No lookup above the opened folder (else the trusted folder holding the file, else its own folder).
                 let within = semantics::provider::lookup_bound(&file, browse.as_deref(), &settings);
-                let root = over.or_else(|| (semantics::provider::PROVIDERS[provider].root)(&file, browse.as_deref(), within.as_deref()));
+                let root = over.or_else(|| (semantics::provider::PROVIDERS[provider].root)(&file, browse.as_deref(), within.as_deref()))
+                    .filter(|r| semantics::provider::exists(provider, r, &settings, within.as_deref()));
                 // Trust is decided on the root with its links resolved; the project's own programs are found no higher
                 // than the trusted folder deciding it, nor than the opened folder.
                 let real = root.as_deref().and_then(|r| std::fs::canonicalize(r).ok());
@@ -8786,7 +8853,7 @@ impl Session {
             ResultSlot::Validate => fence.project == project && fence.request == open && fence.stage == ResultStage::Validate
                 && state.results.as_ref().is_some_and(|r| Some(r.id) == fence.result_set && fence.node.is_some_and(|i| i < r.hits.len())),
             ResultSlot::Index => fence.project == state.project.as_ref().map_or(0, |p| p.generation())
-                && state.asking.as_ref().is_some_and(|a| a.request == fence.request && a.ask.indexed() && a.project == fence.project),
+                && state.asking.as_ref().is_some_and(|a| a.request == fence.request && a.indexed() && a.project == fence.project),
             ResultSlot::Semantic { server, lane } => {
                 if fence.project != state.project.as_ref().map_or(0, |p| p.generation()) || !state.semantics.can_ask(server) { return false; }
                 if fence.source.as_ref().is_some_and(|source| !state.sources.buffers.get(&source.key.buffer).and_then(|entry| entry.snapshot.as_ref()).is_some_and(|snapshot| source.matches(snapshot))) { return false; }
@@ -9569,7 +9636,7 @@ impl Session {
                         }).collect());
                     }
                     self.state.syntax_problems.retain(|id, _| self.state.tabs.iter().any(|t| t.buffer == Some(*id)));
-                    self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|id, _| self.state.tabs.iter().any(|t| t.buffer == Some(*id)));
+                    self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|(id, _), _| self.state.tabs.iter().any(|t| t.buffer == Some(*id)));
                     self.state.syntax_problems.insert(snapshot.key().buffer, problems);
                 }
                 let mut repaint = false;
@@ -9641,6 +9708,7 @@ impl Session {
                 Effect { repaint, copy: None, ..Effect::default() }
             }
             Completion::LinkHeadings { request, headings } => self.link_headings(request, headings),
+            Completion::Dbt { request, reply } => self.dbt_reply(request, reply),
             Completion::PlacesChecked { generation, missing } => {
                 if self.project_generation.load(Ordering::Relaxed) != generation {
                     return Effect::default(); // a replaced root's
@@ -10092,7 +10160,7 @@ impl Session {
                         semantics::Status::Missing(w) | semantics::Status::Failed(w) => Some(w),
                         semantics::Status::Restricted(_) => Some(semantics::provider::RESTRICTED.to_owned()),
                         _ => None,
-                    }) && self.state.asking.as_ref().is_some_and(|a| a.ask != Ask::Symbols && !a.ask.indexed())
+                    }) && self.state.asking.as_ref().is_some_and(|a| a.ask != Ask::Symbols && !a.indexed())
                     {
                         let label = self.state.asking.as_ref().map_or("Definition", |a| a.ask.label());
                         self.state.asking = None;
@@ -10152,7 +10220,7 @@ impl Session {
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::Targets { request, session, provider, origin, indexing, targets } => {
-                let index = self.state.asking.as_ref().is_some_and(|a| a.request == request && a.ask.indexed());
+                let index = self.state.asking.as_ref().is_some_and(|a| a.request == request && a.indexed());
                 if !index && !self.state.semantics.can_ask(session) {
                     return self.answered(request); // its server was stopped or replaced meanwhile: one answer fewer
                 }
@@ -10412,12 +10480,13 @@ impl Session {
     /// Unfold call-hierarchy node `node`, asking for its level the first time (or again after a failure); fold it
     /// when it is unfolded. One level loads at a time: one still loading is given up (unfolding it asks again).
     fn unfold_call(&mut self, node: usize) -> Effect {
-        let item_current = self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).and_then(|h| h.nodes.get(node))
-            .is_some_and(|n| Self::hierarchy_item_current(&self.state, &n.call));
+        let item_current = self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).and_then(|h| Some((h, h.nodes.get(node)?)))
+            // A lineage is read from the files as they are when it is asked for.
+            .is_some_and(|(h, n)| h.source == hierarchy::Source::Project || Self::hierarchy_item_current(&self.state, &n.call));
         let Some(r) = self.state.results.as_mut() else { return Effect::default() };
         let Some(h) = r.hierarchy.as_mut() else { return Effect::default() };
         let Some(n) = h.nodes.get_mut(node).filter(|n| !n.recursive) else { return Effect::default() };
-        let gone = !self.state.semantics.can_ask(h.session);
+        let gone = h.source != hierarchy::Source::Project && !self.state.semantics.can_ask(h.session);
         match n.state {
             hierarchy::Children::Loading(_) if !gone => return Effect::default(),
             hierarchy::Children::Loaded { .. } => {
@@ -10449,18 +10518,27 @@ impl Session {
             r.rebuild_hierarchy();
             return self.subtypes_from_index(node, request);
         }
+        if h.source == hierarchy::Source::Project {
+            let (item, direction) = (h.nodes[node].call.item.clone(), h.direction);
+            h.nodes[node].state = hierarchy::Children::Loading(request);
+            r.rebuild_hierarchy();
+            self.dbt_level(item, direction, request);
+            return Effect { repaint: true, copy: None, ..Effect::default() };
+        }
         let question = match (h.direction, h.source) {
             (Direction::Callers, _) => semantics::Question::IncomingCalls,
             (Direction::Callees, _) => semantics::Question::OutgoingCalls,
             (_, hierarchy::Source::Syntax) => semantics::Question::TypeUsages,
             (Direction::Supertypes, hierarchy::Source::Server) => semantics::Question::Supertypes,
             (Direction::Subtypes, hierarchy::Source::Server) => semantics::Question::Subtypes,
+            // Read from files, above.
+            (Direction::Upstream | Direction::Downstream, _) | (_, hierarchy::Source::Project) => return Effect::default(),
         };
         let item = h.nodes[node].call.item.clone();
         let asked = match h.source {
             // A syntax node is asked about where its name is: a file the server need not have open.
             hierarchy::Source::Syntax => self.state.semantics.ask_at(h.session, item["uri"].as_str().unwrap_or_default(), item["selectionRange"]["start"].clone(), request, question),
-            hierarchy::Source::Server => self.state.semantics.ask_item(h.session, item, request, question),
+            hierarchy::Source::Server | hierarchy::Source::Project => self.state.semantics.ask_item(h.session, item, request, question),
         };
         h.nodes[node].state = match asked {
             Ok(()) => hierarchy::Children::Loading(request),
@@ -10526,7 +10604,7 @@ impl Session {
         let project = self.state.project.as_ref().map_or(0, |p| p.generation());
         // Asked at the declaration's name: the list is named after it, and Rerun asks there again.
         self.state.asking = Some(Asking { request, ask, at: Some((snapshot.source().to_owned(), name.start, snapshot.key().version)), source: Some(SemanticSource::new(&snapshot)),
-            project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None });
+            project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None, local: false });
         let locations: Vec<serde_json::Value> = found.iter().map(|(path, i)| {
             let column = i.decl.name_range.start - i.line_start;
             let width = if i.decl.kind == highlight::DeclKind::Impl { 0 } else { i.decl.name_range.len() as u32 };
@@ -10635,7 +10713,9 @@ impl Session {
     /// Show the hierarchy the other way from its root; without one of that kind (calls or types), ask at the caret.
     fn hierarchy_direction(&mut self, direction: Direction) -> Effect {
         let ask = if direction.is_type() { Ask::TypeHierarchy(direction) } else { Ask::CallHierarchy(direction) };
-        let Some(h) = self.state.results.as_mut().and_then(|r| r.hierarchy.as_mut()).filter(|h| h.direction.is_type() == direction.is_type()) else { return self.ask(ask) };
+        let Some(h) = self.state.results.as_mut().and_then(|r| r.hierarchy.as_mut()).filter(|h| h.direction == direction || h.direction.other() == direction) else {
+            return if direction.is_dbt() { self.dbt_command(DbtCommand::Here(DbtAct::Lineage(direction))) } else { self.ask(ask) };
+        };
         let root = &h.nodes[0];
         *h = Hierarchy::new(root.call.clone(), root.site.clone(), direction, h.session, h.source);
         if let Some(r) = self.state.results.as_mut() {
@@ -10799,7 +10879,7 @@ impl Session {
             let request = self.semantic_seq;
             let target = semantics::VirtualTarget { source, range: serde_json::Value::Null };
             match self.state.semantics.retrieve(&target.source, request) {
-                Ok(()) => self.state.asking = Some(Asking { request, ask: Ask::Definition, at: None, source: None, project: self.project_generation.load(Ordering::Relaxed), remaining: 1, since: std::time::Instant::now(), retrieving: Some(target), root: None }),
+                Ok(()) => self.state.asking = Some(Asking { request, ask: Ask::Definition, at: None, source: None, project: self.project_generation.load(Ordering::Relaxed), remaining: 1, since: std::time::Instant::now(), retrieving: Some(target), root: None, local: false }),
                 Err(why) => { self.state.asking = None; self.state.messages.push(format!("Library source unavailable: {why}")); }
             }
             return Effect { repaint: true, copy: None, ..Effect::default() };
@@ -11408,6 +11488,8 @@ impl Session {
         self.archive_browser = Default::default();
         self.state.archive_tree = Default::default();
         self.state.tree_reveal = None;
+        // What dbt does there is of no use in another folder.
+        self.dbt.runs = Default::default();
         let root = normalized(&root);
         self.pending_goto = None;
         let generation = self.root_generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -11501,6 +11583,7 @@ impl Session {
             Target::Host(i) => row.disabled.is_none().then_some(Chosen::Command(Command::ChooseHostAction(*i))),
             Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
             Target::Select {name} => Some(Chosen::Command(Command::SelectRunConfiguration(name.clone()))),
+            Target::Dbt(order) => row.disabled.is_none().then(|| Chosen::Command(Command::Dbt(DbtCommand::Do(order.clone())))),
             Target::Thread {id} => Some(Chosen::Command(Command::Debug(DebugCommand::SelectThread(*id)))),
             Target::Session {id} => Some(Chosen::Command(Command::Debug(DebugCommand::ShowSession(*id)))),
             Target::Attach {socket} => Some(Chosen::Command(Command::Attach {socket: socket.clone()})),
@@ -11550,6 +11633,7 @@ impl Session {
             S::Debug => parts.push("Enter debugs".into()),
             S::Evaluate => parts.push(format!("Type an expression · Enter evaluates in the selected frame{}", self.state.debug().map_or("", |d| d.with.hint))),
             S::Watch => parts.push("Type an expression · Enter watches it".into()),
+            S::Dbt => parts.push("Type what to select, as after dbt build --select · Enter runs it".into()),
             S::Attach if n.rows.is_empty() && n.query.is_empty() => parts.push("No Ruby program waits for a debugger: start it with rdbg --open (or RUBY_DEBUG_OPEN=true)".into()),
             S::Attach => parts.push("Enter attaches".into()),
             S::Threads => parts.push("Enter shows the thread's frames; steps then act on it".into()),
@@ -11593,6 +11677,7 @@ impl Session {
                 .chain(configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) }))
                 .chain(unusable.clone().map(|(name, _)| navigation::RunRow { icon: None, disabled: cannot_run, running: self.running(&name) })).collect(),
             sessions: if scope == navigation::Scope::Sessions { self.state.debug_sessions() } else { Vec::new() },
+            dbt: if scope == navigation::Scope::Dbt { self.dbt_rows(&query) } else { Vec::new() },
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
             files: if matches!(scope, navigation::Scope::All | navigation::Scope::Files) { self.state.project.as_ref().map_or_else(Vec::new, Project::entries) } else { Vec::new() },
             symbols: if !query.is_empty() && matches!(scope, navigation::Scope::All | navigation::Scope::Symbols) { self.state.index.snapshot() } else { Vec::new() },
@@ -12455,7 +12540,7 @@ impl Session {
         if self.state.comparison.is_some() { return false; }
         if self.restore_workspace { return false; } // A directory closed before its state arrived keeps the saved workspace.
         let Some(project) = &self.state.project else { return false };
-        let tabs: Vec<_> = self.state.tabs.iter().filter(|t| t.is_file()).take(crate::workspace::MAX_TABS).collect();
+        let tabs: Vec<_> = self.state.tabs.iter().filter(|t| t.is_file() && !self.passing(t)).take(crate::workspace::MAX_TABS).collect();
         let index = |id| tabs.iter().position(|t| Some(t.id) == id);
         let workspace = crate::workspace::Workspace {
             active: index(self.state.active.map(|id| self.code_tab(id))), other: index(self.state.other.map(|id| self.code_tab(id))), focused: self.state.focused,
@@ -12469,11 +12554,14 @@ impl Session {
         true
     }
 
+    /// Whether `tab` shows a result, which goes with the session: a canvas, or a file made for it alone.
+    fn passing(&self, tab: &Tab) -> bool { tab.is_canvas() || self.test_runs.holds(&tab.source) }
+
     /// Tab `id`, or for a result, which is not restored, the tab it was asked in.
     fn code_tab(&self, id: TabId) -> TabId {
-        let Some(at) = self.state.tabs.iter().position(|t| t.id == id && t.is_canvas()) else { return id };
+        let Some(at) = self.state.tabs.iter().position(|t| t.id == id && self.passing(t)) else { return id };
         let pane = self.state.tabs.get(at).map(|t| t.pane);
-        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane && !t.is_canvas()).map_or(id, |t| t.id)
+        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane && !self.passing(t)).map_or(id, |t| t.id)
     }
 
     fn apply_workspace(&mut self, mut saved: crate::workspace::Workspace) {
@@ -12669,7 +12757,7 @@ impl Session {
         let asked = Some(self.code_tab(id)).filter(|asked| *asked != id);
         let pane = self.state.tabs.remove(i).pane;
         self.state.syntax_problems.retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
-        self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
+        self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|(buffer, _), _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         if self.state.active == Some(id) {
             self.state.active = None;
             let messages = std::mem::take(&mut self.state.messages.current);
@@ -13357,6 +13445,8 @@ impl Session {
         let input = crate::analysis::Input::new(snapshot, loaded, self.project_generation.load(Ordering::Relaxed), true);
             let declarations = self.state.wants_declarations() && highlight::has_declarations(lang);
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
+            // A dbt project's folder is looked for up to the opened one.
+            let dbt = matches!(lang, Language::Sql | Language::Yaml | Language::Python).then(|| self.state.project.as_ref().map(|p| p.root().to_owned())).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
                 // Only test files pay for the walk; ordinary sources get no run controls.
@@ -13366,6 +13456,7 @@ impl Session {
                     let problems = s.errors.filter(|_| diagnostics_work::syntax_supported(&doc, shell_setting.as_deref())).map(|errors| Arc::new(diagnostics_work::syntax_diagnostics(&doc, errors)));
                     (Some(s.parsed), s.folds, s.declarations, s.tests, problems)
                 });
+                let tests = tests.or_else(|| crate::dbt::items::of_file(doc.source(), Some(dbt.as_deref()?), || doc.text().to_string()));
                 lease.send(Completion::Highlighted { version, parsed, folds, declarations, tests, problems });
             });
         }
@@ -13410,6 +13501,7 @@ impl Drop for Session {
         self.cancel_explorer_copy();
         self.file_clipboard.cancel();
         self.installs.stop();
+        self.dbt.runs.close();
         if !self.interrupted { self.save_at_exit(); }
         // Before the job pool joins its workers: a worker blocked sending into a full channel returns, and running
         // scans and rankings stop.
@@ -13880,7 +13972,7 @@ fn syntax_level_while(usages: Vec<semantics::Target>, direction: Direction, enco
                 let (on, other, decl) = match direction {
                     Direction::Subtypes => (&r.sup, &r.sub, r.sub_kind),
                     Direction::Supertypes => (&r.sub, &r.sup, r.sup_kind),
-                    Direction::Callers | Direction::Callees => continue,
+                    Direction::Callers | Direction::Callees | Direction::Upstream | Direction::Downstream => continue,
                 };
                 if !on.contains(&at) {
                     continue;

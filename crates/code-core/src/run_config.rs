@@ -18,6 +18,7 @@ use std::{
 use crate::test_run::Plan;
 
 pub mod cpp;
+pub mod dbt;
 mod debuggers;
 mod gdb;
 pub mod environment;
@@ -199,7 +200,9 @@ pub(crate) fn env(kind: Kind, found: &Found, settings: &crate::semantics::provid
 
 /// The same with the choices for another folder, `of`: tests may run from a folder above their project's.
 pub(crate) fn env_for(kind: Kind, found: &Found, settings: &crate::semantics::provider::Settings, root: &Path, (dir, of): (&Path, &Path), given: &[(String, String)]) -> Result<Env, String> {
-    let own = frameworks::group_of(kind).filter(|g| !g.manifests.is_empty()).or_else(|| GROUPS.iter().copied().find(|g| found.has(g)));
+    // dbt runs on the project's Python, whatever else the project has.
+    let of_kind = if dbt::is(kind) { Some(&python::GROUP) } else { frameworks::group_of(kind) };
+    let own = of_kind.filter(|g| !g.manifests.is_empty()).or_else(|| GROUPS.iter().copied().find(|g| found.has(g)));
     let mut env = own.map(|g| g.env(settings, root, dir)).unwrap_or_default();
     if !settings.tools.is_null() {
         let home = lenz_content::dirs::home().map(PathBuf::from).unwrap_or_default();
@@ -632,7 +635,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "unittest", "django-test", "java", "kotlin", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "cmake", "cpp-test", "ctest", "c-file", "c-program", "blood", "blood-test", "rattle", "rattle-test", "shell", "bats", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "unittest", "django-test", "java", "kotlin", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "cmake", "cpp-test", "ctest", "c-file", "c-program", "blood", "blood-test", "rattle", "rattle-test", "shell", "bats", "dbt", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);

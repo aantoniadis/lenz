@@ -10,6 +10,7 @@ pub mod agent_marks;
 pub mod archive;
 pub mod archive_tree;
 mod analysis;
+mod dbt;
 mod draft;
 pub mod save;
 pub mod close;

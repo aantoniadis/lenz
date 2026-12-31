@@ -186,7 +186,7 @@ const DEFAULT: Provider = Provider {
     ignores: &[],
 };
 
-pub static PROVIDERS: [Provider; 13] = [
+pub static PROVIDERS: [Provider; 14] = [
 Provider {
     id: "rust-analyzer",
     name: "rust-analyzer",
@@ -523,6 +523,26 @@ Provider {
     limits: "Variables, functions and their definitions and usages come from bash-language-server's own parse of the script and the files it sources (`source`/`.` with a literal path, or a ShellCheck `source=` directive), plus up to 500 shell files of the workspace it analyses in the background; the script is never run or sourced (the server completes a command's options through Bash's installed completion scripts and documents builtins and installed commands with `help` and `man`); zsh files are parsed as Bash by the server for navigation but receive no syntax validation or formatting; built-in Bash-compatible parsing reports structural syntax errors independently of ShellCheck; additional diagnostics come from ShellCheck and formatting from shfmt, which Lenz runs itself as the shell it identifies",
     ..DEFAULT
 },
+Provider {
+    id: "dbt",
+    name: "dbt",
+    // Only a project of dbt 2 has it: other SQL, and dbt 1, have no server, and nothing is said of one.
+    languages: &[Language::Sql],
+    language_id: |_, _| "jinja-sql",
+    executable: "dbt",
+    args: &["lsp"],
+    setup: "Install dbt 2 in the project's Python environment (python -m pip install \"dbt>=2\"), or set its `executable` in providers.json; dbt 1 has no language server, and Lenz answers about names, columns and lineage itself with both",
+    root: |file, _, bound| crate::run_config::dbt::root_of(file, bound),
+    no_root: "",
+    locate: Some(dbt_executable),
+    config_section: "dbt",
+    root_env: |_, _, _, _, _| Ok(vec![("DBT_SEND_ANONYMOUS_USAGE_STATS".into(), "false".into()), ("DO_NOT_TRACK".into(), "1".into())]),
+    ignores: &["definitionProvider", "referencesProvider", "hoverProvider", "completionProvider", "renameProvider", "codeActionProvider", "documentFormattingProvider", "documentRangeFormattingProvider", "signatureHelpProvider", "inlayHintProvider", "semanticTokensProvider", "codeLensProvider", "documentHighlightProvider", "documentSymbolProvider"],
+    watched_files: true,
+    limits: "Problems only: Lenz itself answers about names, columns, usages, renames and lineage, with every version of dbt. dbt finds wrong columns and types only where the project sets `static_analysis: strict`, for a model and everything above it; without that it reports SQL that it cannot read. It writes its results to the project's `target` and `logs` folders",
+    runs: "dbt's language server would compile this project, running its macros",
+    ..DEFAULT
+},
 ];
 
 /// yaml-language-server's `schemas` with each relative glob anchored at workspace root (`config/*.yaml` becomes
@@ -808,6 +828,21 @@ fn typescript_language_id(language: Language, path: &Path) -> &'static str {
         (_, true) => "javascriptreact",
         _ => "javascript",
     }
+}
+
+/// Whether provider `p` has a server for workspace `root` at all: dbt before version 2 has none, which is no problem to
+/// tell the user about. Reads files: call off the UI thread.
+pub fn exists(p: usize, root: &Path, settings: &Settings, within: Option<&Path>) -> bool {
+    PROVIDERS[p].id != "dbt" || dbt_executable(root, &settings.launch_in(&PROVIDERS[p], root, Some(within.unwrap_or(root)))).is_ok()
+}
+
+/// The dbt 2 for the project in `root`: the one its settings name, else of the project's Python environment (never above
+/// the trusted folder), else on PATH.
+fn dbt_executable(root: &Path, launch: &Launch) -> Result<PathBuf, String> {
+    if launch.executable != Path::new("dbt") {
+        return find_executable(&launch.executable, launch.path()).ok_or_else(|| format!("`{}` was not found", launch.executable.display()));
+    }
+    crate::run_config::dbt::second(root, launch.trusted.as_deref(), launch.path()).ok_or_else(|| "there is no dbt 2 in the project's Python environment or on PATH".into())
 }
 
 /// The provider serving workspace `root` for provider `p`'s languages (`p` is [`for_language`]'s) in browsing root

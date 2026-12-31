@@ -18,6 +18,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [Blood](#blood) | Programs (`blood run`), tests (`blood test`) | [`blood test`](testing.md#blood) | LLDB, for programs |
 | [Shell scripts](#shell-scripts) | Scripts for bash, sh, zsh, dash and ksh, tests (Bats) | [Bats](testing.md#shell-scripts) | none |
 | [Rattle](#rattle) | Programs (`bazel run`), tests (`bazel test`) | [`rattle_test`](testing.md#rattle) | none ([why](#rattle)) |
+| [dbt](#dbt) | `dbt build`, `run`, `test`, `seed`, `snapshot`, `compile` | [Models and tests](testing.md#dbt) | none |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -1006,6 +1007,27 @@ test = "adds two prices"         # every test when it is left out
   project gets its Node.
 - [Bats tests](testing.md#shell-scripts) have their own buttons.
 - A script that starts a Ruby server can be debugged as a **Command**, as before.
+
+## dbt
+
+A project with a `dbt_project.yml` offers **dbt build**, on its profile's own target. Its models are run one by one from
+[dbt Actions…](README.md#running-dbt); a configuration keeps a run that you repeat:
+
+```toml
+[[configuration]]
+name = "Nightly models"
+kind = "dbt"
+command = "build"                # run, test, seed, snapshot, compile
+select = ["tag:nightly", "stg_orders+"]
+exclude = ["tag:slow"]
+target = "dev"                   # the profile's own when it is left out
+args = ["--full-refresh"]
+cwd = "analytics"                # the folder of dbt_project.yml
+```
+
+- It runs with the dbt in the project's Python [environment](#choosing-the-tools), else the one on the `PATH`, and only in a folder you trust.
+- Options for dbt's log (`--log-path`, `--log-format-file`, `--log-level-file`) are refused: the results are read from it.
+- Nothing can stop inside a model, so there is no Debug.
 
 ## Rattle
 

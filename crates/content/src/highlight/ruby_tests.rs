@@ -39,6 +39,9 @@ pub enum TestStyle {
     Blood,
     /// A Rattle test function, as [`Self::Rust`] names it.
     Rattle,
+    /// What dbt runs of a project: a model or snapshot by its name, and the tests that YAML gives it after that
+    /// (`orders › not_null_orders_id`).
+    Dbt,
 }
 
 /// Whether an item holds other tests or is one.

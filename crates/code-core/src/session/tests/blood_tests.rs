@@ -69,7 +69,7 @@ build*) echo 'Compiling shop'; until [ -s '{at}/built' ]; do sleep 0.02; done
 esac"));
     let mut s = project_with(root, &[("x.rs", "fn x() {}\n"), (".gitignore", "tools\n"), (crate::run_config::FILE, RUN), ("shop/package.blood", "Package {\n  name: \"shop\"\n  version: \"0.1.0\"\n  entry: \"shop.main\"\n}\n"),
         ("shop/main.blood", MAIN), ("shop/src/cart.blood", CART), ("shop/src/torn.blood", "namespace shop.torn\n\ntest \"x {\n"), ("shop/README.md", "# Shop\n")], "x.rs");
-    let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
+    let path = test_runs::path_without(root, "lldb-dap");
     provider_env(&mut s, root, "blood", json!({"PATH": path}));
     open(&mut s, &root.join("shop/src/cart.blood"));
     s

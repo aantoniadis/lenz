@@ -12,6 +12,10 @@ pub enum Direction {
     Callees,
     Supertypes,
     Subtypes,
+    /// What a dbt model needs.
+    Upstream,
+    /// What uses a dbt model.
+    Downstream,
 }
 
 impl Direction {
@@ -19,6 +23,8 @@ impl Direction {
     pub fn is_type(self) -> bool {
         matches!(self, Self::Supertypes | Self::Subtypes)
     }
+    /// A direction of a dbt project's lineage.
+    pub fn is_dbt(self) -> bool { matches!(self, Self::Upstream | Self::Downstream) }
     /// The other way, in the same kind of hierarchy.
     pub fn other(self) -> Direction {
         match self {
@@ -26,15 +32,19 @@ impl Direction {
             Self::Callees => Self::Callers,
             Self::Supertypes => Self::Subtypes,
             Self::Subtypes => Self::Supertypes,
+            Self::Upstream => Self::Downstream,
+            Self::Downstream => Self::Upstream,
         }
     }
 }
 
-/// Where a hierarchy's levels come from: the server's own requests, or its usages read against syntax relations.
+/// Where a hierarchy's levels come from: the server's own requests, its usages read against syntax relations, or a dbt
+/// project's files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Server,
     Syntax,
+    Project,
 }
 
 /// A function in a server's answer: its item (sent back to ask for its own level), name, symbol kind, how many
@@ -55,6 +65,7 @@ pub struct Call {
 impl Call {
     /// Its kind, for a row (`path`: its file, for the language's own word).
     pub fn label(&self, path: &str) -> &'static str {
+        if let Some(what) = self.item["what"].as_str() { return ["column", "model", "seed", "snapshot", "source", "exposure"].into_iter().find(|w| *w == what).unwrap_or_default(); }
         match (self.decl, self.kind) {
             (Some(d), _) => crate::semantics::kind_label(d, path),
             // A name read at the caret: its kind is not known.
@@ -174,7 +185,8 @@ pub fn calls(reply: &Value, direction: Direction, parent_uri: &str) -> Vec<Call>
     let (key, site_uri) = match direction {
         Direction::Callers => ("from", None),
         Direction::Callees => ("to", Some(parent_uri)),
-        Direction::Supertypes | Direction::Subtypes => return Vec::new(), // a type level: [`types`]
+        // A type level is that of [`types`], a lineage's comes from files.
+        Direction::Supertypes | Direction::Subtypes | Direction::Upstream | Direction::Downstream => return Vec::new(),
     };
     let Some(items) = reply.as_array() else { return Vec::new() };
     items

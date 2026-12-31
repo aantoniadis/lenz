@@ -499,8 +499,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let settings = brings(d.path(), b"any");
         let servers = d.path().join("servers");
-        std::fs::create_dir(&servers).unwrap();
-        std::fs::set_permissions(&servers, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
+        // A file is in its place: unlike permissions, that stops root too.
+        std::fs::write(&servers, "").unwrap();
         let (_, done, ..) = install("delve", d.path(), &settings);
         assert!(done.as_ref().is_err_and(|why| why.starts_with("Cannot create managed server directory: ")), "{done:?}");
     }

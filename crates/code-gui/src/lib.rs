@@ -3602,6 +3602,8 @@ impl ReaderView {
                         Some(Direction::Callers) => CommandId::CallHierarchyCallers,
                         Some(Direction::Supertypes) => CommandId::TypeHierarchySupertypes,
                         Some(Direction::Subtypes) => CommandId::TypeHierarchySubtypes,
+                        Some(Direction::Upstream) => CommandId::DbtUpstream,
+                        Some(Direction::Downstream) => CommandId::DbtDownstream,
                         Some(Direction::Callees) | None => CommandId::CallHierarchyCallees,
                     };
                     self.run(other, window, cx);
@@ -3749,6 +3751,8 @@ impl ReaderView {
                         Fold::Leaf if call.depth == 0 => match r.hierarchy_direction() {
                             Some(Direction::Subtypes) => tail += "  — No subtypes",
                             Some(Direction::Supertypes) => tail += "  — No supertypes",
+                            Some(Direction::Upstream) => tail += "  — It needs nothing",
+                            Some(Direction::Downstream) => tail += "  — Nothing uses it",
                             Some(Direction::Callers | Direction::Callees) | None => {}
                         },
                         _ => {}
@@ -4974,6 +4978,7 @@ impl ReaderView {
             if pane != self.session.state().focused_pane() {
                 self.dispatch(Command::FocusPane(pane), cx);
             }
+            if self.session.dbt_choose_at(control.line) { return self.open_navigation(code_core::navigation::Scope::Dbt, cx); }
             return self.dispatch(Command::RunTests(code_core::session::RunScope::Line(control.line)), cx);
         }
         // A click on an annotation opens its commit.

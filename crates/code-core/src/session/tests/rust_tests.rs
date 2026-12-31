@@ -43,7 +43,7 @@ pub(super) fn rust_project(root: &Path, more: &[(&str, &str)]) -> Session {
         ("shop/crates/web/Cargo.toml", "[package]\nname = \"web\"\n"), ("shop/crates/web/src/main.rs", "fn main() {}\n\n#[test]\nfn serves() {}\n")];
     files.extend(more);
     let mut s = project_with(root, &files, "x.rs");
-    let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
+    let path = test_runs::path_without(root, "lldb-dap");
     test_runs::provider_env(&mut s, root, "rust-analyzer", serde_json::json!({"PATH": path}));
     super::js_tests::open(&mut s, &root.join("shop/crates/store/src/cart.rs"));
     s

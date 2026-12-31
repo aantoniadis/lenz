@@ -25,6 +25,8 @@ pub enum Scope {
     Threads,
     /// Choose Debugged Program…: the programs being debugged.
     Sessions,
+    /// dbt Actions…: what dbt can do with the model or test at the caret, or with what is typed.
+    Dbt,
 }
 impl Scope {
     pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Actions];
@@ -32,7 +34,7 @@ impl Scope {
         match self {
             Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files",
             Self::Run => "Run", Self::Debug => "Debug", Self::Configurations => "Run Configurations", Self::Evaluate => "Evaluate Expression", Self::Watch => "Add Watch",
-            Self::Condition => "Breakpoint Condition", Self::Logpoint => "Logpoint", Self::HitCount => "Hit Count", Self::Attach => "Attach to Debugger", Self::Threads => "Threads", Self::Sessions => "Debugged Programs",
+            Self::Condition => "Breakpoint Condition", Self::Logpoint => "Logpoint", Self::HitCount => "Hit Count", Self::Attach => "Attach to Debugger", Self::Threads => "Threads", Self::Sessions => "Debugged Programs", Self::Dbt => "dbt",
         }
     }
     /// What its empty field asks for.
@@ -51,6 +53,7 @@ impl Scope {
             Self::Attach => "Choose a program serving the debugger",
             Self::Threads => "Choose a thread",
             Self::Sessions => "Choose a program",
+            Self::Dbt => "Choose, or type what to select: tag:nightly, stg_orders+",
         }
     }
     /// A scope of its own, outside Search Everywhere's tabs: its heading is its label, and Tab does not change it.
@@ -84,7 +87,7 @@ impl Row {
     pub fn action(&self) -> Option<CommandId> { match &self.target { Target::Action(id) => Some(*id), _ => None } }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Target { Host(usize), Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Select {name: String}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, field: BreakpointField}, Attach {socket: PathBuf}, Thread {id: i64}, Session {id: u64} }
+pub(crate) enum Target { Host(usize), Dbt(Box<crate::session::DbtOrder>), Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Select {name: String}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, field: BreakpointField}, Attach {socket: PathBuf}, Thread {id: i64}, Session {id: u64} }
 /// Which of a breakpoint's texts a chooser sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakpointField { Condition, Log, HitCount }
@@ -120,6 +123,8 @@ pub(crate) struct Snapshot {
     pub choices: Vec<(String, String)>,
     /// What the configurations' rows show beside those, in their order.
     pub runs: Vec<RunRow>,
+    /// dbt's choices, that for the typed text last.
+    pub dbt: Vec<Row>,
     /// The programs being debugged.
     pub sessions: Vec<crate::session::SessionRow>,
 }
@@ -334,6 +339,11 @@ fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row
                 Some(row(name.clone(), format!("thread {detail}"), Target::Thread { id }))
             }).collect())
         }
+        Scope::Dbt => {
+            let typed = !query.trim().is_empty();
+            let last = snapshot.dbt.len().saturating_sub(1);
+            Some(snapshot.dbt.iter().enumerate().filter(|(i, r)| !typed || *i == last || lenz_content::fuzzy::word_starts(query, &r.label) && lenz_content::fuzzy::score(query, &r.label).is_some()).map(|(_, r)| r.clone()).collect())
+        }
         Scope::Sessions => Some(snapshot.sessions.iter().filter(|s| query.is_empty() || lenz_content::fuzzy::score(query, &s.label).is_some())
             .map(|s| Row { running: s.running, ..row(s.label.clone(), s.detail(), Target::Session { id: s.id }) }).collect()),
         Scope::Attach => {
@@ -382,7 +392,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
     fn snapshot() -> Snapshot {
-        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], host: Default::default(), name_letters: false, nearby: false, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()}
+        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], host: Default::default(), name_letters: false, nearby: false, choices: Vec::new(), dbt: Vec::new(), runs: Vec::new(), sessions: Vec::new()}
     }
     #[test]
     fn filename_subsequence_disambiguates_paths_and_preserves_line_column() {
@@ -431,7 +441,7 @@ mod tests {
     }
     #[test]
     fn everywhere_finds_files_by_letters_in_order_in_their_name_when_that_is_on() {
-        let snap = |name_letters| Snapshot {host: Default::default(), root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()};
+        let snap = |name_letters| Snapshot {host: Default::default(), root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false, choices: Vec::new(), dbt: Vec::new(), runs: Vec::new(), sessions: Vec::new()};
         for query in ["i_summary", "invc_smry"] {
             assert!(rank(snap(false), Scope::All, query, || true).unwrap().0.is_empty(), "off by default: {query}");
             let (rows, _) = rank(snap(true), Scope::All, query, || true).unwrap();
@@ -445,7 +455,7 @@ mod tests {
     #[test]
     fn with_rank_by_open_files_on_files_near_them_rank_first_and_an_exact_name_leads() {
         let snap = |recent: &[&str], files: &[&str]| Snapshot {host: Default::default(), root: Some("/project".into()), files: vec![files.iter().map(|f| Entry::new(f)).collect::<Vec<_>>().into()],
-            symbols: Vec::new(), recent: recent.iter().map(|r| PathBuf::from(format!("/project/{r}"))).collect(), actions: Vec::new(), name_letters: true, nearby: true, choices: Vec::new(), runs: Vec::new(), sessions: Vec::new()};
+            symbols: Vec::new(), recent: recent.iter().map(|r| PathBuf::from(format!("/project/{r}"))).collect(), actions: Vec::new(), name_letters: true, nearby: true, choices: Vec::new(), dbt: Vec::new(), runs: Vec::new(), sessions: Vec::new()};
         let labels = |rows: Vec<Row>| rows.into_iter().map(|r| r.detail).collect::<Vec<_>>();
         let files = ["qa/specs/foo_bar.rb", "dev/app/fizz_bar_helper.rb", "docs/f_alpha.md"];
         // Working nowhere in particular: the closer match first.
@@ -504,7 +514,7 @@ mod tests {
             let name = format!("ReaderSearchPanel{i}");
             Indexed::new(Declaration {kind:DeclKind::Function,name:name.into(),name_range:0..1,range:0..1,first_line:i,last_line:i,depth:0,parent:None,lineage:None},i,0)
         }).collect::<Vec<_>>().into();
-        let make = || Snapshot {host: Default::default(), root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false,choices:Vec::new(), runs: Vec::new(), sessions: Vec::new()};
+        let make = || Snapshot {dbt: Vec::new(), host: Default::default(), root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false,choices:Vec::new(), runs: Vec::new(), sessions: Vec::new()};
         // With the most context ranking uses: ten recent files in different folders.
         let near = || Snapshot {nearby:true,recent:(0..10).map(|i| PathBuf::from(format!("/project/src/module{}/ReaderSearchPanel{}.rs", i * 997, i * 997))).collect(),..make()};
         let mut old = Vec::new(); let mut file = Vec::new(); let mut all = Vec::new(); let mut near_files = Vec::new();

@@ -125,6 +125,8 @@ impl Session {
                     Some(Direction::Callers) => "callers",
                     Some(Direction::Supertypes) => "supertypes",
                     Some(Direction::Subtypes) => "subtypes",
+                    Some(Direction::Upstream) => "what it needs",
+                    Some(Direction::Downstream) => "what uses it",
                     Some(Direction::Callees) | None => "callees",
                 };
                 h.title = r.kind();

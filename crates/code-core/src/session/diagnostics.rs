@@ -8,23 +8,27 @@ impl State {
     pub fn diagnostics(&self, tab: TabId) -> Option<Arc<FileDiagnostics>> {
         let view = self.view(tab)?;
         let snapshot = view.snapshot();
+        let server = self.semantics.diagnostics(snapshot.source()).filter(|found| found.describes(snapshot));
         let server = if snapshot.language() == Some(Language::Sql) {
-            self.sql_view.problems.get(&snapshot.key().buffer).filter(|(identity, _)| self.sql_dialect_for(view.tab()).and_then(|s| s.dialect) == Some(identity.dialect)).map(|(_, found)| found.clone())
-        } else { self.semantics.diagnostics(snapshot.source()) }.filter(|found| found.describes(snapshot));
-        let syntax = self.syntax_problems.get(&snapshot.key().buffer).filter(|found| found.describes(snapshot));
-        match (server, syntax) {
-            (Some(server), Some(syntax)) => {
-                let mut cache = self.merged_problems.lock().unwrap_or_else(|e| e.into_inner());
-                let entry = cache.entry(snapshot.key().buffer).or_insert_with(|| (std::sync::Weak::new(), std::sync::Weak::new(), server.clone()));
-                if !entry.0.ptr_eq(&Arc::downgrade(&server)) || !entry.1.ptr_eq(&Arc::downgrade(syntax)) {
-                    *entry = (Arc::downgrade(&server), Arc::downgrade(syntax), Arc::new(FileDiagnostics::with_syntax(&server, syntax)));
-                }
-                Some(entry.2.clone())
-            }
-            (Some(server), None) => Some(server),
-            (None, Some(syntax)) => Some(syntax.clone()),
-            (None, None) => None,
+            let offline = self.sql_view.problems.get(&snapshot.key().buffer).filter(|(identity, _)| self.sql_dialect_for(view.tab()).and_then(|s| s.dialect) == Some(identity.dialect)).map(|(_, found)| found.clone()).filter(|found| found.describes(snapshot));
+            self.both(snapshot.key().buffer, 0, server, offline)
+        } else { server };
+        // The names a dbt project does not have.
+        let named = self.dbt_problems.get(&snapshot.key().buffer).filter(|found| found.describes(snapshot) && !found.items.is_empty()).cloned();
+        let server = self.both(snapshot.key().buffer, 1, server, named);
+        let syntax = self.syntax_problems.get(&snapshot.key().buffer).filter(|found| found.describes(snapshot)).cloned();
+        self.both(snapshot.key().buffer, 2, server, syntax)
+    }
+
+    /// Both lists as one, made once for each `step` of a buffer's.
+    fn both(&self, buffer: crate::text::BufferId, step: u8, server: Option<Arc<FileDiagnostics>>, more: Option<Arc<FileDiagnostics>>) -> Option<Arc<FileDiagnostics>> {
+        let (server, more) = match (server, more) { (Some(server), Some(more)) => (server, more), (server, more) => return server.or(more) };
+        let mut cache = self.merged_problems.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = cache.entry((buffer, step)).or_insert_with(|| (std::sync::Weak::new(), std::sync::Weak::new(), server.clone()));
+        if !entry.0.ptr_eq(&Arc::downgrade(&server)) || !entry.1.ptr_eq(&Arc::downgrade(&more)) {
+            *entry = (Arc::downgrade(&server), Arc::downgrade(&more), Arc::new(FileDiagnostics::with_syntax(&server, &more)));
         }
+        Some(entry.2.clone())
     }
 
     /// One compact inline annotation for a visible logical line; stale versions never provide text or offsets.
@@ -196,7 +200,7 @@ impl Session {
     }
 }
 
-pub(super) type MergedProblems = std::collections::HashMap<crate::text::BufferId,
+pub(super) type MergedProblems = std::collections::HashMap<(crate::text::BufferId, u8),
     (std::sync::Weak<FileDiagnostics>, std::sync::Weak<FileDiagnostics>, Arc<FileDiagnostics>)>;
 
 pub(super) fn syntax_diagnostics(doc: &Document, errors: Vec<highlight::SyntaxError>) -> FileDiagnostics {

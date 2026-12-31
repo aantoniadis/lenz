@@ -1026,6 +1026,23 @@ pub(super) fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Va
 /// The language server `id` given `env` in the session's settings file, read again as after a restart.
 pub(super) fn provider_env(s: &mut Session, dir: &Path, id: &str, env: serde_json::Value) { provider(s, dir, id, "env", env) }
 
+/// A `PATH` of the project's `tools` and the computer's own folders, without the programs whose names begin with `left_out`. A
+/// folder that has one is stood in for by links to its others.
+pub(super) fn path_without(root: &Path, left_out: &str) -> String {
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    let names = |dir: &Path| -> Vec<std::ffi::OsString> { std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name()).collect() };
+    let is = |name: &std::ffi::OsString| name.to_string_lossy().starts_with(left_out);
+    let folders = std::env::split_paths(&own).enumerate().map(|(i, dir)| {
+        let all = names(&dir);
+        if !all.iter().any(is) { return dir }
+        let links = root.join("tools/path").join(i.to_string());
+        std::fs::create_dir_all(&links).unwrap();
+        for name in all.iter().filter(|n| !is(n)) { std::os::unix::fs::symlink(dir.join(name), links.join(name)).unwrap() }
+        links
+    });
+    std::env::join_paths(std::iter::once(root.join("tools")).chain(folders)).unwrap().into_string().unwrap()
+}
+
 /// Sets `key` of provider `id`.
 pub(super) fn provider(s: &mut Session, dir: &Path, id: &str, key: &str, value: serde_json::Value) {
     let providers = dir.join("config/lenz-code/providers.json");

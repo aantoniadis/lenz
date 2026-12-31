@@ -4,6 +4,8 @@
 trap '' INT
 [ -n "${LENZ_TEST_REPORT:-}" ] || exec cat > /dev/null
 exec 3>> "$LENZ_TEST_REPORT"
+# Bytes, not characters: `read` takes the end of a line for a part of a character that a test began and did not finish.
+LC_ALL=C
 
 # The most kept of what a failed test says.
 LIMIT=65536

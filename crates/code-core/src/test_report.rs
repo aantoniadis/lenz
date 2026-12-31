@@ -20,6 +20,7 @@ mod blood;
 mod bats;
 mod bun;
 pub(crate) mod cpp;
+mod dbt;
 pub(crate) mod cargo;
 pub(crate) mod go;
 pub(crate) mod java;
@@ -34,6 +35,7 @@ mod unittest;
 pub use blood::BloodTap;
 pub use bun::BunTap;
 pub use cpp::{CppCase, CppTap};
+pub use dbt::DbtTap;
 pub use java::{JavaResults, JavaTap};
 pub use rattle::RattleTap;
 
@@ -47,6 +49,7 @@ pub enum Tap {
     Rattle(RattleTap),
     Cargo(Box<CargoTap>),
     Cpp(CppTap),
+    Dbt(DbtTap),
 }
 
 /// What reads them.
@@ -60,30 +63,31 @@ pub(crate) enum Tapped {
     Rattle(Box<rattle::RattleText>),
     Cargo(Box<cargo::CargoText>),
     Cpp(Box<cpp::CppText>),
+    Dbt(Box<dbt::DbtText>),
 }
 
 impl Tapped {
     pub(crate) fn new(tap: &Tap) -> std::io::Result<Self> {
-        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()), Tap::Blood(tap) => Self::Blood(tap.clone()), Tap::Rattle(tap) => Self::Rattle(Box::new(rattle::RattleText::new(tap)?)), Tap::Cpp(tap) => Self::Cpp(Box::new(cpp::CppText::new(tap)?)), Tap::Cargo(tap) => Self::Cargo(Box::new(cargo::CargoText::new(tap)?)) })
+        Ok(match tap { Tap::Dbt(tap) => Self::Dbt(Box::new(dbt::DbtText::new(tap)?)), Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()), Tap::Blood(tap) => Self::Blood(tap.clone()), Tap::Rattle(tap) => Self::Rattle(Box::new(rattle::RattleText::new(tap)?)), Tap::Cpp(tap) => Self::Cpp(Box::new(cpp::CppText::new(tap)?)), Tap::Cargo(tap) => Self::Cargo(Box::new(cargo::CargoText::new(tap)?)) })
     }
 
     /// The next of what the program printed. An error is the report's: nothing more can be written there.
     pub(crate) fn read(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Bun(_) | Self::Blood(_) => Ok(()), Self::Rattle(text) => text.read(bytes), Self::Cargo(text) => text.read(bytes), Self::Cpp(text) => text.read(bytes) }
+        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Dbt(text) => { text.printed(); Ok(()) }, Self::Bun(_) | Self::Blood(_) => Ok(()), Self::Rattle(text) => text.read(bytes), Self::Cargo(text) => text.read(bytes), Self::Cpp(text) => text.read(bytes) }
     }
 
     /// When to [`Self::look`] next, from now, if at all.
     pub(crate) fn due(&self) -> Option<std::time::Duration> {
-        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Rattle(_) | Self::Cargo(_) | Self::Cpp(_) => None, Self::Java(text) => text.due() }
+        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Rattle(_) | Self::Cargo(_) | Self::Cpp(_) => None, Self::Java(text) => text.due(), Self::Dbt(text) => text.due() }
     }
 
     pub(crate) fn look(&mut self) -> std::io::Result<bool> {
-        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Rattle(_) | Self::Cargo(_) | Self::Cpp(_) => Ok(false), Self::Java(text) => text.look() }
+        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Rattle(_) | Self::Cargo(_) | Self::Cpp(_) => Ok(false), Self::Java(text) => text.look(), Self::Dbt(text) => text.look() }
     }
 
     /// The program ended.
     pub(crate) fn end(&mut self) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Bun(tap) => tap.end(), Self::Blood(tap) => tap.end(), Self::Rattle(text) => text.end(), Self::Cargo(text) => text.end(), Self::Cpp(text) => text.end() }
+        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Dbt(text) => text.end(), Self::Bun(tap) => tap.end(), Self::Blood(tap) => tap.end(), Self::Rattle(text) => text.end(), Self::Cargo(text) => text.end(), Self::Cpp(text) => text.end() }
     }
 }
 
@@ -192,13 +196,16 @@ pub(crate) struct Example {
     /// For what kept a package from running: a file of its, where the error may be another's.
     #[serde(default)]
     pub(crate) package: Option<PathBuf>,
+    /// More about a result that was reported before.
+    #[serde(default)]
+    pub(crate) again: bool,
 }
 
 impl Example {
     /// The result of a test that began and never ended.
     pub(crate) fn unfinished(file: PathBuf, line: u32, name: String) -> Self {
         Self { file, line, name, status: Status::Error, duration: 0.0, message: Some(go::UNFINISHED.into()), kind: None, expected: None, actual: None, truncated: false, backtrace: Vec::new(),
-            fixture: None, extent: Extent::Test, package: None }
+            fixture: None, extent: Extent::Test, package: None, again: false }
     }
 }
 

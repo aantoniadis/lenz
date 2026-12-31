@@ -148,6 +148,7 @@ pub fn unused(path: &Path) -> Option<&'static str> {
 /// The debugger of configurations of `kind`, or why there is none: a command is debugged as the project's language.
 pub fn for_kind(kind: Kind, found: &Found) -> Result<&'static Debugger, &'static str> {
     if super::shell::is(kind) { return Err(super::shell::NO_DEBUGGER) }
+    if super::dbt::is(kind) { return Err(super::dbt::NO_DEBUGGER) }
     match group_of(kind).filter(|g| !g.manifests.is_empty()) {
         Some(g) => g.debugger.ok_or(if g.name == super::rattle::GROUP.name { super::rattle::UNDEBUGGED } else { "Lenz has no debugger for this yet" }),
         None => GROUPS.iter().filter(|g| found.has(g)).find_map(|g| g.debugger.filter(|d| d.scripts)).ok_or("Lenz cannot tell what language a command runs, so it cannot debug it here"),

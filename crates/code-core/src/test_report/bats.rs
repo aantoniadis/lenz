@@ -25,12 +25,15 @@ fn filtered(root: &Path, text: &str, filter: Option<&str>) -> Vec<Event> {
     bytes(root, text.replace("ROOT", root.to_str().unwrap()).as_bytes(), filter)
 }
 
-fn bytes(root: &Path, text: &[u8], filter: Option<&str>) -> Vec<Event> {
+fn bytes(root: &Path, text: &[u8], filter: Option<&str>) -> Vec<Event> { with(root, text, filter, None) }
+
+/// The same in `locale`, or in that of the tests.
+fn with(root: &Path, text: &[u8], filter: Option<&str>, locale: Option<&str>) -> Vec<Event> {
     std::fs::create_dir_all(root.join("test")).unwrap();
     std::fs::write(root.join("test/cart.bats"), CART).unwrap();
     let file = root.join("report.jsonl");
     let _ = std::fs::remove_file(&file);
-    let mut bash = Command::new("bash").arg("-c").arg(BATS.1).current_dir(root).env("LENZ_TEST_REPORT", &file).env_remove("BATS_CWD").envs(filter.map(|f| ("LENZ_BATS_FILTER", f))).stdin(Stdio::piped()).spawn().unwrap();
+    let mut bash = Command::new("bash").arg("-c").arg(BATS.1).current_dir(root).env("LENZ_TEST_REPORT", &file).env_remove("BATS_CWD").envs(filter.map(|f| ("LENZ_BATS_FILTER", f))).envs(locale.map(|l| ("LC_ALL", l))).stdin(Stdio::piped()).spawn().unwrap();
     bash.stdin.take().unwrap().write_all(text).unwrap();
     assert!(bash.wait().unwrap().success());
     let mut reader = Reader::new(file);
@@ -85,12 +88,17 @@ fn long_and_coloured_output_is_read_at_once() {
     let root = d.path().canonicalize().unwrap();
     let began = std::time::Instant::now();
     let failed = |said: &str| examples(read(&root, &format!("1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\nnot ok 1 adds two prices\n{said}"))).remove(0).message.unwrap();
-    let line = failed(&format!("# \u{1b}[1m{}\n# after\n", "é".repeat(100_000)));
-    assert!(line.starts_with("\u{1b}[1mé") && (60_000..70_000).contains(&line.chars().count()), "{}", line.len());
+    let text = |said: &str| format!("1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\nnot ok 1 adds two prices\n# {said}").replace("ROOT", root.to_str().unwrap());
+    let long = text(&format!("\u{1b}[1m{}\n# after\n", "é".repeat(100_000)));
+    // Whatever language the session has, as also one without any.
+    for locale in [if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" }, "C"] {
+        let line = examples(with(&root, long.as_bytes(), None, Some(locale))).remove(0).message.unwrap();
+        assert!(line.starts_with("\u{1b}[1mé") && (60_000..70_000).contains(&line.len()), "{locale}: {}", line.len());
+        // Bytes that are no text lose neither the result nor the one after it.
+        let all = examples(with(&root, &[text("caf").as_bytes(), b"\xe9\nbegin 2 is skipped\nok 2 is skipped # skip not now\n"].concat(), None, Some(locale)));
+        assert_eq!(all.iter().map(|e| (e.name.as_str(), e.message.as_deref())).collect::<Vec<_>>(), [("adds two prices", Some("caf\u{fffd}")), ("is skipped", Some("not now"))], "{locale}");
+    }
     let many = failed(&"# \u{1b}[31mred\u{1b}[0m\u{7f}\u{1}\n".repeat(3_000));
     assert!(many.starts_with("\u{1b}[31mred\u{1b}[0m\u{7f}\u{1}\n\u{1b}[31m"));
-    // Bytes that are no text do not lose a result.
-    let text = "1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\nnot ok 1 adds two prices\n# caf".replace("ROOT", root.to_str().unwrap());
-    assert_eq!(examples(bytes(&root, &[text.as_bytes(), b"\xe9\n"].concat(), None)).remove(0).message.as_deref(), Some("caf\u{fffd}"));
     assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());
 }

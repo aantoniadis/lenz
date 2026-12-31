@@ -110,6 +110,9 @@ impl Session {
         // refused, leaving the file unsaved; Save writes it as typed (Format Document still offers to format it).
         if view.snapshot().language() == Some(Language::Yaml) && !view.snapshot().is_large()
             && view.snapshot().copy_range(0..view.snapshot().len_bytes()).is_some_and(|text| !lenz_content::highlight::yaml_erb_tags(&text).is_empty()) { return false; }
+        // Nor SQL with Jinja in it (a dbt model), which no offline SQL formatter reads.
+        if view.snapshot().language() == Some(Language::Sql) && !view.snapshot().is_large()
+            && view.snapshot().copy_range(0..view.snapshot().len_bytes()).is_some_and(|text| lenz_content::jinja::is_template(&text)) { return false; }
         let in_project = self.state.project.as_ref().is_some_and(|p| view.snapshot().source().starts_with(p.root()));
         in_project && self.state.project_preferences().is_some_and(|p| p.format_on_save)
     }
